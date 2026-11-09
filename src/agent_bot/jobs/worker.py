@@ -6,6 +6,12 @@ import json
 import logging
 from collections.abc import Sequence
 
+from agent_bot.agent.catalog import AgentCatalog
+from agent_bot.agent.mcp.client import McpConnector
+from agent_bot.agent.mcp.credentials import McpCredentials
+from agent_bot.agent.records import AgentRunStore
+from agent_bot.agent.service import AgentService
+from agent_bot.agent.tools.runtime import ToolRuntime
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.providers.langchain import LangChainProvider
@@ -13,8 +19,10 @@ from agent_bot.ai.service import AiService
 from agent_bot.ai.sessions import AiSessionStore
 from agent_bot.bootstrap import database_params, load_bootstrap_config, load_startup_settings
 from agent_bot.database_pool import create_database_pool, finish_database_write
+from agent_bot.jobs.executor import JobAgentExecutor
 from agent_bot.jobs.service import JobService
 from agent_bot.jobs.store import JobStore
+from agent_bot.knowledge.store import KnowledgeStore
 from agent_bot.settings import SettingsStore
 
 logger = logging.getLogger(__name__)
@@ -38,6 +46,7 @@ async def serve(*, once: bool = False, inspect_id: str | None = None) -> None:
     stored = await finish_database_write(load_startup_settings)
     pool = create_database_pool(params)
     ai = None
+    connector = None
     try:
         store = JobStore(params, connect=pool.connect)
         if inspect_id is not None:
@@ -53,8 +62,17 @@ async def serve(*, once: bool = False, inspect_id: str | None = None) -> None:
             max_concurrent_requests=1,
             maximum_context_chars=stored.config.chat_llm_context_max_chars,
         )
-        service = JobService(store, ai)
         settings = SettingsStore(params, connect=pool.connect, static_config=stored.config)
+        connector = McpConnector(McpCredentials(), reuse_connections=True)
+        agent = AgentService(
+            AgentCatalog(params, connect=pool.connect), AgentRunStore(params, connect=pool.connect),
+            CredentialResolver(), ai.providers, ToolRuntime(
+                connector, knowledge_store=KnowledgeStore(params, connect=pool.connect),
+            ),
+            maximum_tool_calls=stored.config.chat_agent_max_steps,
+            maximum_context_chars=stored.config.chat_llm_context_max_chars,
+        )
+        service = JobService(store, ai, JobAgentExecutor(agent, store, settings))
         while True:
             try:
                 delay = await run_cycle(settings, service)
@@ -72,7 +90,11 @@ async def serve(*, once: bool = False, inspect_id: str | None = None) -> None:
             if ai is not None:
                 await ai.aclose()
         finally:
-            await pool.aclose()
+            try:
+                if connector is not None:
+                    await connector.aclose()
+            finally:
+                await pool.aclose()
 
 
 def run(argv: Sequence[str]) -> int:

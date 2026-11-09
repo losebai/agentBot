@@ -3,16 +3,24 @@
 import asyncio
 import logging
 
+from agent_bot.agent.catalog import AgentCatalog
+from agent_bot.agent.mcp.client import McpConnector
+from agent_bot.agent.mcp.credentials import McpCredentials
+from agent_bot.agent.records import AgentRunStore
+from agent_bot.agent.service import AgentService
+from agent_bot.agent.tools.runtime import ToolRuntime
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.providers.langchain import LangChainProvider
 from agent_bot.ai.service import AiService
 from agent_bot.ai.sessions import AiSessionStore
+from agent_bot.autonomy.executor import AutonomyAgentExecutor
 from agent_bot.autonomy.service import AutonomyService
 from agent_bot.autonomy.store import AutonomyStore
 from agent_bot.bootstrap import database_params, load_bootstrap_config, load_startup_settings
 from agent_bot.database_pool import create_database_pool, finish_database_write
 from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
+from agent_bot.knowledge.store import KnowledgeStore
 from agent_bot.settings import SettingsStore
 
 logger = logging.getLogger(__name__)
@@ -27,6 +35,7 @@ async def serve(
     stored = await finish_database_write(lambda: load_startup_settings(bootstrap))
     pool = create_database_pool(params)
     ai = None
+    connector = None
     try:
         secret = stored.config.chat_session_secret.get_secret_value()
         store = AutonomyStore(params, connect=pool.connect, secret=secret, local_only=local_only)
@@ -43,7 +52,18 @@ async def serve(
             max_concurrent_requests=1,
             maximum_context_chars=34000,
         )
-        service = AutonomyService(store, memories, ai)
+        catalog = AgentCatalog(params, connect=pool.connect)
+        connector = McpConnector(McpCredentials())
+        agent = AgentService(
+            catalog, AgentRunStore(params, connect=pool.connect), CredentialResolver(),
+            ai.providers, ToolRuntime(
+                connector, knowledge_store=KnowledgeStore(params, connect=pool.connect),
+            ), maximum_tool_calls=1, maximum_context_chars=8000,
+        )
+        service = AutonomyService(
+            store, memories, ai, agent_catalog=catalog,
+            agent_executor=AutonomyAgentExecutor(agent, store, settings),
+        )
         if ready is not None:
             ready.set()
         after = ""
@@ -76,4 +96,8 @@ async def serve(
             if ai is not None:
                 await ai.aclose()
         finally:
-            await pool.aclose()
+            try:
+                if connector is not None:
+                    await connector.aclose()
+            finally:
+                await pool.aclose()

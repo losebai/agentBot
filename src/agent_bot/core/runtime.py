@@ -25,7 +25,9 @@ from agent_bot.database_pool import MySqlConnectionPool
 from agent_bot.evolution.service import EvolutionService
 from agent_bot.evolution.store import EvolutionStore
 from agent_bot.integrations.gpt_sovits import GptSoVitsClient
+from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
 from agent_bot.integrations.workflow_store import WorkflowStore
+from agent_bot.jobs.executor import JobAgentExecutor
 from agent_bot.jobs.service import JobService
 from agent_bot.jobs.store import JobStore
 from agent_bot.jobs.tools import JobTools
@@ -38,6 +40,7 @@ from agent_bot.models import LlmRequestOptions
 from agent_bot.services.request_deadline import remaining_timeout
 from agent_bot.settings import (
     DatabaseParams,
+    SettingsStore,
 )
 
 if TYPE_CHECKING:
@@ -122,6 +125,58 @@ def build_core_state(
     media_service = MediaGenerationService(
         catalog, CredentialResolver(), MediaProvider(), media_resources,
     ) if media_resources is not None else None
+    agent_service = AgentService(
+        agent_catalog,
+        AgentRunStore(
+            database,
+            connect=database_pool.connect,
+            media_store=media_resources.store if media_resources else None,
+        ),
+        CredentialResolver(),
+        {
+            "openai-chat": LangChainProvider("openai-chat"),
+            "openai-responses": LangChainProvider(
+                "openai-responses", system_prompt=config.chat_system_prompt,
+            ),
+            "ollama": LangChainProvider("ollama"),
+        },
+        ToolRuntime(
+            mcp_connector,
+            chat_tool_bridge,
+            bilibili_tools=bilibili_tools,
+            sticker_tools=sticker_tools,
+            # 配置热刷新会排空旧请求再发布新核心，调用始终复核本代主人集合。
+            host_tools=HostTools(lambda: config.superusers),
+            knowledge_store=(knowledge_store if knowledge_store is not None else
+                             KnowledgeStore(database, connect=database_pool.connect)),
+            job_tools=JobTools(job_store) if config.chat_job_enabled else None,
+            material_store=media_resources.materials if media_resources else None,
+            media_store=media_resources.store if media_resources else None,
+            admin_media_tools=AdminMediaTools(
+                config,
+                workflow_service,
+                tts_client,
+                media_resources.store,
+                comfy_client=comfy_client,
+                resources=media_resources,
+                image_service=media_service,
+            )
+            if media_resources is not None
+            else None,
+        ),
+        media_store=media_resources.store if media_resources else None,
+        material_store=media_resources.materials if media_resources else None,
+        image_downloader=QQImageDownloader(remaining=lambda: remaining_timeout(15)),
+        maximum_images=config.chat_max_images_per_message,
+        maximum_tool_calls=config.chat_agent_max_steps,
+        maximum_context_chars=config.chat_llm_context_max_chars,
+        evolution=EvolutionService(
+            EvolutionStore(database, connect=database_pool.connect),
+            secret=config.chat_session_secret.get_secret_value(),
+            memories=TaggedMemoryStore(database, connect=database_pool.connect,
+                secret=config.chat_session_secret.get_secret_value()),
+        ),
+    )
     ai_client = RoutingAiClient(
         python_service,
         legacy_system_prompt=config.chat_system_prompt,
@@ -133,61 +188,15 @@ def build_core_state(
         media_service=media_service,
         agent_code=config.chat_python_agent_code,
         agent_max_steps=config.chat_agent_max_steps,
-        agent_service=AgentService(
-            agent_catalog,
-            AgentRunStore(
-                database,
-                connect=database_pool.connect,
-                media_store=media_resources.store if media_resources else None,
-            ),
-            CredentialResolver(),
-            {
-                "openai-chat": LangChainProvider("openai-chat"),
-                "openai-responses": LangChainProvider(
-                    "openai-responses", system_prompt=config.chat_system_prompt,
-                ),
-                "ollama": LangChainProvider("ollama"),
-            },
-            ToolRuntime(
-                mcp_connector,
-                chat_tool_bridge,
-                bilibili_tools=bilibili_tools,
-                sticker_tools=sticker_tools,
-                # 配置热刷新会排空旧请求再发布新核心，调用始终复核本代主人集合。
-                host_tools=HostTools(lambda: config.superusers),
-                knowledge_store=(knowledge_store if knowledge_store is not None else
-                                 KnowledgeStore(database, connect=database_pool.connect)),
-                job_tools=JobTools(job_store) if config.chat_job_enabled else None,
-                material_store=media_resources.materials if media_resources else None,
-                media_store=media_resources.store if media_resources else None,
-                admin_media_tools=AdminMediaTools(
-                    config,
-                    workflow_service,
-                    tts_client,
-                    media_resources.store,
-                    comfy_client=comfy_client,
-                    resources=media_resources,
-                    image_service=media_service,
-                )
-                if media_resources is not None
-                else None,
-            ),
-            media_store=media_resources.store if media_resources else None,
-            material_store=media_resources.materials if media_resources else None,
-            image_downloader=QQImageDownloader(remaining=lambda: remaining_timeout(15)),
-            maximum_images=config.chat_max_images_per_message,
-            maximum_tool_calls=config.chat_agent_max_steps,
-            maximum_context_chars=config.chat_llm_context_max_chars,
-            evolution=EvolutionService(
-                EvolutionStore(database, connect=database_pool.connect),
-                secret=config.chat_session_secret.get_secret_value(),
-            ),
-        ),
-        job_service=JobService(job_store, python_service),
+        agent_service=agent_service,
+        job_service=JobService(job_store, python_service, JobAgentExecutor(
+            agent_service, job_store,
+            SettingsStore(database, connect=database_pool.connect, static_config=config),
+        )),
     )
     model_guard = RoutedModelGuard(
         catalog,
-        agent_catalog=ai_client.agent_service.catalog,
+        agent_catalog=agent_service.catalog,
         agent_code=config.chat_python_agent_code,
     )
     return CoreRuntimeState(

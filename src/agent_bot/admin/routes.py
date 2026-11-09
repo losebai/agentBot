@@ -21,6 +21,7 @@ from agent_bot.admin.comfy_routes import install_comfy_routes
 from agent_bot.admin.config import AdminConfig
 from agent_bot.admin.errors import classify_api_error
 from agent_bot.admin.http import ManagementMiddleware
+from agent_bot.admin.job_routes import install_job_routes
 from agent_bot.admin.knowledge_routes import install_knowledge_routes
 from agent_bot.admin.media_routes import install_media_routes
 from agent_bot.admin.models import (
@@ -77,6 +78,7 @@ def install_admin(app: FastAPI, store, runtime, admin: AdminConfig) -> None:
 
     router = APIRouter(prefix="/api/v1", dependencies=[Depends(authorize)])
     install_queue_routes(router, runtime)
+    install_job_routes(router, runtime)
     from agent_bot.napcat.contracts import NapCatStatus
 
     def napcat_snapshot() -> NapCatStatus:

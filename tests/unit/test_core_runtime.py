@@ -70,6 +70,38 @@ async def test_core_constructor_does_not_build_http_clients_and_pool_closes_last
     assert events == ["media", "pool"]
 
 
+async def test_core_producers_start_and_stop_autonomy_worker(monkeypatch):
+    """主服务持有自主循环任务，并在停机时取消等待中的 worker。"""
+    import asyncio
+
+    from agent_bot.autonomy import worker
+    from agent_bot.core import application
+
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def serve_autonomy():
+        """模拟常驻自主 worker。"""
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(worker, "serve", serve_autonomy)
+    runtime = application.ApplicationRuntime(
+        VersionedSettings(valid_config(app_enabled_plugins=[]), 1),
+        database=DatabaseParams("localhost", 3306, "test", "test", "test"),
+        database_pool=SimpleNamespace(connect=Mock(), aclose=AsyncMock()),
+        media_resources=SimpleNamespace(aclose=AsyncMock()),
+    )
+    runtime.start_producers()
+    await started.wait()
+    assert runtime._autonomy_task is not None
+    await runtime.stop_producers()
+    assert stopped.is_set()
+
+
 async def test_local_workflow_import_receives_path_and_runs_without_qq(monkeypatch, tmp_path):
     """工作流目录归插件所有，启动字符串仍转换为 Path；QQ 可保持禁用。"""
     from pathlib import Path

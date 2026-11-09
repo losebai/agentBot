@@ -118,14 +118,14 @@ class ChatToolSessionManager:
         return tools
 
     def available_group_tools(self) -> tuple[ChatToolName, ...]:
-        """计算不依赖入站用户事件的普通群聊工具白名单。"""
+        """计算自动发言可用的群聊工具白名单。"""
 
         return self._available_tools(group=True)
 
     def _available_tools(
         self, *, group: bool, user_id: str | None = None,
     ) -> tuple[ChatToolName, ...]:
-        """配置查询授予真人，修改配置与宿主能力另须主人身份，自动发言不获授权。"""
+        """定时任务与配置查询授予真人，修改配置与宿主能力另须主人身份。"""
 
         config = self._config_provider()
         if not config.chat_mcp_enabled or self._store_provider() is None:
@@ -140,7 +140,8 @@ class ChatToolSessionManager:
             tools.append("bot_config_get")
             if user_id in config.superusers:
                 tools.append("bot_config_update")
-        if config.chat_job_enabled:
+        # 自动发言的执行身份是机器人，群消息中的真人来源只作语境，不能授权创建定时任务。
+        if config.chat_job_enabled and user_id is not None:
             tools.append("job")
         if config.chat_tagged_memory_enabled and self._memory_store_provider() is not None:
             tools.append("memory")

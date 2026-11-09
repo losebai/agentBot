@@ -105,7 +105,7 @@ it('未关联角色时读取通用状态并独立保存启停配置', async () =
   render(<AgentEvolution token="offline" />);
   fireEvent.click(await screen.findByRole('checkbox', { name: '启用长期互动演化' }));
   await screen.findByText('已暂停学习和习惯应用。');
-  expect(requests).toContain('/api/v1/evolution?cursor=0');
+  expect(requests).toContain('/api/v1/evolution?page=1&limit=10');
   expect(requests).toContain('/api/v1/evolution');
   expect(requests.some(url => url.includes('/agents/') || url.includes('agent_id='))).toBe(false);
 });

@@ -33,6 +33,15 @@ def test_multi_reply_cleans_internal_at_markers_before_building_delivery_parts()
         parse_multi_reply('["[AT 3616076808]"]', 3)
 
 
+def test_multi_reply_removes_internal_material_marker_before_delivery() -> None:
+    """模型照抄历史素材占位符时只发送可见正文，不把素材元数据暴露给 QQ。"""
+    from agent_bot.services.multi_reply import parse_multi_reply
+
+    marker = "[图片 素材ID=1b04a6a91c63481795d1a1f9b37cf123 名称=image.jpg]"
+    visible = "嘿嘿，哥哥最好了" + chr(0xFF5E)
+    assert parse_multi_reply(f'["{marker}{visible}"]', 3) == (visible,)
+
+
 @pytest.mark.parametrize(("text", "expected"), [
     ('["你好", "呀"]', "你好呀"),
     ('["第一行\\n", "第二行"]', "第一行\n第二行"),
@@ -89,7 +98,7 @@ def test_disabled_multi_reply_decodes_message_json_only(text, expected):
 
 
 @pytest.mark.parametrize("text", [
-    '普通正文', '```json\n["正文"]\n```', '{}', '[]', '[null]', '[1]',
+    '普通正文', '```json\n["正文"]\n```', '{}', '[null]', '[1]',
     '[true]', '["有效", "   "]', '["一", "二", "三", "四"]', '["未完成"',
     '{"消息内容":"正文"}',
 ])
@@ -99,6 +108,24 @@ def test_invalid_multi_reply_is_rejected_without_fallback(text):
 
     with pytest.raises(ChatAiProtocolError, match="多条回复"):
         parse_multi_reply(text, 3)
+
+
+@pytest.mark.parametrize("text", ["[]", "  [ \n ]\t"])
+def test_empty_json_array_is_explicit_silence(text):
+    """仅完整空数组表示不回复，单条与多条协议使用相同信号。"""
+    from agent_bot.services.multi_reply import is_silent_reply, parse_multi_reply
+
+    assert is_silent_reply(text)
+    assert parse_multi_reply(text, 3) == ()
+
+
+@pytest.mark.parametrize("text", ['"[]"', '["[]"]', '', '  ', '""', '[""]',
+                                  '{}', '[null]', '[', '```json\n[]\n```'])
+def test_silence_does_not_accept_empty_or_wrapped_text(text):
+    """正常文本中的数组字样及无效空输出不能冒充模型的沉默决定。"""
+    from agent_bot.services.multi_reply import is_silent_reply
+
+    assert not is_silent_reply(text)
 
 
 def test_multi_reply_settings_are_dynamic_and_defaults_preserve_existing_delivery():

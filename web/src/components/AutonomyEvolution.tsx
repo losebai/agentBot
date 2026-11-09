@@ -8,11 +8,31 @@ const labels = { verbosity: '详略', warmth: '亲切', humor: '幽默', initiat
 
 /** 独立主体的研究与应用入口；未预览或证据冲突时不允许直接写习惯。 */
 export function AutonomyEvolution({ api, id }: { api: AutonomyApi; id: string }) {
+  const [status, setStatus] = useState<EvolutionResearch | null>();
+  const [statusError, setStatusError] = useState('');
   const [research, setResearch] = useState<EvolutionResearch | null>();
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const pending = useRef<AbortController>();
-  useEffect(() => () => pending.current?.abort(), []);
-  /** 当前研究只读取本人真实反馈，不调用模型或消费证据。 */
+  useEffect(() => {
+    let active = true;
+    let reading = false;
+    const controller = new AbortController();
+    /** 页面只读轮询后台已保存状态，后台继续负责自动演进，隐藏页不额外请求。 */
+    async function refresh() {
+      if (reading || document.hidden) return;
+      reading = true;
+      try {
+        const result = await api.evolutionStatus(id, controller.signal);
+        if (active) { setStatus(result.research); setStatusError(''); }
+      } catch (failure) { if (active) setStatusError(errorMessage(failure)); }
+      finally { reading = false; }
+    }
+    setStatus(undefined); setResearch(undefined);
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 10000);
+    return () => { active = false; controller.abort(); pending.current?.abort(); window.clearInterval(interval); };
+  }, [api, id]);
+  /** 研究读取本人有效偏好记忆并幂等登记依据，不调用模型或应用习惯。 */
   async function preview() {
     const controller = new AbortController(); pending.current = controller;
     setBusy(true); setError('');
@@ -29,15 +49,26 @@ export function AutonomyEvolution({ api, id }: { api: AutonomyApi; id: string })
     finally { setBusy(false); }
   }
   return <section aria-label="独立Agent自我演进">
-    <p>研究自己的真实互动反馈，预览表达习惯变化后再手动演进。</p>
+    <p>后台循环会自动读取本人对话和有效偏好记忆，满足三次独立净支持后自动演进，无需点击按钮或等待模型回复。</p>
+    <p>需要持续智能体 worker 运行、身份已启用、主动行动总暂停关闭且长期互动演化开启。没有新证据时不调用模型，循环检查后休眠。预览和手动演进用于核对及补充操作。</p>
+    {statusError && <Alert type="error" message={statusError} />}
+    {status && <Table caption="后台已保存的当前习惯（每10秒刷新）" pagination={false} rowKey="dimension" dataSource={Object.entries(status.before).map(([dimension, value]) => ({ dimension, value }))} columns={[
+      { title: '习惯', dataIndex: 'dimension', render: (value: keyof typeof labels) => labels[value] },
+      { title: '当前档位', dataIndex: 'value' },
+    ]} />}
+    {status === null && <p>后台尚未形成演进画像，等待本人对话或有效偏好记忆。</p>}
     <Button onClick={() => void preview()} loading={busy}>预览演进研究</Button>
     {error && <Alert type="error" message={error} />}
-    {research === null && <Empty description="尚未积累明确的长期反馈，可在对话中说明“以后请简洁一点”等偏好。" />}
+    {research === null && <Empty description="尚无可研究的明确反馈或偏好记忆。可以直接说“简洁一点”，或保存自己的表达偏好。" />}
     {research && <><Table pagination={false} rowKey="dimension" dataSource={research.changes} columns={[
       { title: '习惯', dataIndex: 'dimension', render: (value: keyof typeof labels) => labels[value] },
       { title: '预计变化', render: (_, row) => `${row.before} → ${row.after}` },
       { title: '净支持', dataIndex: 'net_support' }, { title: '不同日期', dataIndex: 'dates' },
-    ]} /><p>沿用最近90天内至少3个日期、跨度7天的真实反馈，不生成或伪造依据。</p>
+    ]} /><p>手动应用只需一次净支持；自动演进需三次独立净支持，不再等待跨日期或七天。相反证据抵消，每次最多一档。</p>
+      {!!research.memory_evidence?.length && <Table caption="参与研究的偏好记忆" rowKey={row => `${row.memory_id}-${row.dimension}`} pagination={false} dataSource={research.memory_evidence} columns={[
+        { title: '记忆', render: (_, row) => `#${row.memory_id} · 版本 ${row.revision}` },
+        { title: '偏好', dataIndex: 'content' }, { title: '来源原话', dataIndex: 'excerpt' },
+      ]} />}
       <Button type="primary" loading={busy} disabled={!research.changes.some(row => row.eligible && row.before !== row.after)} onClick={() => void apply()}>手动演进</Button></>}
   </section>;
 }

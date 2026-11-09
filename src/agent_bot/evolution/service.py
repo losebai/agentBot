@@ -6,17 +6,20 @@ import json
 from datetime import datetime, timezone
 
 from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority
+from agent_bot.database_pool import finish_database_write
 from agent_bot.evolution.rules import TRAITS, evolution_prompt
 from agent_bot.evolution.store import EvolutionStore
+from agent_bot.services.tagged_memory import MemoryIdentity
 from agent_bot.state import current_conversation_source
 
 
 class EvolutionService:
     """会话密钥隔离主体命名空间；跨会话保持身份，不向提示词泄露原始用户标识。"""
 
-    def __init__(self, store: EvolutionStore, *, secret: str):
+    def __init__(self, store: EvolutionStore, *, secret: str, memories=None):
         """存储与会话密钥由当前核心运行时拥有，热刷新不缓存旧配置。"""
         self.store = store
+        self.memories = memories
         self._secret = secret.encode()
 
     def _key(self, *parts: str) -> str:
@@ -28,6 +31,7 @@ class EvolutionService:
         self, agent_id: int | None, request: AgentRequest, authority: ExecutionAuthority,
     ) -> str:
         """只有明确真人来源才能学习或应用个人习惯，自动任务保持原角色。"""
+        memory_identity = None
         if authority.entry == 'admin':
             subject = self._key('admin')
             source = self._key('admin-source', request.session_id, request.request_id)
@@ -44,6 +48,17 @@ class EvolutionService:
             subject = self._key('qq', facts['bot_id'], facts['speaker_id'])
             source = self._key('qq-source', facts['bot_id'], facts['source_event_id'])
             text, stamp = facts['source_text'], binding.created_at
+            memory_identity = MemoryIdentity(bot_id=facts['bot_id'],
+                user_id=facts['speaker_id'], session_id=request.session_id)
+        if memory_identity is not None and self.memories is not None:
+            preferences = await finish_database_write(
+                lambda: self.memories.evolution_preferences(memory_identity))
+            for scope in (None, agent_id) if agent_id is not None else (None,):
+                for memory in preferences:
+                    if any(source.source_kind == 'self_report' for source in memory.sources):
+                        await self.store.observe(scope, subject_key=subject,
+                            source_key=f'memory:{memory.id}:{memory.revision}',
+                            text=memory.content, observed_at=stamp, preference=True)
         general = await self.store.observe(None, subject_key=subject, source_key=source,
                                            text=text, observed_at=stamp)
         traits = dict(general['traits']) if general else dict.fromkeys(TRAITS, 0)

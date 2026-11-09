@@ -176,3 +176,89 @@ async def test_conversations_never_expose_expired_episode_text(autonomy_api, tmp
     assert response.json()['items'][0]['source_expired'] is True
     assert response.json()['items'][0]['episode'] is None
     assert '到期后不可暴露的原文' not in response.text
+
+
+async def test_manual_research_collects_saved_feedback_without_model(autonomy_api):
+    """暂停时显式研究已存对话，一次反馈可预览并应用，不经过后台模型。"""
+    profile = (await autonomy_api.post('/api/v1/autonomy/profiles', headers=HEADERS, json={
+        'owner': {'channel': 'local', 'agent_key': 'local', 'participant_id': 'human',
+                  'session_id': 'local'}, 'identity': {'name': '助手'},
+    })).json()
+    path = '/api/v1/autonomy/profiles/' + profile['id']
+    await autonomy_api.post(path + '/messages', headers=HEADERS,
+                            json={'request_id': 'direct', 'text': '请简洁一点'})
+    assert (await autonomy_api.post(path + '/evolution/research')).status_code == 401
+    preview = await autonomy_api.post(path + '/evolution/research', headers=HEADERS)
+    assert preview.status_code == 200
+    research = preview.json()['research']
+    assert research['after']['verbosity'] == -1
+    applied = await autonomy_api.post(path + '/evolution', headers=HEADERS,
+        json={'expected_revision': research['revision'], 'preview_key': research['preview_key']})
+    assert applied.status_code == 200
+    assert applied.json()['traits']['verbosity'] == -1
+
+
+async def test_jobs_management_pagination_details_and_cancel(autonomy_api, tmp_path):
+    """网页运维继承认证，摘要和详情不泄露授权快照或租约，取消后旧回执不能提交。"""
+    from agent_bot.database import database_connector
+    from agent_bot.jobs.contracts import JobCommand, JobScope
+    from agent_bot.jobs.store import JobStore
+
+    params = DatabaseParams(backend='sqlite', sqlite_path=str(tmp_path / 'autonomy.db'))
+    store = JobStore(params, connect=database_connector(params))
+    scope = JobScope(bot_id='10001', sender_id='10002', session_id='offline', scene='private',
+        request_id='one', model='model:1', agent_code='helper',
+        system_prompt='internal-system-prompt-never-publish',
+        execution_context={'tools': ['read_url'], 'mcp_tools': {}})
+    job = await store.create(scope, JobCommand(
+        action='create', prompt='整理资料', delay_seconds=60))
+    path = '/api/v1/jobs/' + job.id
+    assert (await autonomy_api.get('/api/v1/jobs')).status_code == 401
+    assert (await autonomy_api.get(path)).status_code == 401
+    response = await autonomy_api.post(path + '/cancel', json={'expected_status': 'PENDING'})
+    assert response.status_code == 401
+    page = await autonomy_api.get('/api/v1/jobs?page=1&limit=1&status=PENDING', headers=HEADERS)
+    assert page.status_code == 200
+    assert page.json()['total'] == 1
+    assert page.json()['items'][0]['agent_code'] == 'helper'
+    assert 'internal-system-prompt' not in page.text and 'execution_context' not in page.text
+    assert (await autonomy_api.get('/api/v1/jobs?page=0', headers=HEADERS)).status_code == 422
+    detail = await autonomy_api.get(path, headers=HEADERS)
+    assert detail.json()['job']['prompt'] == '整理资料'
+    assert 'lease_token' not in detail.text and 'system_prompt' not in detail.text
+    cancelled = await autonomy_api.post(path + '/cancel', headers=HEADERS,
+                                       json={'expected_status': 'PENDING'})
+    assert cancelled.status_code == 200 and cancelled.json()['status'] == 'CANCELLED'
+    assert (await autonomy_api.post(path + '/cancel', headers=HEADERS,
+                                  json={'expected_status': 'PENDING'})).status_code == 409
+    page = await autonomy_api.get('/api/v1/jobs?status=PENDING', headers=HEADERS)
+    assert page.json()['total'] == 0
+    assert (await autonomy_api.get('/api/v1/jobs/invalid', headers=HEADERS)).status_code == 422
+
+
+async def test_job_management_running_cancel_invalidates_attempt(autonomy_api, tmp_path):
+    """活动取消沿用真实租约，HTTP详情不泄露令牌，迟到结果不能覆盖取消。"""
+    from datetime import datetime, timedelta, timezone
+
+    from agent_bot.database import database_connector
+    from agent_bot.jobs.contracts import JobCommand, JobScope
+    from agent_bot.jobs.store import JobStore
+
+    params = DatabaseParams(backend='sqlite', sqlite_path=str(tmp_path / 'autonomy.db'))
+    now = [datetime.now(timezone.utc)]
+    store = JobStore(params, connect=database_connector(params), clock=lambda: now[0])
+    scope = JobScope(bot_id='10001', sender_id='10002', session_id='offline', scene='private',
+                     request_id='running', model='model:1', system_prompt='private-system')
+    job = await store.create(scope, JobCommand(action='create', prompt='执行中', delay_seconds=1))
+    now[0] += timedelta(seconds=2)
+    claim = await store.claim_due()
+    path = '/api/v1/jobs/' + job.id
+    detail = await autonomy_api.get(path, headers=HEADERS)
+    assert len(detail.json()['attempts']) == 1
+    assert claim.lease_token not in detail.text
+    assert (await autonomy_api.post(path + '/cancel', headers=HEADERS,
+        json={'expected_status': 'PENDING'})).status_code == 409
+    assert (await autonomy_api.post(path + '/cancel', headers=HEADERS,
+        json={'expected_status': 'RUNNING'})).status_code == 200
+    assert not await store.finish(job.id, lease_token=claim.lease_token, result='迟到结果')
+    assert (await autonomy_api.get(path, headers=HEADERS)).json()['job']['status'] == 'CANCELLED'

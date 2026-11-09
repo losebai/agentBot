@@ -22,7 +22,7 @@ from agent_bot.sqlite_database import SqliteConnection
 
 def mysql_factory(
     params, *, lock=1, fail_once=False, fail_personality=None, fail_classification=False,
-    fail_autonomy=False,
+    fail_autonomy=False, fail_job=False,
 ):
     """只翻译登记脚本的协议差异，其余读写由真实 SQLite 事务执行。"""
     # 新库的人格列沿用实际 MySQL 定义，避免替身把错误默认值或类型伪装正确。
@@ -47,6 +47,10 @@ def mysql_factory(
         [s for s in split_sql(resource('evolution-independent.sql')) if s.startswith('INSERT')],
         [s for s in split_sql(resource('evolution-independent.sqlite.sql'))
          if s.startswith('INSERT')], strict=True,
+    ))
+    job_translations = dict(zip(
+        split_sql(resource('job-agent-execution.sql')),
+        split_sql(resource('job-agent-execution.sqlite.sql')), strict=True,
     ))
     classification_translations = dict(zip(
         split_sql(resource('call-record-classification.sql')),
@@ -73,7 +77,8 @@ def mysql_factory(
             autonomy_indexes.setdefault(table, []).append(statement)
     state = SimpleNamespace(events=[], closed=0, fail_once=fail_once,
                             fail_personality=fail_personality,
-                            fail_classification=fail_classification, fail_autonomy=fail_autonomy)
+                            fail_classification=fail_classification, fail_autonomy=fail_autonomy,
+                            fail_job=fail_job)
 
     class Connection:
         """每次启动独占一个连接，关闭代表会话锁释放。"""
@@ -130,10 +135,19 @@ def mysql_factory(
             sql = comfy_translations.get(sql, sql)
             sql = independent_translations.get(sql, sql)
             sql = classification_translations.get(sql, sql)
+            sql = job_translations.get(sql, sql)
             if "GET_LOCK" in sql:
                 self.rows = [{"acquired": lock}]
                 return
             if "information_schema.columns" in sql:
+                if "TABLE_NAME='agent_bot_job'" in sql:
+                    self.rows = [
+                        {"name": row[1], "type": {"agent_code": "varchar(64)",
+                         "execution_context": "json"}.get(row[1], row[2].lower()),
+                         "nullable": "NO" if row[3] else "YES", "default_value": row[4]}
+                        for row in self.owner.inner._db.execute("PRAGMA table_info(agent_bot_job)")
+                    ]
+                    return
                 if "TABLE_NAME='agent_bot_agent_portrait'" in sql:
                     self.rows = [
                         {"name": row[1], "type": "mediumblob" if row[1] == "image_data"
@@ -248,6 +262,13 @@ def mysql_factory(
                         state.fail_personality = None
                         raise pymysql.OperationalError(1205, 'offline interrupted after MODIFY')
                     return
+            if sql.startswith("ALTER TABLE agent_bot_job ADD COLUMN"):
+                self.inner.execute(sql, values)
+                self.owner.commit()
+                if state.fail_job:
+                    state.fail_job = False
+                    raise pymysql.OperationalError(1205, "offline committed first job column")
+                return
             if sql.startswith("ALTER TABLE agent_bot_ai_provider"):
                 if "ADD COLUMN user_agent" in sql:
                     self.inner.execute(
@@ -344,7 +365,7 @@ def test_mysql_known_idempotent_step_resumes_after_partial_ddl(legacy_database):
         "bilibili-v1", "comfy-plugin-v1", "material-classification-v1", "agent-personality-v1",
         "stickers-v1", "agent-evolution-v1", "evolution-independent-v2",
         "provider-user-agent-v1", "job-recovery-v1", "call-record-classification-v1",
-        "persistent-agent-v1", "agent-portrait-v1",
+        "persistent-agent-v1", "agent-portrait-v1", "job-agent-execution-v1",
     )
     assert state.closed == 2
     assert sum("GET_LOCK" in event for event in state.events) == 2
@@ -384,7 +405,7 @@ def test_mysql_personality_resumes_partial_ddl_without_touching_roles(
     assert result.applied == ('agent-personality-v1', 'stickers-v1', 'agent-evolution-v1',
                               'evolution-independent-v2', 'provider-user-agent-v1',
                               'job-recovery-v1', 'call-record-classification-v1',
-                              'persistent-agent-v1', 'agent-portrait-v1')
+                              'persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1')
     assert query(legacy_database, 'SELECT * FROM agent_bot_agent ORDER BY id') == [
         (*before[0], '保留人格'), (*before[1], ''),
     ]
@@ -424,7 +445,7 @@ def test_mysql_classification_resumes_after_column_commit(legacy_database):  # n
     ]
     result = upgrade_database(params, connect=connect, read_resource=resource)
     assert result.applied == ("call-record-classification-v1", "persistent-agent-v1",
-                              "agent-portrait-v1")
+                              "agent-portrait-v1", "job-agent-execution-v1")
     indexes = query(legacy_database, "PRAGMA index_info(idx_call_system_time)")
     assert [row[2] for row in indexes] == ["system_kind", "create_time", "id"]
     assert sum("ADD COLUMN system_kind" in event for event in state.events) == 1
@@ -443,6 +464,35 @@ def test_mysql_autonomy_partial_ddl_resumes_before_version_advance(legacy_databa
     assert query(legacy_database, 'SELECT status FROM agent_bot_schema_migration '
                  "WHERE migration_id='persistent-agent-v1'") == [('failed',)]
     result = upgrade_database(params, connect=connect, read_resource=resource)
-    assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1')
+    assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1')
     assert result.current_version == '0.6.3'
     assert upgrade_database(params, connect=connect, read_resource=resource).applied == ()
+
+
+def test_mysql_job_columns_resume_after_first_committed_add(legacy_database):  # noqa: F811
+    """MySQL第一列提交后崩溃，重启只补第二列，不重放或覆盖任务数据。"""
+    from tests.unit.test_database_upgrade import job_legacy_063
+
+    job_legacy_063(legacy_database)
+    params = DatabaseParams("offline", 3306, "offline", "offline", "offline")
+    connect, state = mysql_factory(legacy_database, fail_job=True)
+    # 历史步骤已经在SQLite测试库登记，改为MySQL对应资源校验和模拟真实升级起点。
+    import hashlib
+
+    with sqlite3.connect(legacy_database.sqlite_path) as connection:
+        for step in MIGRATIONS:
+            if step.name != "job-agent-execution-v1":
+                connection.execute(
+                    "UPDATE agent_bot_schema_migration SET checksum=? WHERE migration_id=?",
+                    (hashlib.sha256(resource(step.mysql).encode()).hexdigest(), step.name),
+                )
+    with pytest.raises(UpgradeError, match="升级失败"):
+        upgrade_database(params, connect=connect, read_resource=resource)
+    assert query(legacy_database, "SELECT count(*) FROM pragma_table_info('agent_bot_job') "
+                 "WHERE name='agent_code'") == [(1,)]
+    assert query(legacy_database, "SELECT count(*) FROM pragma_table_info('agent_bot_job') "
+                 "WHERE name='execution_context'") == [(0,)]
+    result = upgrade_database(params, connect=connect, read_resource=resource)
+    assert result.applied == ("job-agent-execution-v1",)
+    assert sum("ADD COLUMN agent_code" in event for event in state.events) == 1
+    assert query(legacy_database, "SELECT value FROM private_business") == [("must-preserve",)]

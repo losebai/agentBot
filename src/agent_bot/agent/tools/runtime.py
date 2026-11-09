@@ -156,13 +156,13 @@ class ToolRuntime:
                 if self.job_tools is None or self.chat_bridge is None:
                     raise AgentError("JOB_NOT_INITIALIZED", status_code=503)
                 session = self.job_tools.bind(
-                    snapshot, request, await self.chat_bridge.context(authority)
+                    snapshot, request, await self.chat_bridge.context(authority), authority
                 )
 
                 async def invoke_job(call):
                     """每次执行重新解析令牌并绑定身份，过期令牌不能沿用旧授权。"""
                     current = self.job_tools.bind(
-                        snapshot, request, await self.chat_bridge.context(authority)
+                        snapshot, request, await self.chat_bridge.context(authority), authority
                     )
                     return await current.call(call)
 

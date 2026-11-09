@@ -24,9 +24,9 @@ function server() {
         agent_id: null, agent_name: null, scope_key: 'global', excerpt: '通用范围反馈', kind: 'feedback',
         before_value: null, after_value: null, evidence_ids: [] }], next_cursor: null });
       if (query.get('kind') === 'feedback') return Response.json({ items: [], next_cursor: null });
-      if (query.get('cursor') === '12') return Response.json({ items: [{ ...record, id: 8,
-        kind: 'reset', excerpt: '用户手动重置', dimension: '', before_value: null, after_value: null }], next_cursor: null });
-      return Response.json({ items: [record], next_cursor: 12 });
+      if (query.get('page') === '2') return Response.json({ items: [{ ...record, id: 8,
+        kind: 'reset', excerpt: '用户手动重置', dimension: '', before_value: null, after_value: null }], next_cursor: null, total: 11 });
+      return Response.json({ items: [record], next_cursor: 12, total: 11 });
     }
     return Response.json({ config: { enabled: true, revision: 0 }, items: [], next_cursor: null });
   }));
@@ -43,23 +43,25 @@ it('没有当前范围画像也默认显示所有范围的独立记录，并展�
   expect(within(list).getByText('详略')).toBeVisible();
   expect(within(list).getByText('0 → -1')).toBeVisible();
   expect(within(list).getByText('2026-01-08T00:00:00 UTC')).toBeVisible();
-  expect(requests).toContain('/api/v1/evolution/records?cursor=0');
+  expect(requests).toContain('/api/v1/evolution/records?page=1&limit=10');
   expect(screen.getByText('尚未积累明确反馈。')).toBeVisible();
 });
 
-it('记录倒序游标追加更早页，类型和未关联范围筛选从首页重新读取', async () => {
+it('记录按页读取更早记录，类型和未关联范围筛选从首页重新读取', async () => {
   const requests = server();
   render(<AgentEvolution token="offline" />);
-  fireEvent.click(await screen.findByRole('button', { name: '加载更早演化记录' }));
+  const list = await screen.findByRole('region', { name: '演化记录列表' });
+  await within(list).findByText('长期明确反馈达到门槛');
+  fireEvent.click(within(list).getByTitle('Next Page'));
   await screen.findByText('用户手动重置');
-  expect(requests).toContain('/api/v1/evolution/records?cursor=12');
+  expect(requests).toContain('/api/v1/evolution/records?page=2&limit=10');
   fireEvent.change(screen.getByLabelText('记录类型'), { target: { value: 'feedback' } });
   await screen.findByText('暂无符合条件的演化记录。');
   expect(screen.queryByText('用户手动重置')).not.toBeInTheDocument();
-  expect(requests).toContain('/api/v1/evolution/records?cursor=0&kind=feedback');
+  expect(requests).toContain('/api/v1/evolution/records?page=1&limit=10&kind=feedback');
   fireEvent.change(screen.getByLabelText('记录范围'), { target: { value: 'unbound' } });
   await screen.findByText('通用范围反馈');
-  expect(requests).toContain('/api/v1/evolution/records?cursor=0&kind=feedback&unbound=true');
+  expect(requests).toContain('/api/v1/evolution/records?page=1&limit=10&kind=feedback&unbound=true');
   expect(within(screen.getByRole('region', { name: '演化记录列表' })).getByText('未关联角色（通用）')).toBeVisible();
 });
 
@@ -70,7 +72,7 @@ it('通用页面可按独立记录查看其他角色画像依据并按所见版�
   const detail = await screen.findByRole('region', { name: '演化记录' });
   expect(detail).toHaveFocus();
   expect(within(detail).getByText('依据反馈 #1、#4、#9')).toBeVisible();
-  expect(requests).toContain('/api/v1/evolution/profiles/7?cursor=0');
+  expect(requests).toContain('/api/v1/evolution/profiles/7?page=1&limit=10');
   fireEvent.click(within(detail).getByRole('button', { name: '重置此对象的习惯' }));
   fireEvent.click(within(detail).getByRole('button', { name: '确认重置' }));
   await screen.findByText('习惯已重置，旧反馈不再参与演化。');

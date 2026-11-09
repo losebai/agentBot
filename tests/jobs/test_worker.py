@@ -98,7 +98,7 @@ async def test_standalone_entry_releases_clients_and_inspection_never_builds_ai(
 ):
     """单轮执行与本机审计均释放资源，审计不装配模型或机器人。"""
     pool = SimpleNamespace(connect=Mock(), aclose=AsyncMock())
-    ai = SimpleNamespace(aclose=AsyncMock())
+    ai = SimpleNamespace(aclose=AsyncMock(), providers={})
     construct_ai = Mock(return_value=ai)
     monkeypatch.setattr(worker, "load_bootstrap_config", Mock())
     monkeypatch.setattr(worker, "database_params", Mock(return_value=DatabaseParams()))

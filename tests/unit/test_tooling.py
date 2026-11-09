@@ -162,8 +162,8 @@ def test_available_tools_includes_tts_only_when_database_client_exists(
     assert manager.available_tools(_private_event()) == expected
 
 
-def test_available_group_tools_matches_normal_group_chat_capabilities(chat_plugin) -> None:
-    """无入站事件的自动发言仍获得普通群聊当前启用的完整工具白名单。"""
+def test_available_group_tools_excludes_user_only_jobs(chat_plugin) -> None:
+    """自动发言保留普通群聊能力，但不获得要求真人委托的定时任务工具。"""
 
     config = chat_plugin.plugin_config.model_copy(
         update={
@@ -186,7 +186,6 @@ def test_available_group_tools_matches_normal_group_chat_capabilities(chat_plugi
     )
 
     assert manager.available_group_tools() == (
-        "job",
         "memory",
         "naraka_query",
         "naraka_search",
@@ -196,6 +195,76 @@ def test_available_group_tools_matches_normal_group_chat_capabilities(chat_plugi
         "local_workflow_generate_video",
         "tts_generate",
     )
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+async def test_job_identity_does_not_break_auto_speak_tool_binding(
+    chat_plugin, monkeypatch, automatic,
+):
+    """真实工具桥接与 Job 绑定验证来源身份；自动发言保留群成员工具，真人保留 Job。"""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority
+    from agent_bot.agent.tools.chat import ChatToolBridge
+    from agent_bot.agent.tools.runtime import ToolRuntime
+    from agent_bot.integrations.mcp import ChatMcpServer
+    from agent_bot.jobs.tools import JobTools
+    from agent_bot.models import ChatContext
+    from agent_bot.services.chat_tools import build_chat_tool_registry
+    from agent_bot.services.conversation_queue import ConversationJob
+    from agent_bot.services.tool_sessions import ToolSessionStore
+
+    class EmptyConnector:
+        """只替换远程连接，不运行模型或向 QQ 发消息。"""
+
+        @asynccontextmanager
+        async def open(self, *args, **kwargs):
+            """本轮没有远程工具，保留实际本地工具装配。"""
+            yield SimpleNamespace(tools=(), warnings=())
+
+    config = chat_plugin.plugin_config.model_copy(update={
+        "chat_mcp_enabled": True, "chat_job_enabled": True,
+        "chat_mention_tool_enabled": True, "chat_tagged_memory_enabled": False,
+    })
+    sessions = ToolSessionStore(ttl_seconds=30, max_sessions=2)
+    manager = ChatToolSessionManager(
+        config_provider=lambda: config, store_provider=lambda: sessions,
+        naraka_service_provider=lambda: None,
+        group_member_refresher=lambda _bot, _group: None,
+    )
+    monkeypatch.setattr(manager, "queued_bot", lambda _: Mock(self_id="90001"))
+    tools = (manager.available_group_tools() if automatic
+             else manager.available_tools(_private_event()))
+    job = ConversationJob(
+        job_id="identity-regression",
+        request_id="auto-regression" if automatic else "qq-regression",
+        created_at=1, session_id="group-session", bot_id="90001", group_id="20001", scene="group",
+        user_id="90001" if automatic else "10001", prompt="傻桃",
+        memory_source_text=None if automatic else "稍后提醒我",
+        auto_speak_max_reply_chars=100 if automatic else None, chat_tools=tools,
+        chat_context=ChatContext(scene="group", botId="90001", groupId="20001", senderId="10001"),
+    )
+    server = ChatMcpServer(store=sessions, registry=build_chat_tool_registry(),
+                          allowed_hosts=["localhost:*"])
+    runtime = ToolRuntime(EmptyConnector(), ChatToolBridge(server), job_tools=JobTools(Mock()))
+    snapshot = SimpleNamespace(agent=None, mcps=(), resolved=SimpleNamespace(
+        model=SimpleNamespace(reference="model:1"),
+    ))
+    async with manager.open_queued_session(job) as lease:
+        context = await sessions.resolve(lease.token)
+        assert context.user_id == job.user_id
+        assert context.chat_context.sender_id == "10001"
+        async with runtime.open(
+            snapshot,
+            AgentRequest(model="model:1", session_id=job.session_id,
+                         request_id=job.request_id, prompt=job.prompt),
+            ExecutionAuthority(entry="qq", allowed_tools=lease.tools, chat_token=lease.token),
+        ) as bound:
+            assert {tool.name for tool in bound.definitions} == (
+                {"mention_member"} if automatic else {"job"}
+            )
 
 
 @pytest.mark.asyncio

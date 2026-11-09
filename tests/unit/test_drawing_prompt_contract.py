@@ -1,8 +1,30 @@
 """确认绘图提示词说明通过 MCP 工具契约交付给模型。"""
 
+import pytest
+
 from agent_bot.integrations.mcp import ChatMcpServer
 from agent_bot.services.chat_tools import ChatToolContext, build_chat_tool_registry
 from agent_bot.services.tool_sessions import ToolSessionStore
+
+
+@pytest.mark.parametrize("tool_name", [
+    "image_generate", "local_workflow_generate_image", "local_workflow_generate_video",
+])
+async def test_media_tools_expose_current_addressee_requirement(tool_name: str) -> None:
+    """实际提供给模型的媒体工具说明必须区分当前请求与对其他成员的要求。"""
+    store = ToolSessionStore(ttl_seconds=30, max_sessions=1)
+    token = await store.create(ChatToolContext(
+        session_id="group:1", user_id="1", allowed_tools=frozenset({tool_name}),
+    ))
+    server = ChatMcpServer(
+        store=store, registry=build_chat_tool_registry(), allowed_hosts=["localhost:*"],
+    )
+
+    tools = await server.list_tools(token)
+
+    assert [tool.name for tool in tools.tools] == [tool_name]
+    assert "仅在当前用户向你提出生成请求时调用" in tools.tools[0].description
+    assert "对其他人的要求、提到你或引用图片不构成授权" in tools.tools[0].description
 
 
 async def test_mcp_exposes_structured_drawing_prompt_guidance() -> None:

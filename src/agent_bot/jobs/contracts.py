@@ -42,11 +42,33 @@ class JobOwner(JobModel):
         return hashlib.sha256(payload.encode()).hexdigest()
 
 
+class JobExecutionContext(JobModel):
+    """宿主保存的能力上限；不接受模型补充字段，不保存令牌或供应商凭据。"""
+
+    tools: tuple[str, ...] = Field(max_length=256)
+    mcp_tools: dict[str, tuple[str, ...]] = Field(default_factory=dict, max_length=3)
+
+    @model_validator(mode="after")
+    def bounded_names(self):
+        """限制持久授权元数据的规模，与运行时工具名称预算一致。"""
+        names = (*self.tools, *self.mcp_tools,
+                 *(name for values in self.mcp_tools.values() for name in values))
+        if any(not name or len(name) > 200 for name in names):
+            raise ValueError("invalid tool name")
+        if any(len(names) > 32 for names in self.mcp_tools.values()):
+            raise ValueError("too many remote tools")
+        return self
+
+
 class JobScope(JobOwner):
     """宿主快照提供请求幂等标识、稳定模型引用和系统提示，不持久化凭据。"""
 
     request_id: str = Field(min_length=1, max_length=256)
     model: str = Field(min_length=1, max_length=200)
+    agent_code: str | None = Field(
+        default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    execution_context: JobExecutionContext | None = Field(default=None, repr=False)
     system_prompt: str = Field(default="", max_length=32000, repr=False)
 
     @field_validator("request_id", "model")
@@ -122,5 +144,7 @@ class JobRecord(JobView):
     """仅执行器读取的内部任务快照。"""
 
     model: str
+    agent_code: str | None = None
+    execution_context: JobExecutionContext | None = Field(default=None, repr=False, exclude=True)
     system_prompt: str = Field(repr=False, exclude=True)
     lease_token: str = Field(pattern=JOB_ID, repr=False, exclude=True)

@@ -132,16 +132,20 @@ function EvolutionBody({ token, agentId }: { token: string; agentId: number | nu
 
   return <div className="agent-evolution-body">
     <Modal title="演进研究预览" open={!!research} onCancel={() => setResearch(undefined)} footer={null}>
-      <p>仅研究已保存的真实反馈，不修改习惯。手动演进沿用三日、七天跨度与净支持阈值。</p>
+      <p>研究已保存的真实反馈和已收集的有效偏好记忆。一次净支持即可手动应用，不要求跨日期等待。</p>
       <Table rowKey="dimension" pagination={false} dataSource={research?.changes || []} columns={[
         { title: '习惯', dataIndex: 'dimension', render: (key: string) => labels[key] },
         { title: '预计变化', render: (_, row) => `${row.before} → ${row.after}` },
         { title: '净支持', dataIndex: 'net_support' }, { title: '不同日期', dataIndex: 'dates' },
       ]} />
+      {!!research?.memory_evidence?.length && <Table caption="参与研究的偏好记忆" rowKey={row => `${row.memory_id}-${row.dimension}`} pagination={false} dataSource={research.memory_evidence} columns={[
+        { title: '记忆', render: (_, row) => `#${row.memory_id} · 版本 ${row.revision}` },
+        { title: '偏好', dataIndex: 'content' }, { title: '来源原话', dataIndex: 'excerpt' },
+      ]} />}
       <Button type="primary" loading={busy} disabled={!config?.enabled || !research?.changes.some(item => item.eligible && item.before !== item.after)} onClick={() => void advance()}>手动演进</Button>
     </Modal>
-    <p>长期互动逐步形成表达习惯。相同对象的明确反馈需出现在至少 3 个不同日期，跨度至少 7 天；相反反馈会抵消，每次只调整一档。</p>
-    <p className="field-help">先支持“以后请简洁一点”“以后请详细一点”“以后请亲切一点”“以后请幽默一点”“以后请主动一点”等完整反馈句。使用最近 90 天的证据，个人习惯互相隔离；不修改角色和工具权限。此处操作立即保存。</p>
+    <p>长期互动逐步形成表达习惯。同一对象的明确反馈或有效偏好记忆可参与研究；自动演进需要三次独立净支持，手动一次即可，相反反馈抵消，每次只调整一档。</p>
+    <p className="field-help">先支持“以后请简洁一点”“以后请详细一点”“以后请亲切一点”“以后请幽默一点”“以后请主动一点”等完整反馈句，也支持“简洁一点”“请温柔一点”。使用最近 90 天的证据，个人习惯互相隔离；不修改角色和工具权限。此处操作立即保存。</p>
     <p className="field-help">通用习惯适用于所有普通对话；角色范围的非零习惯优先，零值沿用通用习惯。各范围分别暂停和重置。</p>
     <p className="field-help">档位范围 -3 至 +3。负值趋向简洁、正式、严肃、减少主动建议；正值趋向详细、亲切、幽默、增加主动建议。</p>
     {error && <Alert type="error" showIcon message={error} />}

@@ -85,6 +85,8 @@ MIGRATIONS = (
               'persistent-agent.sqlite.sql', True),
     Migration('0.6.3', 'agent-portrait-v1', 'agent-portrait.sql',
               'agent-portrait.sqlite.sql', True),
+    Migration('0.6.3', 'job-agent-execution-v1', 'job-agent-execution.sql',
+              'job-agent-execution.sqlite.sql', True),
 )
 
 
@@ -281,6 +283,33 @@ def _validate_portrait(connection: Any, backend: str) -> None:
             raise UpgradeError("角色人物图主键、二进制列或级联外键结构不匹配，停止启动。")
 
 
+def _validate_job_execution(connection: Any, backend: str) -> None:
+    """重入不能把错误的同名字段登记成功；启动时持续核对新增列类型和空值语义。"""
+    with connection.cursor() as cursor:
+        if backend == "sqlite":
+            cursor.execute("PRAGMA table_info(agent_bot_job)")
+            columns = {row["name"]: (row["type"].lower(), bool(row["notnull"]),
+                                     row["dflt_value"]) for row in cursor.fetchall()}
+            expected = {"agent_code": ("text", False, None),
+                        "execution_context": ("text", False, None)}
+            cursor.execute("SELECT sql FROM sqlite_master WHERE name='agent_bot_job'")
+            definition = re.sub(r"\s+", "", cursor.fetchone()["sql"]).lower()
+            valid_json = ("check(execution_contextisnullorjson_valid(execution_context))"
+                          in definition)
+        else:
+            cursor.execute(
+                "SELECT COLUMN_NAME AS name,COLUMN_TYPE AS type,IS_NULLABLE AS nullable,"
+                "COLUMN_DEFAULT AS default_value FROM information_schema.columns "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='agent_bot_job'")
+            columns = {row["name"]: (row["type"].lower(), row["nullable"] == "NO",
+                                     row["default_value"]) for row in cursor.fetchall()}
+            expected = {"agent_code": ("varchar(64)", False, None),
+                        "execution_context": ("json", False, None)}
+            valid_json = True
+        if not valid_json or any(columns.get(name) != value for name, value in expected.items()):
+            raise UpgradeError("Job Agent 执行字段结构不匹配，停止启动；请核对定时执行增量。")
+
+
 def _execute(connection: Any, script: str) -> None:
     """逐条执行受控脚本，不能使用会隐式提交 SQLite 事务的 executescript。"""
     with connection.cursor() as cursor:
@@ -443,6 +472,10 @@ def upgrade_database(
                         - ({"personality_prompt"} if name == "agent_bot_agent" else set())
                         - ({"user_agent"} if name == "agent_bot_ai_provider" else set())
                         - ({"system_kind"} if name == "agent_bot_call_record" else set())
+                        - (
+                            {"agent_code", "execution_context"}
+                            if name == "agent_bot_job" else set()
+                        )
                         for name, columns in expected.items()
                     }
                     _validate(
@@ -515,8 +548,19 @@ def upgrade_database(
                     ):
                         # 新库初始化脚本已包含该列；只补迁移记录，避免重复执行 ALTER。
                         pass
+                    elif item.name == "job-agent-execution-v1":
+                        # MySQL 每次 ADD 都可能已提交；逐字段恢复，不跳过缺失的后一列。
+                        for statement in split_sql(script):
+                            column = re.search(r"ADD COLUMN (\w+)", statement)[1]
+                            if column not in _schema(connection, params.backend).get(
+                                "agent_bot_job", set()
+                            ):
+                                with connection.cursor() as cursor:
+                                    cursor.execute(statement)
                     else:
                         _execute(connection, script)
+                    if item.name == "job-agent-execution-v1":
+                        _validate_job_execution(connection, params.backend)
                     if item.name == 'agent-portrait-v1':
                         _validate(
                             _schema(connection, params.backend),
@@ -539,6 +583,8 @@ def upgrade_database(
                     current_step = None
                     applied.append(item.name)
                 _validate(_schema(connection, params.backend), expected)
+                if any(item.name == "job-agent-execution-v1" for item in active):
+                    _validate_job_execution(connection, params.backend)
                 if any(item.name == "agent-portrait-v1" for item in active):
                     _validate_portrait(connection, params.backend)
                 if any(item.name == 'persistent-agent-v1' for item in active):

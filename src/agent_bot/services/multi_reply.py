@@ -17,6 +17,7 @@ PLAIN_REPLY_PROMPT = (
     "[QQ 单条回复协议]\n"
     "本轮最终聊天回复直接输出可发送的正文，以本轮协议为准。"
     "不要为整条回复添加 JSON 字符串、数组、对象、花括号或首尾引号包装。"
+    "唯一例外：决定不回复时只输出 []，表示沉默；不要用空白或空字符串代替。"
     "正文中必要的引用、代码和用户要求展示的数据格式照常保留。"
     "工具调用仍使用原生工具协议，不把工具参数写成最终回复。"
 )
@@ -30,19 +31,22 @@ def build_multi_reply_prompt(config: "RuntimeConfig") -> str:
         "仅最终回复正文使用标准 JSON 字符串数组，所有数组元素都是非空消息。"
         f"消息数量为 1 至 {config.chat_multi_reply_max_messages} 条。"
         '例如：["第一条消息", "第二条消息"]；单条也使用 ["回答正文"]。'
+        "决定不回复时只输出空数组 []，表示沉默，不生成空字符串消息。"
         "数组之外不得输出说明、Markdown 代码块围栏或其他文字。"
         "工具调用保持原工具协议；该数组不是工具参数，不要把工具轮的解释当成最终回复。"
     )
 
 
 def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:
-    """完整解析后检查类型和条数，格式错误不得修复或退回原文发送。"""
+    """空数组表示明确沉默；其他回复检查类型和条数，错误不得退回原文发送。"""
     try:
         messages = json.loads(text)
     except (ValueError, RecursionError) as error:
         raise ChatAiProtocolError(
             "多条回复必须是完整的 JSON 字符串数组", error_code="CHAT_MULTI_REPLY_INVALID",
         ) from error
+    if messages == []:
+        return ()
     if (isinstance(messages, list) and 1 <= len(messages) <= maximum
             and all(isinstance(item, str) for item in messages)):
         # 在生成持久化正文和分段之前使用同一结果，避免投递时改写造成来源不一致。
@@ -53,6 +57,14 @@ def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:
         f"多条回复须包含 1 至 {maximum} 条非空字符串消息",
         error_code="CHAT_MULTI_REPLY_INVALID",
     )
+
+
+def is_silent_reply(text: str) -> bool:
+    """只接受完整 JSON 空数组作为沉默信号，空白或包裹该字符的正文不是沉默。"""
+    try:
+        return json.loads(text) == []
+    except (ValueError, RecursionError):
+        return False
 
 
 def join_reply_array(text: str) -> str:

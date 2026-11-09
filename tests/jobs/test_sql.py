@@ -42,7 +42,11 @@ def test_incremental_jobs_schema_is_comment_complete_and_matches_initialization(
     assert not re.search(r"\b(DROP|TRUNCATE|DELETE|INSERT|ALTER)\b", statements, re.I)
     assert len(re.findall(r"COMMENT='[^']*[\u4e00-\u9fff][^']*'", sql)) == 3
     for name, declarations in tables.items():
-        assert normalized(",".join(declarations)) == normalized(",".join(unified[name]))
+        expected = normalized(",".join(unified[name]))
+        if name == "agent_bot_job":
+            expected = expected.replace("agent_code VARCHAR(64)NULL,", "").replace(
+                "execution_context JSON NULL,", "")
+        assert normalized(",".join(declarations)) == expected
         for declaration in declarations:
             if declaration.strip().split()[0].upper() not in {
                 "KEY",
@@ -53,3 +57,32 @@ def test_incremental_jobs_schema_is_comment_complete_and_matches_initialization(
                 assert re.search(r"COMMENT '[^']*[\u4e00-\u9fff][^']*'", declaration)
     assert "UNIQUE KEY" in sql and "(deduplication_key)" in sql
     assert "REFERENCES agent_bot_job_owner" in sql
+
+
+
+def test_job_agent_migration_adds_columns_and_matches_initialization():
+    """增量升级后的字段、默认值和可空性与新库一致，历史值保留。"""
+    import sqlite3
+
+    root = Path(__file__).resolve().parents[2] / "sql"
+    script = (root / "agent_bot_init.sqlite.sql").read_text("utf-8")
+    with sqlite3.connect(":memory:") as fresh, sqlite3.connect(":memory:") as upgraded:
+        fresh.executescript(script)
+        old = script.replace("    agent_code TEXT COLLATE NOCASE NULL,\n", "").replace(
+            "    execution_context TEXT NULL CHECK "
+            "(execution_context IS NULL OR json_valid(execution_context)),\n",
+            "")
+        upgraded.executescript(old)
+        upgraded.execute("INSERT INTO agent_bot_job_owner(owner_key) VALUES ('legacy')")
+        upgraded.execute(
+            "INSERT INTO agent_bot_job(id,owner_key,deduplication_key,bot_id,session_id,"
+            "sender_id,scene,model,system_prompt,prompt,status,run_at,created_at) "
+            "VALUES ('old','legacy','old','10001','s','10002','private','model:1',"
+            "'原提示','原任务','PENDING','2026-11-01 00:00:00','2026-11-01 00:00:00')")
+        upgraded.executescript((root / "job-agent-execution.sqlite.sql").read_text("utf-8"))
+        assert upgraded.execute(
+            "SELECT prompt,system_prompt,agent_code,execution_context FROM agent_bot_job"
+        ).fetchall() == [("原任务", "原提示", None, None)]
+        expected = {row[1]: row[2:] for row in fresh.execute("PRAGMA table_info(agent_bot_job)")}
+        actual = {row[1]: row[2:] for row in upgraded.execute("PRAGMA table_info(agent_bot_job)")}
+        assert actual == expected

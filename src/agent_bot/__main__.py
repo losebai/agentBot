@@ -4,25 +4,26 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+# 帮助与错误共用命令列表，避免有效入口在错误提示中遗漏。
+USAGE = (
+    "usage: taobot [database (db) init/upgrade | records migrate | "
+    "settings ... | workflows ... | worker [--memory-only | --autonomy] "
+    "[--once | --inspect JOB_ID] | autonomy evaluate/serve | plugin list/run ... | --help]"
+)
+
 
 def main(argv: Sequence[str] | None = None) -> int:
     """离线命令先分发，避免初始化机器人或打开网络监听。"""
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] in (["--help"], ["-h"]):
-        print(
-            "usage: taobot [database init/upgrade | records migrate | "
-            "settings ... | workflows ... | worker [--memory-only | --autonomy] "
-            "[--once | --inspect JOB_ID] | "
-            "autonomy evaluate/serve | "
-            "plugin list/run ... | --help]\n"
-            "Without a subcommand, start the bot and browser management service."
-        )
+        print(USAGE + "\nWithout a subcommand, start the bot and browser management service.")
         return 0
     if arguments[:1] == ["settings"]:
         from agent_bot.config_cli import run
 
         return run(arguments[1:])
-    if arguments[:1] == ["database"]:
+    # db 为已公布迁移命令的别名，复用同一离线升级入口，不单独实现迁移逻辑。
+    if arguments[:1] in (["database"], ["db"]):
         from agent_bot.database_cli import run
 
         return run(arguments[1:])
@@ -47,9 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return run(arguments[1:])
     if arguments:
-        raise SystemExit(
-            "usage: taobot [settings ... | workflows ... | worker ... | plugin ... | --help]"
-        )
+        raise SystemExit(USAGE)
     return start_service()
 
 

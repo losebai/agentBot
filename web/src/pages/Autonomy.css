@@ -53,3 +53,14 @@
 .independent-heading { display: flex; flex-wrap: wrap; gap: 16px; padding: 0 0 16px; border-bottom: 1px solid #d8e1ed; }
 .independent-heading span { color: #667085; }
 @media (max-width: 600px) { .independent-agent { padding: 12px; } }
+
+
+/* 长身份提示词只在预览区域滚动，避免继承的角色原文撑破编辑弹窗。 */
+.autonomy-inherited-prompts { margin-top: 8px; min-width: 0; }
+.autonomy-inherited-prompts summary { cursor: pointer; color: #53657a; font-size: 12px; }
+.autonomy-inherited-prompt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+.autonomy-inherited-prompt-grid section { min-width: 0; padding: 10px; border: 1px solid #d8e1ed; border-radius: 8px; background: #fff; }
+.autonomy-inherited-prompt-grid strong { display: block; margin-bottom: 6px; font-size: 12px; color: #475467; }
+.autonomy-inherited-prompt-grid pre { max-height: 150px; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12px; line-height: 1.65; }
+.autonomy-identity-fields { min-width: 0; }
+@media (max-width: 600px) { .autonomy-inherited-prompt-grid { grid-template-columns: minmax(0, 1fr); } }

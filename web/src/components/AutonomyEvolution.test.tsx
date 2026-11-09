@@ -9,6 +9,7 @@ it('先预览本人研究，再按同一证据版本手动应用，失败保留�
     before: { verbosity: 0, warmth: 0, humor: 0, initiative: 0 },
     after: { verbosity: -1, warmth: 0, humor: 0, initiative: 0 },
     changes: [{ dimension: 'verbosity' as const, before: 0, after: -1, net_support: -3, dates: 3, eligible: true, evidence_ids: [1, 2, 3] }] };
+  vi.spyOn(api, 'evolutionStatus').mockResolvedValue({ research: null });
   const preview = vi.spyOn(api, 'evolution').mockResolvedValue({ research });
   const advance = vi.spyOn(api, 'advanceEvolution').mockRejectedValueOnce(new Error('证据已变化'));
   render(<AutonomyEvolution api={api} id="alice" />);
@@ -20,4 +21,23 @@ it('先预览本人研究，再按同一证据版本手动应用，失败保留�
   await waitFor(() => expect(advance).toHaveBeenCalledWith('alice', research));
   expect(await screen.findByText('证据已变化')).toBeVisible();
   expect(screen.getByText('0 → -1')).toBeVisible();
+});
+
+
+it('打开页签自动读取后台当前习惯且不会触发研究或手动应用', async () => {
+  const api = new AutonomyApi('offline');
+  const research = { profile_id: 1, revision: 2, preview_key: 'a'.repeat(64),
+    before: { verbosity: -1, warmth: 0, humor: 0, initiative: 0 },
+    after: { verbosity: -1, warmth: 0, humor: 0, initiative: 0 }, changes: [] };
+  const status = vi.spyOn(api, 'evolutionStatus').mockResolvedValue({ research });
+  const preview = vi.spyOn(api, 'evolution');
+  const advance = vi.spyOn(api, 'advanceEvolution');
+  const view = render(<AutonomyEvolution api={api} id="alice" />);
+  expect(await screen.findByText('-1')).toBeVisible();
+  expect(status).toHaveBeenCalledWith('alice', expect.any(AbortSignal));
+  expect(preview).not.toHaveBeenCalled();
+  expect(advance).not.toHaveBeenCalled();
+  const signal = status.mock.calls[0][1];
+  view.unmount();
+  expect(signal?.aborted).toBe(true);
 });

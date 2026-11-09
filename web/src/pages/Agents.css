@@ -63,8 +63,13 @@
 .agent-page .agent-prompt-card { min-width: 0; padding: 18px; border: 1px solid #e9e4ef; border-radius: 12px; background: #fdfbff; }
 .agent-prompt-card:nth-child(2) { background: #fbfcff; border-color: #e3e8f0; }
 .agent-field-caption { display: block; margin-bottom: 14px; font-size: 11px; color: #9d89b2; }
-.agent-page .agent-editor .agent-prompt-columns textarea { min-height: 220px; font-size: 13px; line-height: 1.9; border-radius: 8px; background: #fff; }
+.agent-page .agent-editor .agent-prompt-columns textarea { min-height: 260px; max-height: min(52vh, 520px); overflow-y: auto; resize: vertical; font-size: 13px; line-height: 1.75; border-radius: 8px; background: #fff; overflow-wrap: anywhere; }
 .agent-page .agent-prompt-columns .field-help { margin: 9px 0 0; font-size: 11px; }
+.agent-page .agent-prompt-columns { align-items: stretch; }
+.agent-page .agent-prompt-card { display: flex; flex-direction: column; min-height: 0; }
+.agent-page .agent-prompt-card label { display: flex; flex-direction: column; min-height: 0; }
+.agent-page .agent-prompt-preview { max-width: 100%; }
+.agent-page .agent-prompt-preview pre { max-height: min(32vh, 320px); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 基本信息右侧集中保存和撤销；窄屏换行，按钮仍对齐右侧。 */
 .agent-basics-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .agent-basics-header .agent-editor-section-title { padding-top: 0; }
@@ -81,6 +86,7 @@
   .agent-intro-title h2 { font-size: 24px; }
   .agent-character-facts { gap: 10px; }
   .agent-page .agent-prompt-card { padding: 12px; }
+  .agent-page .agent-editor .agent-prompt-columns textarea { min-height: 220px; max-height: 42vh; }
   .agent-page .page-heading { flex-wrap: wrap; }
   .agent-page .page-heading .heading-actions { flex-wrap: wrap; }
 }

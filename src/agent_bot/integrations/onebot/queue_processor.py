@@ -51,6 +51,7 @@ from agent_bot.services.image_task_context import active_image_task
 from agent_bot.services.multi_reply import (
     PLAIN_REPLY_PROMPT,
     build_multi_reply_prompt,
+    is_silent_reply,
     join_reply_array,
     parse_multi_reply,
 )
@@ -396,6 +397,9 @@ class ConversationQueueProcessor:
                     raise ChatAiProtocolError("多条回复正文不能为空")
                 return self._multi_reply_result(job, answer, reply_config, tools, reply_collector)
             if answer is not None:
+                # 必须在解码和清理正文前识别明确沉默，不能把空白或被清空的非法标记当作成功。
+                if is_silent_reply(answer):
+                    return ConversationResult(kind="SILENT")
                 # 先解码消息 JSON 及已确认的单字段包装，再按正文决定长度与投递形式。
                 answer = clean_internal_reply_text(join_reply_array(answer))
             # 普通聊天超过文字上限改为完整文件；自动发言继续遵循专用长度上限。
@@ -456,10 +460,12 @@ class ConversationQueueProcessor:
         self, job: ConversationJob, answer: str, config: RuntimeConfig,
         tools: Sequence[ChatToolName], reply_collector: Any,
     ) -> ConversationResult:
-        """先解析模型边界再应用正文预算，文件与历史均不保留 JSON 包装。"""
+        """先识别沉默及消息边界再应用预算，文件与历史均不保留 JSON 包装。"""
         parts = tuple(part.strip() for part in parse_multi_reply(
             answer, config.chat_multi_reply_max_messages,
         ))
+        if not parts:
+            return ConversationResult(kind="SILENT")
         limit = self._reply_limit(job, config.chat_max_reply_chars)
         text = "\n".join(parts)
         as_file = job.auto_speak_max_reply_chars is None and len(text) > limit

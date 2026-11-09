@@ -6,6 +6,14 @@ from agent_bot.ai.errors import AiError
 def classify_api_error(error: AiError) -> tuple[int, str, str]:
     """稳定中文错误文案不回显上游响应、文件路径或凭据。"""
     messages = {
+        'JOB_STATE_CONFLICT': '任务状态已变化，请刷新后再操作',
+        'JOB_NOT_FOUND': '定时任务不存在',
+        'JOB_INVALID_ID': '任务标识无效',
+        'AGENT_BINDING_STALE': '绑定的角色或模型版本已变化，请重新保存宿主策略确认版本',
+        'AGENT_BINDING_CHANGED': '任务绑定与当前身份不同，请核对后确认当前计划',
+        'AUTONOMY_AGENT_UNAVAILABLE': '持续智能体的 Agent 执行器不可用，请检查 worker',
+        'AUTONOMY_AGENT_UNAUTHORIZED': '持续步骤已暂停、取消、过期或授权发生变化',
+
         'AUTONOMY_LOCAL_CHANNEL_REQUIRED': '此操作需要独立本地身份，不能绑定QQ出站',
         'AUTONOMY_NOT_FOUND': '持续身份或任务不存在，或不属于当前密钥命名空间',
         'AUTONOMY_CONFLICT': '身份、任务或提案版本已变化，请刷新核对',

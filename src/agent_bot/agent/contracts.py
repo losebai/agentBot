@@ -183,6 +183,7 @@ class AgentRequest(AiModel):
     """内部请求将 QQ 图片地址与管理上传标识分开，禁止公开序列化。"""
 
     agent_code: str | None = None
+    role_snapshot: str | None = Field(default=None, exclude=True, repr=False, max_length=32000)
     # 仅真人对话积累和应用通用习惯；内部识图及分类不能借用管理员或外层用户身份。
     interaction: bool = Field(default=True, exclude=True, repr=False)
     model: str | None = Field(default=None, max_length=200)

@@ -42,6 +42,9 @@ async def test_host_starts_local_worker_and_chat_api_without_bot(store, monkeypa
             assert (await api.get('/')).headers['location'] == '/index.html?standalone=1'
             assert (await api.get('/health/ready')).status_code == 200
             headers = {'Authorization': 'Bearer offline-password'}
+            choices = await api.get('/api/v1/agents?limit=50', headers=headers)
+            assert choices.status_code == 200 and choices.json()['items'] == []
+            assert (await api.get('/api/v1/agents?limit=50')).status_code == 401
             profile = (await api.post('/api/v1/autonomy/profiles', headers=headers, json={
                 'owner': {'channel': 'local', 'agent_key': 'alice', 'participant_id': 'human',
                           'session_id': 'local'}, 'identity': {'name': 'Alice'},

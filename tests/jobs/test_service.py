@@ -115,3 +115,22 @@ async def test_cancelled_owner_not_overwritten_and_failed_commit_not_replayed(jo
     await service.run_due()
     assert (await job_store.get(scope(), next_job.id)).status == "RUNNING"
     ai.complete.assert_awaited_once()
+
+
+@pytest.mark.parametrize("executor_available", [True, False])
+async def test_new_agent_job_never_falls_back_to_plain_text(
+    job_store, job_clock, executor_available,
+):
+    """执行依赖丢失必须明确失败，不能把行动任务误当成提醒文本完成。"""
+    job = await job_store.create(scope(execution_context={"tools": [], "mcp_tools": {}}), create())
+    job_clock[0] += timedelta(seconds=2)
+    ai = SimpleNamespace(complete=AsyncMock())
+    executor = AsyncMock(return_value=SimpleNamespace(content="Agent 执行结果"))
+    await JobService(job_store, ai, executor if executor_available else None).run_due()
+    result = await job_store.get(scope(), job.id)
+    ai.complete.assert_not_awaited()
+    if executor_available:
+        executor.assert_awaited_once()
+        assert result.status == "SUCCEEDED"
+    else:
+        assert result.status == "FAILED" and result.error_code == "JOB_AGENT_NOT_INITIALIZED"

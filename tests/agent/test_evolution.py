@@ -43,35 +43,35 @@ async def observe(store, agent_id, day, *, subject='a', source=None, text='以�
 
 
 async def test_long_term_feedback_changes_once_with_real_evidence(evolution):
-    """少于三天或不足七天不能变化，成熟证据仅推动一档且可追溯。"""
+    """同一天三条独立反馈即可推动一档，证据消费后不重复强化。"""
     store, agent = evolution
-    for day in (0, 1, 2):
-        profile = await observe(store, agent, day)
+    for source in ('one', 'two'):
+        profile = await observe(store, agent, 0, source=source)
         assert profile['traits']['verbosity'] == 0
-    profile = await observe(store, agent, 7)
+    profile = await observe(store, agent, 0, source='three')
     assert profile['traits']['verbosity'] == -1
     events = (await store.history(agent, profile['id']))['items']
     change = next(row for row in events if row['kind'] == 'change')
     assert (change['before_value'], change['after_value']) == (0, -1)
-    assert len(change['evidence_ids']) == 4
+    assert len(change['evidence_ids']) == 3
     sources = {row['id']: row for row in events if row['kind'] == 'feedback'}
     assert all(sources[id]['excerpt'] == '以后请简洁一点' for id in change['evidence_ids'])
     assert (await observe(store, agent, 8))['traits']['verbosity'] == -1
 
 
 async def test_replay_same_day_and_other_people_cannot_accumulate(evolution):
-    """独立来源仍需跨日期；他人反馈和重复投递不构成额外支持。"""
+    """三条独立来源可同日变化；他人反馈和重复投递不构成额外支持。"""
     store, agent = evolution
     await observe(store, agent, 0, source='same')
     await observe(store, agent, 8, source='same')
     await observe(store, agent, 8, source='second')
     profile = await observe(store, agent, 8, source='third')
-    assert profile['traits']['verbosity'] == 0
+    assert profile['traits']['verbosity'] == -1
     for day in (0, 3, 8):
         other = await observe(store, agent, day, subject='b')
     assert other['traits']['verbosity'] == -1
-    assert (await store.profiles(agent))['items'][0]['traits']['verbosity'] == 0
-    assert len((await store.history(agent, profile['id']))['items']) == 3
+    assert (await store.profiles(agent))['items'][0]['traits']['verbosity'] == -1
+    assert len((await store.history(agent, profile['id']))['items']) == 4
 
 
 async def test_opposing_feedback_offsets_support_and_old_evidence_expires(evolution):
@@ -179,8 +179,8 @@ async def test_records_list_pages_filters_and_preserves_detached_history(evoluti
     linked = await observe(store, agent, 0, source='linked')
     first = await store.records(page=1)
     second = await store.records(page=6)
-    assert len(first['items']) == 10 and len(second['items']) == 4
-    assert first['total'] == second['total'] == 54
+    assert len(first['items']) == 10 and len(second['items']) == 7
+    assert first['total'] == second['total'] == 57
     assert first['items'][0]['agent_id'] == agent
     assert first['items'][0]['agent_name'] == '助手'
     assert not ({row['id'] for row in first['items']}
@@ -189,7 +189,7 @@ async def test_records_list_pages_filters_and_preserves_detached_history(evoluti
     assert all(row['agent_id'] is None for row in (await store.records(unbound=True))['items'])
     await store.reset_profile(global_profile['id'], expected_revision=global_profile['revision'])
     assert len((await store.records(kind='reset'))['items']) == 1
-    assert (await store.records(kind='change'))['items'] == []
+    assert len((await store.records(kind='change'))['items']) == 3
     agent_database.connection.execute('DELETE FROM agent_bot_agent WHERE id=?', (agent,))
     agent_database.connection.commit()
     history = await store.record_history(linked['id'])
@@ -282,3 +282,19 @@ def test_quoted_negated_or_unrelated_text_is_not_feedback(text):
 def test_explicit_feedback_maps_to_bounded_dimensions(text, expected):
     """明确表达映射到固定方向，任意文本不会成为系统指令。"""
     assert extract_feedback(text) == expected
+
+
+async def test_single_direct_feedback_can_be_manually_applied_without_waiting(evolution):
+    """直接表达不要求以后前缀，手动确认一次即可；消费后旧预览不能再应用。"""
+    store, agent = evolution
+    profile = await observe(store, agent, 0, text='请简洁一点')
+    assert profile['traits']['verbosity'] == 0
+    research = await store.preview(profile['id'])
+    assert research['after']['verbosity'] == -1
+    changed = await store.advance_profile(profile['id'], expected_revision=research['revision'],
+                                          preview_key=research['preview_key'])
+    assert changed['traits']['verbosity'] == -1
+    assert (await store.preview(profile['id']))['after']['verbosity'] == -1
+    with pytest.raises(AgentError):
+        await store.advance_profile(profile['id'], expected_revision=research['revision'],
+                                    preview_key=research['preview_key'])

@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,7 +40,7 @@ async def run_fixed_suite(*, read_resource=read_sql_resource) -> dict:
 
         def initialize():
             """只在本次临时文件执行完整初始化，不调用生产升级入口。"""
-            with sqlite3.connect(params.sqlite_path) as connection:
+            with closing(sqlite3.connect(params.sqlite_path)) as connection:
                 connection.executescript(script)
 
         await finish_database_write(initialize)

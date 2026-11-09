@@ -17,6 +17,7 @@ class CustomBuildHook(BuildHookInterface):
                          'UPGRADE-0.6.3.md',
                          'persistent-agent.sql', 'persistent-agent.sqlite.sql',
                          'agent-portrait.sql', 'agent-portrait.sqlite.sql',
+                         'job-agent-execution.sql', 'job-agent-execution.sqlite.sql',
                          'call-record-classification.sql', 'call-record-classification.sqlite.sql',
                          'job-recovery.sql', 'job-recovery.sqlite.sql',
                          'stickers-init.sql', 'stickers-init.sqlite.sql',

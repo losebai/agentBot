@@ -34,7 +34,9 @@ def install_autonomy_routes(router: APIRouter, runtime) -> None:
                 secret=runtime.config.chat_session_secret.get_secret_value(),
                 local_only=getattr(runtime, "local_only", False),
             )
-            yield AutonomyService(store, memories)
+            yield AutonomyService(
+                store, memories, agent_catalog=getattr(runtime, "agent_catalog", None)
+            )
 
     @router.get("/autonomy/profiles")
     async def profiles(after: str = "", limit: int = Query(50, ge=1, le=100)):
@@ -89,6 +91,19 @@ def install_autonomy_routes(router: APIRouter, runtime) -> None:
         """分层检索当前授权情节、事实、关系及任务，返回真实命中的来源与版本。"""
         async with service(read_only=True) as agent:
             return await agent.memory_view(id, query=query)
+
+    @router.get("/autonomy/profiles/{id}/reflection")
+    async def reflection(id: str):
+        """读取最近自我演讲和下一步意图，不触发新的模型调用。"""
+        async with service(read_only=True) as agent:
+            profile = await agent.store.get_profile(id)
+            return {"state": profile["state"], "context": await agent.store.reflection_context(id)}
+
+    @router.post("/autonomy/profiles/{id}/wake", status_code=204)
+    async def wake(id: str):
+        """手动唤醒只提前下一轮检查，不绕过暂停、预算或审批。"""
+        async with service() as agent:
+            await agent.store.wake(id)
 
     @router.get("/autonomy/profiles/{id}/tasks")
     async def tasks(id: str, after: str = "", limit: int = Query(50, ge=1, le=100)):
@@ -146,17 +161,25 @@ def install_autonomy_routes(router: APIRouter, runtime) -> None:
             evolution = EvolutionStore(agent.store.params, connect=agent.store.connect)
             return {'research': await evolution.preview(profile_id)}
 
+    @router.post('/autonomy/profiles/{id}/evolution/research')
+    async def evolution_research(id: str):
+        """显式研究收集本人有效记忆证据，但不应用习惯或调用模型。"""
+        async with service() as agent:
+            evolution, state, preferences = await agent.research_evolution(id)
+            return {'research': (await evolution.preview(state['id'], memories=preferences)
+                                 if state else None)}
+
     @router.post('/autonomy/profiles/{id}/evolution')
     async def evolution_advance(id: str, body: EvolutionAdvance):
         """应用自身研究快照，不能由网页提交其他演进画像ID。"""
-        from agent_bot.evolution.store import EvolutionStore
 
         async with service() as agent:
             profile_id = await agent.store.evolution_profile(id)
             if profile_id is None:
                 raise AiError('AUTONOMY_NOT_FOUND', status_code=404)
-            evolution = EvolutionStore(agent.store.params, connect=agent.store.connect)
-            return await evolution.advance_profile(profile_id, **body.model_dump())
+            evolution, _state, preferences = await agent.research_evolution(id)
+            return await evolution.advance_profile(
+                profile_id, memories=preferences, **body.model_dump())
 
     @router.post("/autonomy/profiles/{id}/evaluate")
     async def evaluate(id: str):

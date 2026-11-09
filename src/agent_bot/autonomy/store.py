@@ -15,6 +15,7 @@ from agent_bot.autonomy.contracts import (
     Policy,
     ProfileCreate,
     ProfileUpdate,
+    SelfReflection,
     SelfState,
     Step,
     TaskCreate,
@@ -22,7 +23,7 @@ from agent_bot.autonomy.contracts import (
 from agent_bot.memory.policy import time_value
 
 LEASE_SECONDS = 180
-MODEL_ACTIONS = {"plan", "draft", "consolidate"}
+MODEL_ACTIONS = {"plan", "draft", "consolidate", "reflect"}
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
 
@@ -90,6 +91,35 @@ class AutonomyStore(AiDatabase):
             raise AiError('AUTONOMY_NOT_FOUND', status_code=404)
         return {**row, "document": document}
 
+    def _identity_for_agent(self, connection, agent_code: str) -> dict:
+        """绑定 Agent 时建立最小独立身份快照；角色和人格仍由 Agent 运行时继承。"""
+        row = query(connection, "SELECT name,enabled FROM agent_bot_agent WHERE code=%s",
+                    (agent_code,), one=True)
+        if row is None:
+            raise AiError("AGENT_CONFIG_NOT_FOUND", status_code=404)
+        if not row["enabled"]:
+            raise AiError("AGENT_CONFIG_DISABLED", status_code=409)
+        return {"name": row["name"][:100], "role": "", "style": "",
+                "relationships": "", "boundaries": ""}
+
+    def _agent_binding(self, connection, agent_code: str | None) -> dict | None:
+        """固定已确认的角色及主模型版本，不把目录凭据复制进身份或任务文档。"""
+        if not agent_code:
+            return None
+        row = query(connection,
+            "SELECT a.id,a.code,a.revision,a.enabled,a.model_id,m.revision AS model_revision,"
+            "m.enabled AS model_enabled,m.provider_id,p.revision AS provider_revision,"
+            "p.enabled AS provider_enabled FROM agent_bot_agent a "
+            "JOIN agent_bot_ai_model m ON m.id=a.model_id "
+            "JOIN agent_bot_ai_provider p ON p.id=m.provider_id WHERE a.code=%s",
+            (agent_code,), one=True)
+        if row is None:
+            raise AiError("AGENT_CONFIG_NOT_FOUND", status_code=404)
+        if not all(row[key] for key in ("enabled", "model_enabled", "provider_enabled")):
+            raise AiError("AGENT_CONFIG_DISABLED", status_code=409)
+        return {key: row[key] for key in ("id", "code", "revision", "model_id",
+                                         "model_revision", "provider_id", "provider_revision")}
+
     def _audit(self, connection, id: str, kind: str, document: dict, subject=None) -> None:
         """变更与审计一起提交，只有受控错误码进入审计，正文仅保留必要证据和设定。"""
         # 同一身份写入均持有父行锁；相同微秒或时钟回拨时仍按提交顺序分页。
@@ -143,6 +173,9 @@ class AutonomyStore(AiDatabase):
                 raise AiError('AUTONOMY_LOCAL_CHANNEL_REQUIRED', status_code=409)
             if body.owner.model_dump().get('channel') == 'local' and body.policy.notify_qq:
                 raise AiError('AUTONOMY_LOCAL_CHANNEL_REQUIRED', status_code=409)
+            binding = self._agent_binding(connection, body.policy.agent_code)
+            identity = (body.identity.model_dump() if body.identity is not None
+                        else self._identity_for_agent(connection, body.policy.agent_code))
             owner = hashlib.sha256((self.namespace + body.owner.owner_key).encode()).hexdigest()
             existing = query(
                 connection,
@@ -155,7 +188,8 @@ class AutonomyStore(AiDatabase):
             id, now = uuid.uuid4().hex, self.now()
             document = {
                 "owner": body.owner.model_dump(mode="json"),
-                "identity": body.identity.model_dump(),
+                "identity": identity,
+                "agent_binding": binding,
                 "policy": body.policy.model_dump(),
                 "state": SelfState().model_dump(),
                 "usage": {},
@@ -218,6 +252,7 @@ class AutonomyStore(AiDatabase):
             row = self._profile(connection, id, lock=True)
             if row["revision"] != body.expected_revision:
                 raise AiError("AUTONOMY_CONFLICT", status_code=409)
+            previous_code = row["document"]["policy"].get("agent_code")
             for key in ("identity", "policy", "state"):
                 value = getattr(body, key)
                 if value is not None:
@@ -228,6 +263,12 @@ class AutonomyStore(AiDatabase):
             if (row['document']['owner'].get('channel') == 'local'
                     and row['document']['policy']['notify_qq']):
                 raise AiError('AUTONOMY_LOCAL_CHANNEL_REQUIRED', status_code=409)
+            if body.policy is not None and (
+                body.policy.agent_code != previous_code or body.confirm_agent_binding
+            ):
+                row["document"]["agent_binding"] = self._agent_binding(
+                    connection, body.policy.agent_code,
+                )
             row["revision"] += 1
             self._save_profile(connection, row, wake=self.now())
             self._audit(connection, id, "identity_updated", self._view(row))
@@ -371,11 +412,14 @@ class AutonomyStore(AiDatabase):
             "status": row["status"],
             "attempts": row["attempts"],
             "request_id": row["request_id"],
+            "kind": row["document"].get("kind", "user_task"),
             "next_run_at": time_value(row["next_run_at"]).replace(tzinfo=timezone.utc).isoformat(),
             **row["document"],
         }
 
-    def _create_task(self, connection, profile: dict, body: TaskCreate, *, episode=None) -> dict:
+    def _create_task(
+        self, connection, profile: dict, body: TaskCreate, *, episode=None, kind="user_task"
+    ) -> dict:
         """调用者已锁身份，事件发现与管理员创建使用同一幂等和容量约束。"""
         id = profile["id"]
         existing = query(
@@ -406,10 +450,13 @@ class AutonomyStore(AiDatabase):
             "outputs": [],
             "identity": profile["document"]["identity"],
             "identity_revision": profile["revision"],
+            "agent_binding": profile["document"].get("agent_binding"),
+            "agent_tools": profile["document"]["policy"].get("allowed_tools", []),
             "episode_id": episode,
             "error_code": None,
             "approved_revision": None,
             "notified": False,
+            "kind": kind,
         }
         with connection.cursor() as cursor:
             cursor.execute(
@@ -429,6 +476,60 @@ class AutonomyStore(AiDatabase):
             )
         self._audit(connection, id, "task_created", {"goal": body.goal, "steps": steps}, task_id)
         return self._task_view(self._task(connection, id, task_id))
+
+    async def schedule_self_cycle(self, id: str) -> bool:
+        """到期且空闲时创建一轮自我观察任务，保证同一时间只有一个循环检查点。"""
+        def write(connection):
+            """循环唤醒只写入有界任务，不在事务内调用模型或外部工具。"""
+            profile = self._profile(connection, id, lock=True)
+            policy = Policy.model_validate(profile["document"]["policy"])
+            now = self.now()
+            if (policy.paused or not policy.self_cycle_enabled
+                    or time_value(profile["next_wake_at"]) > now):
+                return False
+            active = query(
+                connection,
+                "SELECT id FROM agent_bot_autonomy_task WHERE profile_id=%s "
+                "AND status NOT IN ('succeeded','failed','cancelled') LIMIT 1",
+                (id,), one=True,
+            )
+            if active:
+                return False
+            if ((not policy.model and not policy.agent_code)
+                    or policy.input_cost_per_million is None):
+                profile["document"]["state"].update(
+                    next_intent="", activity="sleeping", emotion="concerned",
+                    recent_errors=["MODEL_PRICE_OR_SELECTION_REQUIRED",
+                                   *profile["document"]["state"].get("recent_errors", ())][:10],
+                )
+                self._save_profile(
+                    connection, profile,
+                    wake=now + timedelta(seconds=policy.self_reflection_interval_seconds),
+                )
+                return False
+            slot = int(now.timestamp()) // policy.self_reflection_interval_seconds
+            self._create_task(
+                connection, profile,
+                TaskCreate(
+                    request_id=f"self-cycle:{slot}",
+                    goal="自我循环：观察近期事件、记忆和未完成事项，形成下一步判断",
+                    steps=(Step(action="reflect"),),
+                ),
+                kind="self_cycle",
+            )
+            self._audit(connection, id, "self_cycle_wakeup", {"slot": slot})
+            return True
+
+        return await self.run(write, write=True)
+
+    async def wake(self, id: str) -> None:
+        """手动唤醒只改变下次检查时间，实际演讲和行动仍由独立 worker 执行。"""
+        def write(connection):
+            """唤醒入口不绕过暂停、预算、动作白名单和任务审批。"""
+            profile = self._profile(connection, id, lock=True)
+            self._save_profile(connection, profile, wake=self.now())
+            self._audit(connection, id, "self_cycle_requested", {})
+        await self.run(write, write=True)
 
     async def create_task(self, id: str, body: TaskCreate) -> dict:
         """明确任务无需聊天维持执行；原身份快照固定，暂停和预算仍按当前策略。"""
@@ -464,9 +565,23 @@ class AutonomyStore(AiDatabase):
             if (
                 row["revision"] != revision
                 or row["status"] in TERMINAL
-                or (approve and row["status"] != "approval")
+                or (approve and row["status"] != "approval" and not (
+                    row["status"] == "blocked" and row["document"]["error_code"]
+                    in {"AGENT_BINDING_CHANGED", "AGENT_BINDING_STALE"}
+                ))
             ):
                 raise AiError("AUTONOMY_CONFLICT", status_code=409)
+            if approve and row["status"] == "blocked":
+                # 操作者已先在宿主策略确认新版本，随后逐任务显式接受，不批量放行旧计划。
+                binding = self._agent_binding(
+                    connection, profile["document"]["policy"].get("agent_code"),
+                )
+                if binding != profile["document"].get("agent_binding"):
+                    raise AiError("AGENT_BINDING_STALE", status_code=409)
+                row["document"]["agent_binding"] = binding
+                row["document"]["agent_tools"] = profile["document"]["policy"].get(
+                    "allowed_tools", [],
+                )
             row["document"]["approved_revision"] = revision if approve else None
             row["document"]["approved_policy"] = (
                 approval_policy(Policy.model_validate(profile["document"]["policy"]))
@@ -576,7 +691,8 @@ class AutonomyStore(AiDatabase):
                         (dumps(episode), row["id"]),
                     )
             profile["document"]["episode_cursor"] = rows[-1]["id"] if len(rows) == 100 else ""
-            self._save_profile(connection, profile, wake=self.now() + timedelta(seconds=60))
+            wake = self.now() if policy.self_cycle_enabled else self.now() + timedelta(seconds=60)
+            self._save_profile(connection, profile, wake=wake)
 
         await self.run(write, write=True)
 
@@ -641,7 +757,9 @@ class AutonomyStore(AiDatabase):
                 code = None
                 if row["attempts"] >= policy.max_attempts:
                     row["status"], code = "failed", "RECOVERY_LIMIT_REACHED"
-                elif step.action not in policy.allowed_actions:
+                elif step.action not in policy.allowed_actions and not (
+                    step.action == "reflect" and policy.self_cycle_enabled
+                ):
                     row["status"], code = "approval", "ACTION_NOT_ALLOWED"
                 elif (
                     step.action == "report"
@@ -653,14 +771,29 @@ class AutonomyStore(AiDatabase):
                 ):
                     row["status"], code = "approval", "REPORT_APPROVAL_REQUIRED"
                 elif step.action in MODEL_ACTIONS and (
-                    not policy.model or policy.input_cost_per_million is None
+                    (not policy.model and not policy.agent_code)
+                    or policy.input_cost_per_million is None
                 ):
                     row["status"], code = "blocked", "MODEL_PRICE_OR_SELECTION_REQUIRED"
                 elif step.action == "report" and quiet(policy, self.now()):
                     row["status"], code = "blocked", "QUIET_HOURS"
+                if code is None and step.action in MODEL_ACTIONS:
+                    binding = profile["document"].get("agent_binding")
+                    if doc.get("agent_binding") != binding:
+                        row["status"], code = "blocked", "AGENT_BINDING_CHANGED"
+                    elif policy.agent_code:
+                        try:
+                            current_binding = self._agent_binding(connection, policy.agent_code)
+                            if current_binding != binding:
+                                row["status"], code = "blocked", "AGENT_BINDING_STALE"
+                        except AiError as error:
+                            row["status"], code = "blocked", error.code
                 usage = self._usage(profile["document"])
                 # 输入按UTF8字节上界及固定协议余量估算token，输出硬限制512token。
-                reserve = (
+                # 绑定角色的文字步骤至多一次工具和一次收尾；两次模型都预留预算。
+                model_turns = (2 if policy.agent_code and policy.allowed_tools
+                               and step.action == "draft" else 1)
+                reserve = model_turns * (
                     34000 * (policy.input_cost_per_million or 0)
                     + 512 * (policy.output_cost_per_million or 0)
                 ) / 1_000_000
@@ -668,7 +801,7 @@ class AutonomyStore(AiDatabase):
                     code is None
                     and step.action in MODEL_ACTIONS
                     and (
-                        usage["model_calls"] >= policy.max_model_calls_per_day
+                        usage["model_calls"] + model_turns > policy.max_model_calls_per_day
                         or usage["reserved_cost"] + reserve > policy.daily_cost_limit
                     )
                 ):
@@ -703,7 +836,7 @@ class AutonomyStore(AiDatabase):
                         self._terminal_notice(connection, profile, row)
                     continue
                 if step.action in MODEL_ACTIONS:
-                    usage["model_calls"] += 1
+                    usage["model_calls"] += model_turns
                     usage["reserved_cost"] += reserve
                 row["status"], row["attempts"] = "running", row["attempts"] + 1
                 doc["error_code"] = None
@@ -733,7 +866,9 @@ class AutonomyStore(AiDatabase):
                     **self._task_view(row),
                     "lease_token": token,
                     "step": step.model_dump(),
-                    "policy": policy.model_dump(),
+                    "policy": {**policy.model_dump(), "allowed_tools": sorted(
+                        set(policy.allowed_tools) & set(doc.get("agent_tools", ()))
+                    )},
                     "owner": profile["document"]["owner"],
                 }
             self._save_profile(connection, profile)
@@ -741,11 +876,31 @@ class AutonomyStore(AiDatabase):
 
         return await self.run(write, write=True)
 
+    async def authorize_agent_step(self, claim: dict) -> None:
+        """只读工具边界核对有效租约、当前策略及已确认的角色版本。"""
+        def read(connection):
+            """检查不重签令牌，不因网页编辑而扩大在途步骤的授权。"""
+            profile = self._profile(connection, claim["profile_id"])
+            task = self._task(connection, claim["profile_id"], claim["id"])
+            policy = Policy.model_validate(profile["document"]["policy"])
+            binding = self._agent_binding(connection, policy.agent_code)
+            if (policy.paused or task["status"] != "running"
+                    or task["lease_token"] != claim["lease_token"]
+                    or time_value(task["lease_expires_at"]) <= self.now()
+                    or "draft" not in policy.allowed_actions
+                    or not set(claim["policy"].get("allowed_tools", ())) <= set(
+                        policy.allowed_tools)
+                    or not binding or binding != claim.get("agent_binding")
+                    or profile["document"].get("agent_binding") != binding):
+                raise AiError("AUTONOMY_AGENT_UNAUTHORIZED", status_code=403)
+        await self.run(read)
+
     def _terminal_notice(self, connection, profile: dict, task: dict) -> None:
         """已启用QQ汇报时把终态汇报作为独立待审动作持久化，失败报告不递归派生。"""
         doc = task["document"]
         if (
-            not profile["document"]["policy"]["notify_qq"]
+            task["document"].get("kind") in {"self_cycle", "self_intent"}
+            or not profile["document"]["policy"]["notify_qq"]
             or task["status"] not in {"succeeded", "failed"}
             or any(
                 step["action"] == "report"
@@ -812,6 +967,41 @@ class AutonomyStore(AiDatabase):
                 row["status"] = "succeeded" if doc["cursor"] == len(doc["steps"]) else "pending"
                 row["attempts"] = 0
                 next_run = self.now()
+                if doc["steps"][0]["action"] == "reflect" and isinstance(output, dict):
+                    reflection = SelfReflection.model_validate(output)
+                    state = profile["document"]["state"]
+                    state.update(
+                        latest_reflection=reflection.reflection,
+                        reflection_focus=reflection.focus,
+                        uncertainties=list(reflection.uncertainties),
+                        next_intent=reflection.intent or "",
+                        last_reflection_at=self.now().isoformat(),
+                        activity="sleeping",
+                        emotion="uncertain" if reflection.uncertainties else "neutral",
+                    )
+                    policy = Policy.model_validate(profile["document"]["policy"])
+                    if (reflection.decision == "create_task" and reflection.intent
+                            and policy.self_intent_discovery):
+                        self._create_task(
+                            connection, profile,
+                            TaskCreate(
+                                request_id="intent:" + row["id"],
+                                goal=reflection.intent,
+                            ),
+                            kind="self_intent",
+                        )
+                    next_run = self.now()
+                    profile["next_wake_at"] = self.now() + timedelta(
+                        seconds=reflection.wake_after_seconds
+                    )
+                    self._save_profile(connection, profile)
+                    self._audit(
+                        connection, id, "self_reflection",
+                        {"reflection": reflection.model_dump(mode="json"),
+                         "intent_created": reflection.decision == "create_task"
+                         and bool(reflection.intent) and policy.self_intent_discovery},
+                        task_id,
+                    )
             self._save_task(connection, row, next_run=next_run)
             self._terminal_notice(connection, profile, row)
             state = profile["document"]["state"]
@@ -975,6 +1165,41 @@ class AutonomyStore(AiDatabase):
                 raise AiError("AUTONOMY_SOURCE_EXPIRED", status_code=409)
             return {"id": episode_id, **document}
 
+        return await self.run(read)
+
+    async def reflection_context(self, id: str) -> dict:
+        """返回自我演讲所需的近期事件、未完成意图和当前状态，正文受限。"""
+        def read(connection):
+            """上下文只读当前身份数据，不把租约令牌或系统提示暴露给模型。"""
+            profile = self._profile(connection, id)
+            episodes = query(
+                connection,
+                "SELECT id,document_json FROM agent_bot_autonomy_episode "
+                "WHERE profile_id=%s AND expires_at>%s ORDER BY created_at DESC LIMIT 8",
+                (id, self.now()),
+            )
+            tasks = query(
+                connection,
+                "SELECT * FROM agent_bot_autonomy_task WHERE profile_id=%s "
+                "AND status NOT IN ('succeeded','failed','cancelled') "
+                "ORDER BY next_run_at,id LIMIT 8",
+                (id,),
+            )
+            return {
+                "state": profile["document"]["state"],
+                "recent_events": [
+                    {"id": row["id"], **{
+                        key: value for key, value in json.loads(row["document_json"]).items()
+                        if key in {"text", "summary", "source", "occurred_at", "task_requested"}
+                    }}
+                    for row in episodes
+                ],
+                "open_intents": [
+                    {"id": row["id"], "goal": json.loads(row["document_json"])["goal"],
+                     "status": row["status"], "cursor": json.loads(row["document_json"])["cursor"]}
+                    for row in tasks
+                ],
+            }
         return await self.run(read)
 
     async def episodes(self, id: str, *, after: str = "", limit: int = 50) -> list[dict]:
@@ -1277,9 +1502,10 @@ class AutonomyStore(AiDatabase):
                 raise AiError("AUTONOMY_REPORT_LIMIT", status_code=409)
             queued = policy.notify_qq
             if queued:
-                if task["document"]["approved_revision"] != task["revision"] or task[
-                    "document"
-                ].get("approved_policy") != approval_policy(policy):
+                if (
+                    task["document"]["approved_revision"] != task["revision"]
+                    or task["document"].get("approved_policy") != approval_policy(policy)
+                ):
                     raise AiError("AUTONOMY_APPROVAL_REQUIRED", status_code=409)
                 from agent_bot.autonomy.qq_adapter import enqueue_report
 

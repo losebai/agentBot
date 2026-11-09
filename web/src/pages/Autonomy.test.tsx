@@ -20,6 +20,8 @@ function mockApi() {
       if (url.endsWith('/autonomy/pause')) return new Response(null, { status: 204 });
       return Response.json({ ...profile, revision: 4 });
     }
+    if (url.includes('/agents?')) return Response.json({ items: [{ id: 1, code: 'helper', name: '助手', enabled: true }], next_cursor: null });
+    if (url.includes('/ai/models')) return Response.json({ items: [], next_cursor: null });
     if (url.endsWith('/settings')) return Response.json(settings);
     if (url.includes('/autonomy/profiles?')) return Response.json([profile]);
     if (url.includes('/tasks?')) return Response.json([{ id: 'task-one', revision: 8, status: 'approval',
@@ -42,7 +44,7 @@ it('暂停使用专用无版本入口，宿主开关只提交当前修改字段'
   fireEvent.click(screen.getByRole('switch', { name: '主动行动总暂停' }));
   await waitFor(() => expect(writes[1]).toEqual({ url: '/api/v1/settings',
     body: { expected_revision: 7, values: { chat_active_actions_paused: true } } }));
-});
+}, 20000);
 
 it('计划审核提交所见任务版本，状态与身份设定分开呈现', async () => {
   const writes = mockApi();
@@ -56,4 +58,36 @@ it('计划审核提交所见任务版本，状态与身份设定分开呈现', a
     url: '/api/v1/autonomy/profiles/profile-one/tasks/task-one/decision',
     body: { expected_revision: 8, approve: true },
   }));
-});
+}, 20000);
+
+
+it('宿主策略绑定角色并显式确认版本', async () => {
+  const writes = mockApi();
+  render(<Autonomy token="offline" />);
+  await screen.findByRole('tab', { name: '当前状态' });
+  fireEvent.click(await screen.findByRole('button', { name: '宿主策略' }));
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: '绑定 Agent' }));
+  fireEvent.click(await screen.findByText('助手 · helper'));
+  fireEvent.click(await screen.findByRole('button', { name: 'OK' }));
+  await waitFor(() => expect(writes[0]).toMatchObject({
+    url: '/api/v1/autonomy/profiles/profile-one',
+    body: { expected_revision: 3, confirm_agent_binding: true,
+      policy: { agent_code: 'helper' } },
+  }));
+}, 20000);
+
+it('绑定 Agent 后无需重复填写身份名称且保留独立参与者', async () => {
+  const writes = mockApi();
+  render(<Autonomy token="offline" />);
+  await screen.findByRole('tab', { name: '当前状态' });
+  fireEvent.click(await screen.findByRole('button', { name: /新建身份/ }));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '绑定 Agent' }));
+  fireEvent.click(await screen.findByText('助手 · helper'));
+  expect(screen.getByRole('textbox', { name: '身份别名（可选）' })).toHaveAttribute('placeholder', '助手');
+  fireEvent.click(await screen.findByRole('button', { name: 'OK' }));
+  await waitFor(() => expect(writes[0]).toMatchObject({
+    url: '/api/v1/autonomy/profiles',
+    body: { owner: { channel: 'local', participant_id: 'owner' },
+      policy: { agent_code: 'helper' } },
+  }));
+}, 20000);

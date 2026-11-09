@@ -223,6 +223,18 @@ class TaggedMemoryStore(MemoryLifecycleMixin):
         if deadline_at is not None and time.monotonic() >= deadline_at:
             raise TaggedMemoryStoreError("本次记忆请求已超时")
 
+    def evolution_preferences(self, identity: MemoryIdentity) -> tuple[MemoryView, ...]:
+        """只读本人作用域的有效偏好及其来源，研究不会更新使用次数或读取共享群友偏好。"""
+        from agent_bot.memory.policy import effective_status
+
+        owner = identity.owner("user", self._secret)
+        with self._transaction() as cursor:
+            cursor.execute("SELECT * FROM chat_tagged_memory WHERE scope_id=%s "
+                           "AND kind='preference' AND status='active' AND is_deleted=0 "
+                           "ORDER BY id", (owner,))
+            rows = [row for row in cursor.fetchall() if effective_status(row) == "active"]
+            return tuple(self._admin_views(cursor, rows))
+
     def admin_get(self, id: int) -> MemoryView:
         """仅由已认证管理入口读取完整有效记忆。"""
         with self._transaction() as cursor:

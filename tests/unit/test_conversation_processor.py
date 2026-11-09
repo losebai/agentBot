@@ -357,6 +357,53 @@ async def test_disabled_multi_reply_joins_precomputed_job_reply(monkeypatch, cha
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("multi_reply", [False, True])
+@pytest.mark.parametrize("tools", [(), ("mention_member",)])
+@pytest.mark.parametrize("auto_speak", [False, True])
+async def test_empty_json_array_is_silent_without_failure_reply(
+    monkeypatch, chat_plugin, multi_reply_session, multi_reply, tools, auto_speak,
+):
+    """两种协议和入口都保留明确沉默，不发送正文、不补失败说明或虚构助手历史。"""
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", multi_reply)
+    agent = AsyncMock(return_value="[ \n ]")
+    monkeypatch.setattr(chat_plugin.chat_service, "generate_queued", agent)
+    commit = AsyncMock()
+    monkeypatch.setattr(chat_plugin.chat_service, "commit_queued", commit)
+    composer = RecordingComposer()
+    monkeypatch.setattr(chat_plugin, "_reply_composer", composer)
+    bot = onebot_mock()
+    monkeypatch.setattr(chat_plugin, "_queued_bot", lambda _: bot)
+    processor = chat_plugin._ConversationProcessor()
+    job = queued_job(chatTools=tools, prompt="小小",
+                     autoSpeakMaxReplyChars=100 if auto_speak else None)
+
+    result = await processor.generate(job)
+
+    assert result.kind == "SILENT"
+    assert result.delivery_parts == ()
+    restored = ConversationResult.model_validate_json(result.model_dump_json(by_alias=True))
+    assert await processor.delivery_count(job, restored) == 0
+    await processor.commit(job, restored)
+    agent.assert_awaited_once()
+    commit.assert_not_awaited()
+    bot.call_api.assert_not_awaited()
+    assert composer.intents == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("multi_reply", [False, True])
+@pytest.mark.parametrize("answer", ['""', '   ', '[""]', '["[AT 3616076808]"]'])
+async def test_empty_or_cleaned_reply_is_not_explicit_silence(
+    monkeypatch, chat_plugin, multi_reply, answer,
+):
+    """意外空输出和被清空的内部标记仍报协议错误，不误报成功沉默。"""
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", multi_reply)
+    monkeypatch.setattr(chat_plugin.chat_service, "generate_queued", AsyncMock(return_value=answer))
+    with pytest.raises(ChatAiProtocolError):
+        await chat_plugin._ConversationProcessor().generate(queued_job(chatTools=()))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tools", [(), ("mention_member",)])
 async def test_multi_reply_preserves_model_boundaries_and_mentions_first_only(
     monkeypatch, chat_plugin, tools, multi_reply_session,

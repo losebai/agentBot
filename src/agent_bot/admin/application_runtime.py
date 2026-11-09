@@ -80,6 +80,11 @@ class ApplicationRuntimeProvider:
         return self.runtime.knowledge_store
 
     @property
+    def agent_catalog(self):
+        """持续智能体绑定 Agent 时复用宿主的同一目录事务。"""
+        return self.runtime.state.agent_catalog
+
+    @property
     def tagged_memory_store(self):
         """管理访问复用宿主数据库与启动会话密钥。"""
         return self.runtime.tagged_memory_store

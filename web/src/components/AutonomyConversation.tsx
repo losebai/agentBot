@@ -6,7 +6,7 @@ import { participant } from '../autonomy-api';
 import { errorMessage } from '../api';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
-const actionNames: Record<string, string> = { plan: '生成计划', recall: '长期检索', draft: '文字整理', consolidate: '记忆整理', review: '复盘', report: '汇报' };
+const actionNames: Record<string, string> = { reflect: '自我演讲', plan: '生成计划', recall: '长期检索', draft: '文字整理', consolidate: '记忆整理', review: '复盘', report: '汇报' };
 const statusNames: Record<string, string> = { pending: '待执行', running: '执行中', retry: '等待重试', blocked: '策略等待', approval: '待审批', succeeded: '已完成', failed: '失败', cancelled: '已取消' };
 
 /** 显式格式化UTC时间，来源发生时间与任务创建时间分别显示。 */
@@ -21,6 +21,11 @@ function Result({ value }: { value: unknown }) {
   if (typeof value === 'object') {
     const result = value as Record<string, unknown>;
     if (result.suppressed) return <Tag>重复汇报已抑制</Tag>;
+    if (typeof result.reflection === 'string') return <>
+      <Tag color="blue">自我演讲</Tag><MarkdownRenderer content={result.reflection} />
+      {typeof result.focus === 'string' && result.focus && <p>当前关注：{result.focus}</p>}
+      {Array.isArray(result.uncertainties) && result.uncertainties.length > 0 && <p>不确定性：{result.uncertainties.map(String).join('；')}</p>}
+    </>;
     if (typeof result.text === 'string') return <>
       {'queued' in result && <Tag color={result.delivery === 'delivered' ? 'green' : 'default'}>{result.delivery === 'delivered' ? '已投递' : result.queued ? '待投递' : '本地汇报'}</Tag>}
       <MarkdownRenderer content={result.text} />

@@ -27,6 +27,7 @@ export interface EvolutionRecordsPage {
 
 export interface EvolutionResearch {
   profile_id: number; revision: number; preview_key: string; before: Traits; after: Traits;
+  memory_evidence?: { memory_id: number; revision: number; dimension: keyof Traits; direction: number; excerpt: string; content: string }[];
   changes: { dimension: keyof Traits; before: number; after: number; net_support: number; dates: number; eligible: boolean; evidence_ids: number[] }[];
 }
 

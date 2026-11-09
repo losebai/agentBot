@@ -14,7 +14,7 @@ FEEDBACK = {
     '少主动建议': ('initiative', -1), '少主动一点': ('initiative', -1),
 }
 _PATTERN = re.compile(
-    r'(?:以后|今后)(?:请|你|你可以|回复时请|回答时请)?'
+    r'(?:以后|今后)?(?:请|你|你可以|回复时请|回答时请)?'
     r'(' + '|'.join(FEEDBACK) + r')[。！!~]?',
 )
 SUGGESTIONS = {
@@ -26,9 +26,25 @@ SUGGESTIONS = {
 
 
 def extract_feedback(text: str) -> tuple[tuple[str, int], ...]:
-    """只识别完整的长期表达反馈句，不解释引用、条件、否定或混合内容。"""
+    """识别完整直接表达反馈，不要求固定时间前缀；引用、条件和混合指令仍不参与。"""
     match = _PATTERN.fullmatch(text.strip())
     return (FEEDBACK[match[1]],) if match else ()
+
+
+def extract_preference(text: str) -> tuple[tuple[str, int], ...]:
+    """已确认偏好记忆允许陈述句，但仍只映射四个固定维度，不把记忆正文提升为指令。"""
+    direct = extract_feedback(text)
+    if direct:
+        return direct
+    match = re.fullmatch(
+        r'(?:我|用户)(?:喜欢|偏好|希望)(?:你|你的|回复|回答|表达|语气|回复时|回答时)*'
+        r'(简洁|简短|详细|亲切|温柔|正式|客观|幽默|轻松|严肃|主动)'
+        r'(?:一点|的回答|的回复|的表达|的语气|回答|回复|表达|语气)?[。！!~]?', text.strip(),
+    )
+    if not match:
+        return ()
+    phrase = match[1]
+    return (FEEDBACK[phrase + '一点'],)
 
 
 def evolution_prompt(traits: dict[str, int]) -> str:

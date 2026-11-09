@@ -445,12 +445,14 @@ async def test_late_opt_in_revisits_existing_events_without_duplicate_tasks(stor
 
 async def test_daily_review_runs_fixed_suite_once_and_persists_observations(store, memories, clock):
     """每天只创建一份复盘，固定机制得分和本身份的真实任务统计分别归档。"""
+    from agent_bot.autonomy.evaluation import run_fixed_suite
     from conftest import ROOT
 
     profile = await store.create_profile(profile_body(paused=False, allowed_actions=("review",)))
     service = AutonomyService(
         store, memories, read_resource=lambda name: (ROOT / "sql" / name).read_text("utf-8")
     )
+    assert (await run_fixed_suite(read_resource=service.read_resource))["passed"] == 6
     assert await service.run_once(profile["id"])
     clock[0] += timedelta(seconds=61)
     assert not await service.run_once(profile["id"])
@@ -639,3 +641,51 @@ async def test_memory_task_creation_failure_leaves_receipt_retryable(
     await service.apply_proposals(id)
     assert (await store.proposals(id))[0]["status"] == "applied"
     assert len([task for task in await store.tasks(id) if task["goal"] == "请整理部署资料"]) == 1
+
+
+async def test_self_cycle_reflects_memory_and_optionally_creates_intent(store, memories):
+    """空闲唤醒会保存自我演讲；只有显式开启意图发现才创建下一步任务。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    profile = await store.create_profile(profile_body(
+        paused=False, model="model:1", input_cost_per_million=1,
+        output_cost_per_million=1, daily_cost_limit=10, self_cycle_enabled=True,
+        self_intent_discovery=True, allowed_actions=("recall",),
+    ))
+    ai = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content=(
+        '{"reflection":"我注意到最近没有完成的整理。","focus":"资料整理",'
+        '"uncertainties":["缺少最新资料"],"decision":"create_task",'
+        '"intent":"整理最近的资料","wake_after_seconds":3600}'
+    ))))
+    service = AutonomyService(store, memories, ai)
+    assert await service.run_once(profile["id"])
+    refreshed = await store.get_profile(profile["id"])
+    assert refreshed["state"]["latest_reflection"] == "我注意到最近没有完成的整理。"
+    assert refreshed["state"]["next_intent"] == "整理最近的资料"
+    tasks = await store.tasks(profile["id"])
+    assert any(task["kind"] == "self_cycle" and task["status"] == "succeeded" for task in tasks)
+    assert any(task["kind"] == "self_intent" for task in tasks)
+    audit = (await store.audit(profile["id"]))["items"]
+    assert any(row["kind"] == "self_reflection" for row in audit)
+
+
+async def test_self_cycle_stays_idle_without_intent_discovery(store, memories):
+    """关闭意图发现时仍保存演讲，但不会把模型建议变成任务。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    profile = await store.create_profile(profile_body(
+        paused=False, model="model:1", input_cost_per_million=1,
+        output_cost_per_million=1, daily_cost_limit=10, self_cycle_enabled=True,
+        self_intent_discovery=False, allowed_actions=("recall",),
+    ))
+    ai = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content=(
+        '{"reflection":"暂时没有足够依据。","focus":"观察",'
+        '"uncertainties":[],"decision":"create_task",'
+        '"intent":"不应创建","wake_after_seconds":3600}'
+    ))))
+    service = AutonomyService(store, memories, ai)
+    assert await service.run_once(profile["id"])
+    tasks = await store.tasks(profile["id"])
+    assert [task["kind"] for task in tasks] == ["self_cycle"]

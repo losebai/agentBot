@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from agent_bot.jobs.contracts import JobOwner
 from agent_bot.memory.contracts import MemoryKind
 
-Action = Literal["plan", "recall", "draft", "consolidate", "review", "report"]
+Action = Literal["plan", "recall", "draft", "consolidate", "review", "report", "reflect"]
 
 
 class Contract(BaseModel):
@@ -52,10 +52,16 @@ class LocalOwner(Contract):
 
 
 class Policy(Contract):
-    """宿主执行策略默认暂停；费用先按保守 token 上界预留，未知单价禁止模型行动。"""
+    """宿主执行策略默认暂停；可选绑定 Agent 提供模型和角色能力基线。"""
 
     paused: bool = True
+    agent_code: str | None = Field(default=None, min_length=1, max_length=64,
+                                   pattern=r"^[A-Za-z0-9_-]+$")
     model: str = Field(default="", max_length=200)
+    # 文字步骤仅开放可独立恢复的只读工具，绑定角色本身不代表授权全部能力。
+    allowed_tools: tuple[Literal["read_url", "knowledge_search"], ...] = Field(
+        default=(), max_length=2,
+    )
     allowed_actions: tuple[Action, ...] = ("recall", "review", "report")
     discover_tasks: bool = False
     auto_consolidate: bool = False
@@ -71,10 +77,16 @@ class Policy(Contract):
     quiet_start_hour: int = Field(default=23, ge=0, le=23)
     quiet_end_hour: int = Field(default=8, ge=0, le=23)
     episode_retention_days: int = Field(default=90, ge=1, le=3650)
+    # 自我循环独立于人工任务；关闭后仍保留身份、记忆和已有任务。
+    self_cycle_enabled: bool = False
+    self_intent_discovery: bool = False
+    self_reflection_interval_seconds: int = Field(default=3600, ge=300, le=604800)
 
     @model_validator(mode="after")
     def unique_actions(self):
         """权限集合不能含重复项，价格必须显式成对配置。"""
+        if len(set(self.allowed_tools)) != len(self.allowed_tools):
+            raise ValueError("duplicate tools")
         if len(set(self.allowed_actions)) != len(self.allowed_actions):
             raise ValueError("duplicate actions")
         if (self.input_cost_per_million is None) != (self.output_cost_per_million is None):
@@ -90,20 +102,33 @@ class SelfState(Contract):
     activity: str = Field(default="sleeping", max_length=100)
     emotion: Literal["neutral", "focused", "uncertain", "concerned"] = "neutral"
     recent_errors: tuple[str, ...] = Field(default=(), max_length=10)
+    latest_reflection: str = Field(default="", max_length=4000)
+    reflection_focus: str = Field(default="", max_length=1000)
+    uncertainties: tuple[str, ...] = Field(default=(), max_length=8)
+    next_intent: str = Field(default="", max_length=2000)
+    last_reflection_at: datetime | None = None
 
 
 class ProfileCreate(Contract):
     """管理员绑定机器人和会话目标，模型输出只能使用已有绑定。"""
 
     owner: LocalOwner | JobOwner
-    identity: Identity
+    # 绑定 Agent 时可省略独立身份设定，宿主会以 Agent 名称建立最小身份快照。
+    identity: Identity | None = None
     policy: Policy = Field(default_factory=Policy)
 
     @model_validator(mode='after')
     def local_defaults(self):
         """新本地身份允许文字回复但仍默认暂停，旧渠道默认策略保持原样。"""
-        if isinstance(self.owner, LocalOwner) and 'policy' not in self.model_fields_set:
-            self.policy = Policy(allowed_actions=('draft', 'recall', 'review', 'report'))
+        if self.identity is None and self.policy.agent_code is None:
+            raise ValueError('identity is required when no Agent is bound')
+        if isinstance(self.owner, LocalOwner) and (
+            'policy' not in self.model_fields_set
+            or 'allowed_actions' not in self.policy.model_fields_set
+        ):
+            self.policy = self.policy.model_copy(update={
+                'allowed_actions': ('draft', 'recall', 'review', 'report'),
+            })
         return self
 
 
@@ -111,6 +136,8 @@ class ProfileUpdate(Contract):
     """身份、策略和自我状态均以所见版本提交，暂停另有无版本紧急入口。"""
 
     expected_revision: int = Field(ge=1)
+    # 仅策略编辑器显式确认目录版本；暂停切换不能偷偷接受新角色能力。
+    confirm_agent_binding: bool = False
     identity: Identity | None = None
     policy: Policy | None = None
     state: SelfState | None = None
@@ -172,6 +199,26 @@ class TaskCreate(Contract):
             raise ValueError("task time requires timezone")
         if any(step.action == "consolidate" for step in self.steps):
             raise ValueError("consolidation requires bound episode")
+        return self
+
+
+class SelfReflection(Contract):
+    """自我循环的结构化内在演讲；内容只记录判断，不直接授予工具或消息权限。"""
+
+    reflection: str = Field(min_length=1, max_length=4000)
+    focus: str = Field(default="", max_length=1000)
+    uncertainties: tuple[str, ...] = Field(default=(), max_length=8)
+    decision: Literal["sleep", "create_task", "ask_user"] = "sleep"
+    intent: str | None = Field(default=None, max_length=2000)
+    wake_after_seconds: int = Field(default=3600, ge=300, le=604800)
+
+    @model_validator(mode="after")
+    def intent_required(self):
+        """只有明确形成下一步意图时才允许创建任务，避免模型空泛地产生任务。"""
+        if self.decision == "create_task" and not self.intent:
+            raise ValueError("intent is required")
+        if self.decision != "create_task" and self.intent is not None:
+            self.intent = None
         return self
 
 

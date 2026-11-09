@@ -149,6 +149,7 @@ class ApplicationRuntime:
         self._stop_task: asyncio.Task[None] | None = None
         self._refresh_task = None
         self._job_task = None
+        self._autonomy_task: asyncio.Task[None] | None = None
         self._reloader = SettingsReloader(
             self.settings_store, initial_revision=stored.revision, apply=self._apply_settings
         )
@@ -249,6 +250,11 @@ class ApplicationRuntime:
         self._job_task = start_background_task(
             self._job_task, self.job_runner.run, name="agentbot-python-jobs"
         )
+        from agent_bot.autonomy.worker import serve as serve_autonomy
+
+        self._autonomy_task = start_background_task(
+            self._autonomy_task, serve_autonomy, name="agentbot-autonomy-loop"
+        )
 
     async def refresh_once(self) -> bool:
         """管理与离线测试可显式触发同一刷新编排。"""
@@ -308,8 +314,10 @@ class ApplicationRuntime:
 
     async def stop_producers(self) -> None:
         """取消刷新与推理生产者，等待它们释放在途租约。"""
-        tasks = [task for task in (self._refresh_task, self._job_task) if task is not None]
-        self._refresh_task = self._job_task = None
+        tasks = [task for task in (
+            self._refresh_task, self._job_task, self._autonomy_task
+        ) if task is not None]
+        self._refresh_task = self._job_task = self._autonomy_task = None
         for task in tasks:
             task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)

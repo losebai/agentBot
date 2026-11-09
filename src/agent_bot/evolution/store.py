@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from agent_bot.agent.errors import AgentError
 from agent_bot.ai.database import AiDatabase, query
-from agent_bot.evolution.rules import TRAITS, extract_feedback
+from agent_bot.evolution.rules import TRAITS, extract_feedback, extract_preference
 
 
 def _profile(row: dict) -> dict:
@@ -200,12 +200,14 @@ class EvolutionStore(AiDatabase):
             return cursor.lastrowid
 
     async def observe(self, agent_id: int | None, *, subject_key: str, source_key: str,
-                      text: str | None, observed_at: datetime) -> dict | None:
+                      text: str | None, observed_at: datetime,
+                      preference=False, auto_advance=True) -> dict | None:
         """读取已有习惯，并仅以真实当前反馈推动状态；重复来源不增加支持。"""
         if observed_at.utcoffset() is None:
             raise ValueError('evolution source time requires timezone')
         stamp = observed_at.astimezone(timezone.utc).replace(tzinfo=None)
-        feedback = extract_feedback(text) if text else ()
+        feedback = ((extract_preference(text) if preference else extract_feedback(text))
+                    if text else ())
 
         def write(connection):
             """锁定 Agent 后一次提交证据和状态，失败不会出现无依据的变化。"""
@@ -228,84 +230,189 @@ class EvolutionStore(AiDatabase):
                             (profile_id,), one=True)
             profile = _profile(row)
             for dimension, direction in feedback:
+                if preference:
+                    # 已消费过同条记忆的相同方向，标签或证据版本变化不能再次强化。
+                    prefix = source_key.rsplit(':', 1)[0] + ':%'
+                    consumed = query(connection, 'SELECT id FROM agent_bot_evolution_record '
+                        "WHERE profile_id=%s AND dimension=%s AND kind='feedback' "
+                        'AND source_key LIKE %s AND direction=%s AND consumed=1',
+                        (row['id'], dimension, prefix, direction), one=True)
+                    if consumed:
+                        continue
                 existing = query(connection, 'SELECT id FROM agent_bot_evolution_record '
                                  "WHERE profile_id=%s AND source_key=%s AND kind='feedback' "
                                  'AND dimension=%s', (row['id'], source_key, dimension), one=True)
                 if existing:
+                    if auto_advance:
+                        self._advance(connection, profile, dimension,
+                                      self.clock().astimezone(timezone.utc).replace(tzinfo=None))
                     continue
                 self._event(connection, row['id'], source_key, 'feedback', dimension,
                             direction, text.strip(), stamp)
                 now = self.clock().astimezone(timezone.utc).replace(tzinfo=None)
-                self._advance(connection, profile, dimension, now)
+                if auto_advance:
+                    self._advance(connection, profile, dimension, now)
             return self._owned_profile(connection, agent_id, row['id'])
         return await self.run(write, write=True)
 
-    def _research(self, connection, profile: dict) -> dict:
+    @staticmethod
+    def _valid_feedback(connection, rows) -> list[dict]:
+        """记忆反馈每次重新核对当前版本和有效性，遗忘或修正后不再作为待应用依据。"""
+        from agent_bot.memory.policy import effective_status
+
+        valid, seen = [], set()
+        for row in rows:
+            original_source = row.get('source_key', '')
+            if row.get('source_key', '').startswith('memory:'):
+                _, memory_id, revision = row['source_key'].split(':')
+                memory = query(connection, 'SELECT * FROM chat_tagged_memory WHERE id=%s',
+                               (int(memory_id),), one=True)
+                if (memory is None or memory['is_deleted'] or memory['kind'] != 'preference'
+                        or memory['revision'] != int(revision)
+                        or effective_status(memory) != 'active'):
+                    continue
+                source = query(connection, 'SELECT source_ref FROM chat_memory_evidence '
+                    "WHERE memory_id=%s AND source_kind='self_report' ORDER BY id LIMIT 1",
+                    (int(memory_id),), one=True)
+                if source and source['source_ref']:
+                    original_source = source['source_ref'].removeprefix('autonomy:')
+            signature = (original_source, row.get('direction'))
+            if signature not in seen:
+                valid.append(row)
+                seen.add(signature)
+        return valid
+
+    @staticmethod
+    def _memory_evidence(memories) -> list[dict]:
+        """有效偏好只贡献有来源的固定方向，按原事件去重并公开记忆版本供核对。"""
+        result, seen = [], set()
+        for memory in memories:
+            for dimension, direction in extract_preference(memory.content):
+                for source in memory.sources:
+                    if source.source_kind != 'self_report':
+                        continue
+                    # 同条记忆每个版本仅展示一次；是否可再次推动由已消费反馈检查决定。
+                    key = f'memory:{memory.id}:{memory.revision}'
+                    if (key, dimension) in seen:
+                        continue
+                    seen.add((key, dimension))
+                    result.append({'memory_id': memory.id, 'revision': memory.revision,
+                                   'dimension': dimension, 'direction': direction,
+                                   'source_key': key, 'excerpt': source.excerpt[:300],
+                                   'content': memory.content})
+        return result
+
+    def _research(self, connection, profile: dict, memories=()) -> dict:
         """只读研究真实未消费反馈，预览摘要绑定证据、画像版本和当前规则。"""
         now = self.clock().astimezone(timezone.utc).replace(tzinfo=None)
         after = dict(profile['traits'])
         evidence, changes = [], []
+        memory_evidence = self._memory_evidence(memories)
+        valid_keys = {row['source_key'] for row in self._valid_feedback(connection,
+                      [{'source_key': item['source_key']} for item in memory_evidence])}
+        memory_evidence = [item for item in memory_evidence if item['source_key'] in valid_keys]
+        saved_memories = query(connection,
+            'SELECT source_key FROM agent_bot_evolution_record WHERE profile_id=%s '
+            "AND kind='feedback' AND source_key LIKE 'memory:%%'", (profile['id'],))
+        displayed = {(item['memory_id'], item['dimension']) for item in memory_evidence}
+        for source in self._valid_feedback(connection, saved_memories):
+            _, memory_id, _revision = source['source_key'].split(':')
+            row = query(connection, 'SELECT content,revision FROM chat_tagged_memory WHERE id=%s',
+                        (int(memory_id),), one=True)
+            excerpt = query(connection, 'SELECT excerpt FROM chat_memory_evidence '
+                "WHERE memory_id=%s AND source_kind='self_report' ORDER BY id LIMIT 1",
+                (int(memory_id),), one=True)
+            for dimension, direction in extract_preference(row['content']):
+                if (int(memory_id), dimension) not in displayed:
+                    memory_evidence.append({'memory_id': int(memory_id),
+                        'revision': row['revision'], 'dimension': dimension,
+                        'direction': direction, 'source_key': source['source_key'],
+                        'excerpt': excerpt['excerpt'] if excerpt else '',
+                        'content': row['content']})
+                    displayed.add((int(memory_id), dimension))
+        memory_evidence.sort(key=lambda item: (item['memory_id'], item['dimension']))
         for dimension in TRAITS:
             rows = query(connection,
-                         'SELECT id,direction,observed_at FROM agent_bot_evolution_record '
+                         'SELECT id,source_key,direction,observed_at '
+                         'FROM agent_bot_evolution_record '
                          "WHERE profile_id=%s AND dimension=%s AND kind='feedback' AND consumed=0 "
                          'AND observed_at>=%s AND observed_at<=%s ORDER BY id',
                          (profile['id'], dimension, now - timedelta(days=90), now))
+            rows = self._valid_feedback(connection, rows)
             evidence.extend(row['id'] for row in rows)
             net = sum(row['direction'] for row in rows)
             direction = 1 if net > 0 else -1
             dates = [datetime.fromisoformat(str(row['observed_at']))
                      for row in rows if row['direction'] == direction]
-            eligible = (abs(net) >= 3 and len({date.date() for date in dates}) >= 3
-                        and max(dates) - min(dates) >= timedelta(days=7))
+            eligible = abs(net) >= 1
             if eligible:
                 after[dimension] = max(-3, min(3, after[dimension] + direction))
             changes.append({'dimension': dimension, 'before': profile['traits'][dimension],
                             'after': after[dimension], 'net_support': net,
                             'dates': len({date.date() for date in dates}), 'eligible': eligible,
-                            'evidence_ids': [row['id'] for row in rows]})
+                            'evidence_ids': [row['id'] for row in rows],
+                            'memory_evidence': [item for item in memory_evidence
+                                                if item['dimension'] == dimension]})
         payload = {'profile_id': profile['id'], 'revision': profile['revision'],
                    'before': profile['traits'], 'after': after, 'changes': changes,
-                   'evidence_ids': evidence}
+                   'evidence_ids': evidence, 'memory_evidence': memory_evidence,
+                   'rule_version': 2}
         digest = json.dumps(payload, sort_keys=True).encode()
         payload['preview_key'] = hashlib.sha256(digest).hexdigest()
         return payload
 
-    async def preview(self, profile_id: int) -> dict:
+    async def preview(self, profile_id: int, *, memories=()) -> dict:
         """管理员只读预览，不生成证据、不消费反馈、不调用付费模型。"""
-        return await self.run(lambda db: self._research(db, self._profile(db, profile_id)))
+        return await self.run(
+            lambda db: self._research(db, self._profile(db, profile_id), memories))
 
     async def advance_profile(self, profile_id: int, *, expected_revision: int,
-                              preview_key: str) -> dict:
+                              preview_key: str, memories=()) -> dict:
         """手动演进仅消费已预览且成熟的真实证据，暂停或新反馈使旧预览失效。"""
         def write(connection):
             """锁定范围后重新研究，避免预览期间到达的反向反馈被遗漏。"""
             old = self._profile(connection, profile_id)
             scope = query(connection, 'SELECT * FROM agent_bot_evolution_scope '
                           'WHERE scope_key=%s FOR UPDATE', (old['scope_key'],), one=True)
-            profile = self._profile(connection, profile_id)
-            research = self._research(connection, profile)
+            profile = self._profile(connection, profile_id, lock=True)
+            research = self._research(connection, profile, memories)
             if (not scope['enabled'] or profile['revision'] != expected_revision
                     or research['preview_key'] != preview_key):
                 raise AgentError('AGENT_CONFIG_CONFLICT', status_code=409)
+            now = self.clock().astimezone(timezone.utc).replace(tzinfo=None)
+            for dimension in TRAITS:
+                self._advance(connection, profile, dimension, now, manual=True)
+            return self._profile(connection, profile_id)
+        return await self.run(write, write=True)
+
+    async def advance_automatically(self, profile_id: int) -> dict | None:
+        """后台收集完一批证据后统一应用，范围锁避免多 worker 重复消费或遗漏反向证据。"""
+        def write(connection):
+            """自动变化沿用范围暂停与三次净支持，每个维度一轮最多变化一档。"""
+            old = self._profile(connection, profile_id)
+            scope = query(connection, 'SELECT * FROM agent_bot_evolution_scope '
+                          'WHERE scope_key=%s FOR UPDATE', (old['scope_key'],), one=True)
+            if not scope['enabled']:
+                return None
+            profile = self._profile(connection, profile_id, lock=True)
             now = self.clock().astimezone(timezone.utc).replace(tzinfo=None)
             for dimension in TRAITS:
                 self._advance(connection, profile, dimension, now)
             return self._profile(connection, profile_id)
         return await self.run(write, write=True)
 
-    def _advance(self, connection, profile: dict, dimension: str, stamp: datetime) -> None:
-        """九十天窗口内至少三日、七天跨度、净支持三次，消费后最多变化一档。"""
-        rows = query(connection, 'SELECT id,direction,observed_at FROM agent_bot_evolution_record '
+    def _advance(self, connection, profile: dict, dimension: str, stamp: datetime,
+                 *, manual=False) -> None:
+        """自动净支持三次、手动一次；不要求跨日等待，消费后最多变化一档。"""
+        rows = query(connection, 'SELECT id,source_key,direction,observed_at '
+                         'FROM agent_bot_evolution_record '
                      "WHERE profile_id=%s AND dimension=%s AND kind='feedback' AND consumed=0 "
                      'AND observed_at>=%s AND observed_at<=%s ORDER BY id',
                      (profile['id'], dimension, stamp - timedelta(days=90), stamp))
+        rows = self._valid_feedback(connection, rows)
         net = sum(row['direction'] for row in rows)
         direction = 1 if net > 0 else -1
-        dates = [datetime.fromisoformat(str(row['observed_at']))
-                 for row in rows if row['direction'] == direction]
-        if (abs(net) < 3 or len({date.date() for date in dates}) < 3
-                or max(dates) - min(dates) < timedelta(days=7)):
+        if abs(net) < (1 if manual else 3):
             return
         before = profile['traits'][dimension]
         after = max(-3, min(3, before + direction))
@@ -319,7 +426,8 @@ class EvolutionStore(AiDatabase):
             return
         profile['traits'][dimension] = after
         self._event(connection, profile['id'], uuid.uuid4().hex, 'change', dimension,
-                    direction, '至少三个日期、跨度七天的明确反馈，反向反馈抵消后净支持达到三次。',
+                    direction, ('手动确认真实反馈及有效偏好记忆，净支持达到一次。' if manual
+                                else '独立反馈净支持达到三次，不要求跨日期等待。'),
                     stamp, before=before, after=after, evidence=[row['id'] for row in rows])
         with connection.cursor() as cursor:
             cursor.execute('UPDATE agent_bot_evolution_state SET traits=%s,'

@@ -1,10 +1,10 @@
 import type { EvolutionResearch } from './evolution-api';
 import { ApiClient } from './api';
 
-export type Action = 'plan' | 'recall' | 'draft' | 'consolidate' | 'review' | 'report';
+export type Action = 'plan' | 'recall' | 'draft' | 'consolidate' | 'review' | 'report' | 'reflect';
 export interface PersistentIdentity { name: string; role: string; style: string; relationships: string; boundaries: string }
 export interface AutonomyPolicy {
-  paused: boolean; model: string; allowed_actions: Action[]; discover_tasks: boolean;
+  paused: boolean; self_cycle_enabled?: boolean; self_intent_discovery?: boolean; self_reflection_interval_seconds?: number; agent_code?: string | null; allowed_tools?: ('read_url' | 'knowledge_search')[]; model: string; allowed_actions: Action[]; discover_tasks: boolean;
   auto_consolidate: boolean; auto_correct: boolean; notify_qq: boolean;
   max_model_calls_per_day: number; daily_cost_limit: number; input_cost_per_million: number | null;
   output_cost_per_million: number | null; max_attempts: number; min_report_interval_seconds: number;
@@ -18,12 +18,13 @@ export function participant(owner: AutonomyOwner) { return owner.channel === 'lo
 export interface Profile {
   id: string; revision: number; identity: PersistentIdentity; policy: AutonomyPolicy;
   owner: AutonomyOwner;
-  state: { current_goal: string; current_task: string | null; activity: string; emotion: string; recent_errors: string[] };
+  state: { current_goal: string; current_task: string | null; activity: string; emotion: string; recent_errors: string[]; latest_reflection?: string; reflection_focus?: string; uncertainties?: string[]; next_intent?: string; last_reflection_at?: string | null };
   usage: { model_calls?: number; reserved_cost?: number; reports?: number };
 }
 export interface AutonomousTask {
   id: string; revision: number; goal: string; status: string; cursor: number; attempts: number;
-  steps: { action: Action; text: string; tags: string[] }[]; outputs: unknown[]; error_code: string | null;
+  next_run_at?: string;
+  steps: { action: Action; text: string; tags: string[] }[]; outputs: unknown[]; error_code: string | null; kind?: string;
 }
 export interface MemoryProposal {
   id: string; revision: number; status: string; episode_id: string;
@@ -42,13 +43,17 @@ export class AutonomyApi extends ApiClient {
   /** 单页使用稳定主键游标，调用者显式加载下一页。 */
   profiles(after = '', signal?: AbortSignal) { return this.request<Profile[]>(`autonomy/profiles?limit=50&after=${after}`, 'GET', undefined, signal); }
   /** 只创建明确绑定，默认保持宿主暂停。 */
-  create(body: { owner: Profile['owner']; identity: PersistentIdentity }) { return this.request<Profile>('autonomy/profiles', 'POST', body); }
+  create(body: { owner: Profile['owner']; identity?: PersistentIdentity; policy?: Partial<AutonomyPolicy> }) { return this.request<Profile>('autonomy/profiles', 'POST', body); }
   /** 按所见版本保存身份、策略或状态，绝不自行重试陈旧覆盖。 */
-  update(profile: Profile, changes: Partial<Pick<Profile, 'identity' | 'policy' | 'state'>>) {
+  update(profile: Profile, changes: Partial<Pick<Profile, 'identity' | 'policy' | 'state'>> & { confirm_agent_binding?: boolean }) {
     return this.request<Profile>(`autonomy/profiles/${profile.id}`, 'PATCH', { expected_revision: profile.revision, ...changes });
   }
   /** 紧急暂停无需读取版本；全局入口暂停当前命名空间全部身份。 */
   pause(id?: string) { return this.request<void>(id ? `autonomy/profiles/${id}/pause` : 'autonomy/pause', 'POST'); }
+  /** 查看已保存的自我演讲，不触发模型调用。 */
+  reflection(id: string, signal?: AbortSignal) { return this.request<{ state: Profile['state']; context: unknown }>(`autonomy/profiles/${id}/reflection`, 'GET', undefined, signal); }
+  /** 提前唤醒下一轮循环，实际行动仍由后台 worker 和策略裁定。 */
+  wake(id: string) { return this.request<void>(`autonomy/profiles/${id}/wake`, 'POST'); }
   /** 查询步骤状态，返回正文仅由 React 文本节点渲染。 */
   tasks(id: string, after = '', signal?: AbortSignal) { return this.request<AutonomousTask[]>(`autonomy/profiles/${id}/tasks?limit=50&after=${after}`, 'GET', undefined, signal); }
   /** 创建持久目标，不在网页中启动执行器。 */
@@ -69,8 +74,10 @@ export class AutonomyApi extends ApiClient {
   conversations(id: string, before = '', signal?: AbortSignal) { return this.request<ConversationPage>(`autonomy/profiles/${id}/conversations?limit=20${before ? `&before=${encodeURIComponent(before)}` : ''}`, 'GET', undefined, signal); }
   /** 独立网页消息只入队，后台执行器继续处理并持久化回复。 */
   send(id: string, text: string, requestId: string) { return this.request<AutonomousTask>(`autonomy/profiles/${id}/messages`, 'POST', { request_id: requestId, text }); }
+  /** 状态刷新仅查询已保存画像，不登记证据或触发演进。 */
+  evolutionStatus(id: string, signal?: AbortSignal) { return this.request<{ research: EvolutionResearch | null }>(`autonomy/profiles/${id}/evolution`, 'GET', undefined, signal); }
   /** 独立身份自动定位自身演进画像，页面不能指定其他参与者的画像。 */
-  evolution(id: string, signal?: AbortSignal) { return this.request<{ research: EvolutionResearch | null }>(`autonomy/profiles/${id}/evolution`, 'GET', undefined, signal); }
+  evolution(id: string, signal?: AbortSignal) { return this.request<{ research: EvolutionResearch | null }>(`autonomy/profiles/${id}/evolution/research`, 'POST', undefined, signal); }
   advanceEvolution(id: string, value: EvolutionResearch) { return this.request(`autonomy/profiles/${id}/evolution`, 'POST', { expected_revision: value.revision, preview_key: value.preview_key }); }
   /** 固定机制验收只使用临时库，不调用付费模型。 */
   evaluate(id: string) { return this.request<Record<string, unknown>>(`autonomy/profiles/${id}/evaluate`, 'POST'); }

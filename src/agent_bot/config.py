@@ -968,7 +968,7 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_naraka_cooldown_seconds": "永劫查询冷却时间 (秒)",
     "chat_naraka_max_concurrent_requests": "永劫查询最大并发数",
     # 自动发言
-    "chat_job_enabled": "启用 Python 定时任务、结果轮询和投递确认",
+    "chat_job_enabled": "启用定时 Agent 任务、结果轮询和投递确认",
     "chat_job_poll_seconds": "任务执行检查和结果轮询间隔秒数，范围 1-60",
     "chat_active_actions_paused": (
         "宿主主动行动总暂停：任务、持续智能体及群主动发言停止新执行与后续发送"

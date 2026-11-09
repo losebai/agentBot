@@ -578,7 +578,7 @@ CREATE TABLE IF NOT EXISTS agent_bot_job_owner (
     PRIMARY KEY (owner_key)
 );
 
--- Python 一次性文本任务及投递回执
+-- Python 一次性定时 Agent 任务及投递回执
 CREATE TABLE IF NOT EXISTS agent_bot_job (
     -- 服务端随机任务标识
     id TEXT NOT NULL,
@@ -598,6 +598,10 @@ CREATE TABLE IF NOT EXISTS agent_bot_job (
     group_id TEXT NULL,
     -- 创建时的有效模型别名，到期仍须在目录启用
     model TEXT COLLATE NOCASE NOT NULL,
+    -- 创建时绑定的 Agent 代码；为空的新版任务使用原模型和提示。
+    agent_code TEXT COLLATE NOCASE NULL,
+    -- 无密钥的创建时工具授权上限和远程服务白名单；旧文本任务为空。
+    execution_context TEXT NULL CHECK (execution_context IS NULL OR json_valid(execution_context)),
     -- 创建时的系统提示快照，不含凭据
     system_prompt TEXT COLLATE NOCASE NOT NULL,
     -- 一次性任务正文，最多八千字符

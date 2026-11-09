@@ -24,11 +24,30 @@ def test_settings_command_uses_existing_offline_cli(monkeypatch):
     command.assert_called_once_with(["list"])
 
 
-def test_unknown_command_does_not_start_service():
+@pytest.mark.parametrize("command", ["database", "db"])
+def test_database_command_alias_uses_same_offline_upgrade(monkeypatch, command):
+    """正式命令与已公布的db别名都进入同一升级器，不启动服务或初始化数据库。"""
+    from agent_bot import database_cli
     from agent_bot.__main__ import main
 
-    with pytest.raises(SystemExit):
+    upgrade = Mock(return_value=0)
+    start = Mock(side_effect=AssertionError("不能启动服务"))
+    monkeypatch.setattr(database_cli, "run", upgrade)
+    monkeypatch.setattr("agent_bot.__main__.start_service", start)
+    assert main([command, "upgrade"]) == 0
+    upgrade.assert_called_once_with(["upgrade"])
+    start.assert_not_called()
+
+
+def test_unknown_command_does_not_start_service(capsys):
+    """未知命令错误列出数据库入口，与帮助使用同一命令清单。"""
+    from agent_bot.__main__ import main
+
+    with pytest.raises(SystemExit) as caught:
         main(["unknown-command"])
+    assert main(["--help"]) == 0
+    assert str(caught.value) in capsys.readouterr().out
+    assert "database (db) init/upgrade" in str(caught.value)
 
 
 def test_invalid_admin_password_fails_before_database(monkeypatch, capsys):

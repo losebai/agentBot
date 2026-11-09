@@ -1,5 +1,6 @@
 """以数据库事务仲裁任务幂等、配额、执行权和投递确认。"""
 
+import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -28,6 +29,8 @@ class JobStore(AiDatabase):
         """按明确白名单构造对外视图，内部字段不进入工具结果。"""
         model = JobRecord if internal else JobView
         values = {key: row[key] for key in model.model_fields if key != 'autonomy_profile_id'}
+        if internal and isinstance(values.get("execution_context"), str):
+            values["execution_context"] = json.loads(values["execution_context"])
         reference = row.get('model', '')
         if reference.startswith('autonomy:'):
             values['autonomy_profile_id'] = reference.split(':')[1]
@@ -124,6 +127,8 @@ class JobStore(AiDatabase):
                 "completed_at": None,
                 "delivered_at": None,
             }
+            if values["execution_context"] is not None:
+                values["execution_context"] = json.dumps(values["execution_context"])
             with connection.cursor() as cursor:
                 cursor.execute(
                     f"INSERT INTO agent_bot_job ({','.join(values)}) "
@@ -152,12 +157,18 @@ class JobStore(AiDatabase):
             )
         )
 
-    async def cancel(self, owner, id):
+    async def cancel(self, owner, id, *, expected_status=None):
         """取消只阻止后续结果发布，不声称撤回已经发生的模型费用。"""
+        self._id(id)
 
         def write(connection):
             """同一事务内验证归属并条件更新，终态任务保持原状态。"""
-            self._owned(connection, owner, id)
+            row = query(connection, 'SELECT * FROM agent_bot_job WHERE id=%s '
+                        'AND owner_key=%s FOR UPDATE', (id, owner.owner_key), one=True)
+            if row is None:
+                raise AiError('JOB_NOT_FOUND', status_code=404)
+            if expected_status is not None and row['status'] != expected_status:
+                raise AiError('JOB_STATE_CONFLICT', status_code=409)
             with connection.cursor() as cursor:
                 cursor.execute(
                     "UPDATE agent_bot_job SET status='CANCELLED',completed_at=%s "
@@ -224,6 +235,17 @@ class JobStore(AiDatabase):
 
         return await self.run(write, write=True)
 
+    async def lease_active(self, id, lease_token):
+        """工具副作用前检查任务未取消且本执行器仍持有有效租约。"""
+        self._id(id)
+        self._id(lease_token)
+        return await self.run(lambda connection: query(
+            connection,
+            "SELECT j.id FROM agent_bot_job j JOIN agent_bot_job_attempt a ON a.job_id=j.id "
+            "WHERE j.id=%s AND j.status='RUNNING' AND a.id=%s AND a.status='RUNNING' "
+            "AND a.lease_expires_at>%s", (id, lease_token, self.now()), one=True,
+        ) is not None)
+
     async def finish(self, id, *, lease_token, result=None, error_code=None):
         """仅有效租约能提交结果；中断回到待执行，取消和旧租约不能覆盖新状态。"""
         self._id(id)
@@ -284,6 +306,53 @@ class JobStore(AiDatabase):
                 )
             )
         )
+
+    async def admin_list(self, *, page=1, limit=20, status=None):
+        """认证管理端分页查询全部定时任务，不返回凭据、系统提示和能力授权文档。"""
+        if page < 1 or not 1 <= limit <= 100 or status not in {
+            None, 'PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED',
+        }:
+            raise AiError('JOB_COMMAND_INVALID', status_code=422)
+
+        def read(connection):
+            """计数、摘要与时间来自同一只读事务，正文详情需按任务显式读取。"""
+            where = ' WHERE status=%s' if status else ''
+            args = (status,) if status else ()
+            total = query(connection, 'SELECT COUNT(*) AS total FROM agent_bot_job' + where,
+                          args, one=True)['total']
+            rows = query(connection, 'SELECT * FROM agent_bot_job' + where
+                         + ' ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s',
+                         (*args, limit, (page - 1) * limit))
+            items = []
+            for row in rows:
+                item = self._view(row, summary=True).model_dump(mode='json')
+                item.update(agent_code=row['agent_code'], model=row['model'])
+                for key in ('created_at', 'started_at', 'completed_at', 'delivered_at'):
+                    stamp = row[key]
+                    item[key] = (datetime.fromisoformat(stamp) if isinstance(stamp, str)
+                                 else stamp)
+                    if item[key] is not None:
+                        item[key] = item[key].replace(tzinfo=timezone.utc).isoformat()
+                items.append(item)
+            return {'items': items, 'total': total}
+        return await self.run(read)
+
+    async def admin_cancel(self, id, *, expected_status):
+        """管理员取消所见活动任务，复用原取消与租约失效规则，拒绝陈旧状态。"""
+        self._id(id)
+
+        def read(connection):
+            """管理认证允许跨所有者查看，但取消仍交回原所有者状态机。"""
+            row = query(connection, 'SELECT * FROM agent_bot_job WHERE id=%s', (id,), one=True)
+            if row is None:
+                raise AiError('JOB_NOT_FOUND', status_code=404)
+            if row['status'] != expected_status or expected_status not in {'PENDING', 'RUNNING'}:
+                raise AiError('JOB_STATE_CONFLICT', status_code=409)
+            from agent_bot.jobs.contracts import JobOwner
+
+            return JobOwner.model_validate({key: row[key] for key in JobOwner.model_fields})
+        owner = await self.run(read)
+        return await self.cancel(owner, id, expected_status=expected_status)
 
     async def inspect(self, id):
         """本机运维入口读取任务与执行历史，不暴露系统提示、幂等摘要或凭据。"""

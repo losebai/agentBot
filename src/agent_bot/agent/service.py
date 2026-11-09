@@ -130,7 +130,9 @@ class AgentService:
         if not messages or messages[-1].role != "user":
             messages.append(TurnMessage(role="user", text=request.prompt))
         habits = ''
-        if snapshot.agent:
+        if request.role_snapshot is not None:
+            messages.insert(0, TurnMessage(role="system", text=request.role_snapshot))
+        elif snapshot.agent:
             messages.insert(0, TurnMessage(role="system", text=compose_system_prompt(
                 snapshot.agent.system_prompt, snapshot.agent.personality_prompt,
             )))

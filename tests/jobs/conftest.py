@@ -58,7 +58,8 @@ def job_database():
         CREATE TABLE agent_bot_job (
             id TEXT PRIMARY KEY, owner_key TEXT, deduplication_key TEXT UNIQUE,
             bot_id TEXT, session_id TEXT, sender_id TEXT, scene TEXT, group_id TEXT,
-            model TEXT, system_prompt TEXT, prompt TEXT, status TEXT,
+            model TEXT, agent_code TEXT, execution_context TEXT,
+            system_prompt TEXT, prompt TEXT, status TEXT,
             result TEXT, error_code TEXT, run_at TEXT, created_at TEXT,
             started_at TEXT, completed_at TEXT, delivered_at TEXT);
         CREATE TABLE agent_bot_auto_speak_decision (

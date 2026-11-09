@@ -179,7 +179,7 @@ SQLite 在升级事务内原子提交；MySQL 的 `CREATE TABLE IF NOT EXISTS` �
 升级会改变所选业务数据库。按正常发布流程保存一致备份，停止共享同一数据库的旧版实例。
 命名锁只协调采用该机制的新实例，不会阻止未升级的旧程序访问业务表。
 
-可显式运行 `agent-bot database upgrade` 提前完成与启动相同的升级并查看结果。
+可显式运行 `taobot database upgrade` 提前完成与启动相同的升级并查看结果。
 普通 `settings list` 等离线配置命令不执行迁移，也不启动机器人。
 
 后续数据库结构变更须同步完整 MySQL / SQLite 初始化脚本、提供两种后端增量，
@@ -197,3 +197,21 @@ SQLite 在升级事务内原子提交；MySQL 的 `CREATE TABLE IF NOT EXISTS` �
 图片不在 `data/media`，不参加附件过期清理，删除角色时由外键级联删除。
 新库完整 MySQL / SQLite 初始化脚本包含相同结构；备份人物图须包含这张表。
 旧版页面未上传的浏览器临时预览无法迁移，需要重新选择图片并保存 Agent。
+
+
+## Job Agent 执行迁移（0.6.3 补充）
+
+完成 `agent-portrait-v1` 后执行 `job-agent-execution-v1`，对应
+`job-agent-execution.sql` / `job-agent-execution.sqlite.sql`。适用于已有 Job 表的完整
+0.6.3 库；已是 0.6.3 但缺少该流水也会自动补执行。更早版本先按既有清单升级。
+
+为 `agent_bot_job` 新增可空 `agent_code` 和 `execution_context`，不重建表、不改任务正文、
+配置或密钥，无新增索引/外键。后者仅保存创建时本地工具授权及 MCP 服务白名单，
+不保存聊天令牌、模型或远程服务凭据。旧行均为空，继续纯文本兼容；新任务均通过 Agent
+工具循环执行，未选择命名 Agent 时使用原模型及提示，不因 agent_code 为空降级。
+角色被删除/禁用或执行器缺失时明确失败，不自动切换其他角色或纯文本模型。
+
+SQLite 事务内升级；MySQL 每个 ADD 可能隐式提交，重启按实际字段逐项补齐并核验类型、
+可空性和默认值，拒绝错误同名字段。迁移与完整初始化结构同步，发布包必须包含两种脚本。
+先备份并停止旧执行实例，再更新后启动服务或执行 `taobot database upgrade`（`taobot db upgrade` 为同一入口的别名）；升级本身不会开启
+`chat_job_enabled` 或执行新任务。

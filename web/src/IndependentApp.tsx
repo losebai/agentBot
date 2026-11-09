@@ -1,10 +1,12 @@
 import { Alert, Button, ConfigProvider, Input } from 'antd';
 import { useEffect, useState } from 'react';
+import { AutomaticTasks } from './pages/AutomaticTasks';
 import { Autonomy } from './pages/Autonomy';
 import { errorMessage } from './api';
 
-/** 独立Agent入口只装配自主对话，不加载QQ状态、插件列表或机器人控制面板。 */
+/** 独立 Agent 入口装配本地对话与任务管理，不加载 QQ 状态或插件列表。 */
 export function IndependentApp() {
+  const [page, setPage] = useState('conversation');
   const [mode, setMode] = useState<boolean>();
   const [token, setToken] = useState('');
   const [draft, setDraft] = useState('');
@@ -34,6 +36,6 @@ export function IndependentApp() {
     {mode === undefined ? <p>正在连接独立Agent…</p> : mode ? <form onSubmit={event => { event.preventDefault(); void login(); }}>
       <label htmlFor="independent-password">管理密码</label><Input.Password id="independent-password" value={draft} onChange={event => setDraft(event.target.value)} />
       <Button htmlType="submit" type="primary">进入Agent</Button>
-    </form> : <Autonomy token={token} />}
+    </form> : <><nav aria-label="独立 Agent 导航"><Button onClick={() => setPage('conversation')}>持续智能体</Button><Button onClick={() => setPage('tasks')}>自动任务</Button></nav>{page === 'tasks' ? <AutomaticTasks token={token} localOnly /> : <Autonomy token={token} />}</>}
   </main></ConfigProvider>;
 }

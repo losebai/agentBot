@@ -7,6 +7,11 @@ _INTERNAL_AT = re.compile(r"\[AT\s+(?:[1-9][0-9]{4,19}|all)\]", re.IGNORECASE)
 _INTERNAL_MENTION = re.compile(
     r'''\[/?mention_member\b(?:[^\[\]"']|"[^"]*"|'[^']*')*\]''', re.IGNORECASE,
 )
+# 素材元数据只供模型识别已绑定的附件，不能作为 QQ 正文发送；名称允许中文和空格。
+_INTERNAL_MATERIAL = re.compile(
+    r"\[(?:图片|文件)\s+素材ID=[a-f0-9]{32}\s+名称=[^\[\]]*\]",
+    re.IGNORECASE,
+)
 # 仅识别保留的 DSML 控制标签；完整、混合正文及被截断的调用均不能冒充回复。
 _TOOL_CALL_MARKUP = re.compile(
     r"</?[|\uff5c]+DSML[|\uff5c]+\s*(?:function_calls|calls|invoke|parameter)\b", re.IGNORECASE,
@@ -55,6 +60,8 @@ def strip_tool_call_markup(text: str) -> str:
 
 
 def clean_internal_reply_text(text: str) -> str:
-    """剥离内部 @ 和伪提醒标签，不执行属性中的目标或提醒意图，保留真实正文。"""
-    cleaned = _INTERNAL_MENTION.sub("", _INTERNAL_AT.sub("", text))
+    """剥离内部 @、素材元数据和伪提醒标签，不创建平台动作，保留真实正文。"""
+    cleaned = _INTERNAL_MATERIAL.sub(
+        "", _INTERNAL_MENTION.sub("", _INTERNAL_AT.sub("", text))
+    )
     return cleaned.strip() if cleaned != text else text

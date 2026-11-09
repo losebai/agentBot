@@ -18,6 +18,7 @@ from agent_bot.admin.http import ManagementMiddleware
 from agent_bot.admin.models import SettingsUpdate
 from agent_bot.admin.settings import SettingsService
 from agent_bot.admin.validation import describe_validation_error
+from agent_bot.agent.catalog import AgentCatalog
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.errors import AiError
 from agent_bot.autonomy.routes import install_autonomy_routes
@@ -51,6 +52,7 @@ def create_host() -> FastAPI:
         app.state.runtime = runtime
         app.state.settings = SettingsService(store, runtime)
         app.state.catalog = AiCatalog(params, connect=pool.connect)
+        runtime.agent_catalog = AgentCatalog(params, connect=pool.connect)
         ready = asyncio.Event()
         task = asyncio.create_task(
             serve(ready=ready, local_only=True), name='independent-agent-loop')
@@ -122,6 +124,11 @@ def create_host() -> FastAPI:
     async def models(cursor: str | None = None):
         """只读取已配置模型目录，不发现或调用上游模型。"""
         return await app.state.catalog.list_models(limit=100, cursor=cursor)
+
+    @router.get('/agents')
+    async def agents(cursor: str | None = None, limit: int = 50):
+        """独立宿主只读角色目录用于绑定，不提供配置编辑或工具执行入口。"""
+        return await app.state.runtime.agent_catalog.list_agents(limit=limit, cursor=cursor)
 
     class RuntimeProxy:
         """路由注册时尚未启动，通过请求时属性转交当前独立运行时。"""

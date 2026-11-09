@@ -12,6 +12,8 @@ def check(path: Path) -> None:
         required = {
             "agent_bot/resources/agent-portrait.sql",
             "agent_bot/resources/agent-portrait.sqlite.sql",
+            "agent_bot/resources/job-agent-execution.sql",
+            "agent_bot/resources/job-agent-execution.sqlite.sql",
             'agent_bot/resources/UPGRADE-0.6.3.md',
             'agent_bot/resources/persistent-agent.sql',
             'agent_bot/resources/persistent-agent.sqlite.sql',

@@ -51,9 +51,51 @@ def test_count_uses_classification_index_without_json_functions(ai_database):
         sql = "SELECT COUNT(*) FROM agent_bot_call_record WHERE " + " AND ".join(conditions)
         sql = sql.replace("%s", "?")
         plan = connection.execute("EXPLAIN QUERY PLAN " + sql, args).fetchall()
-        assert any("idx_call_system_time" in row[3] for row in plan)
+        assert any("idx_call_visible_system_time" in row[3] for row in plan)
         instructions = connection.execute("EXPLAIN " + sql, args).fetchall()
         assert not any("json_extract" in str(row[5]).lower() for row in instructions)
+
+
+async def test_failure_visibility_index_tracks_json_changes(ai_database, ai_params):
+    """可见性随真实 JSON 写入及更新维护，隐藏子调用不影响原调用与精确计数。"""
+    store = CallRecordStore(ai_params, connect=ai_database.connect)
+    await store.import_batch([
+        legacy_record({"id": number, "session_Id": "same", "replay_context": "原文",
+                       "data": data}, "visibility")
+        for number, data in enumerate([
+            None, {}, {"call_origin": "failure_explanation"},
+            {"call_origin": '"failure_explanation"'},
+            {"call_origin": "automatic_decision", "system_kind": "command"},
+        ])
+    ])
+    assert (await store.count_calls(category="conversation")).total == 2
+    assert (await store.count_calls(category="system")).total == 1
+    ai_database.connection.execute(
+        "UPDATE agent_bot_call_record SET data=? WHERE source_id='1'",
+        (json.dumps({"call_origin": "failure_explanation"}),),
+    )
+    ai_database.connection.commit()
+    assert (await store.count_calls(category="conversation")).total == 1
+    page = await store.list_calls(category="conversation", page=1)
+    assert [row.source_id for row in page.items] == ["0"]
+
+
+def test_related_records_use_exact_session_request_index(ai_database):
+    """详情关联查询按会话和请求联合定位，不能退回整表或整个会话扫描。"""
+    # 空表优化器会优先消除排序；使用同会话多请求的真实分布核对精确定位能力。
+    ai_database.connection.executemany(
+        "INSERT INTO agent_bot_call_record(session_Id,request_id,type,source,source_id,status) "
+        "VALUES ('same',?,'ordinary','plan',?,'completed')",
+        [(f"request-{number}", str(number)) for number in range(2000)],
+    )
+    ai_database.connection.execute("ANALYZE")
+    plan = ai_database.connection.execute(
+        "EXPLAIN QUERY PLAN SELECT id FROM agent_bot_call_record "
+        "WHERE session_Id=? AND request_id IN (?,?) AND id<>? ORDER BY create_time,id",
+        ("same", "request", "request-failure", 1),
+    ).fetchall()
+    assert any("idx_call_session_request (session_Id=? AND request_id=?)" in row[3]
+               for row in plan)
 
 
 def test_increment_and_fresh_database_have_identical_classification():
@@ -64,8 +106,11 @@ def test_increment_and_fresh_database_have_identical_classification():
     assert expression == mysql_script.split("GENERATED ALWAYS AS (", 1)[1].split(") VIRTUAL", 1)[0]
     with sqlite3.connect(":memory:") as connection:
         connection.executescript((ROOT / "agent_bot_init.sqlite.sql").read_text("utf-8"))
-        columns = connection.execute("PRAGMA table_xinfo(agent_bot_call_record)").fetchall()
-        indexes = connection.execute("PRAGMA index_info(idx_call_system_time)").fetchall()
+        columns = {row[1]: row[1:] for row in
+                   connection.execute("PRAGMA table_xinfo(agent_bot_call_record)")}
+        indexes = [row[2] for row in
+                   connection.execute("PRAGMA index_info(idx_call_system_time)")]
+        connection.execute("DROP INDEX idx_call_visible_system_time")
         connection.execute("DROP INDEX idx_call_system_time")
         connection.execute("ALTER TABLE agent_bot_call_record DROP COLUMN system_kind")
         connection.execute(
@@ -75,8 +120,10 @@ def test_increment_and_fresh_database_have_identical_classification():
         )
         for statement in split_sql(sqlite_script):
             connection.execute(statement)
-        assert connection.execute("PRAGMA table_xinfo(agent_bot_call_record)").fetchall() == columns
-        assert connection.execute("PRAGMA index_info(idx_call_system_time)").fetchall() == indexes
+        assert {row[1]: row[1:] for row in
+                connection.execute("PRAGMA table_xinfo(agent_bot_call_record)")} == columns
+        assert [row[2] for row in
+                connection.execute("PRAGMA index_info(idx_call_system_time)")] == indexes
         assert connection.execute("SELECT system_kind FROM agent_bot_call_record").fetchall() == [
             ("command",),
         ]

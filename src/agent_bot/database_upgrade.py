@@ -87,7 +87,28 @@ MIGRATIONS = (
               'agent-portrait.sqlite.sql', True),
     Migration('0.6.3', 'job-agent-execution-v1', 'job-agent-execution.sql',
               'job-agent-execution.sqlite.sql', True),
+    Migration('0.6.3', 'call-record-read-indexes-v1', 'call-record-read-indexes.sql',
+              'call-record-read-indexes.sqlite.sql', True),
 )
+
+
+@dataclass(frozen=True)
+class RetiredMigration:
+    """已移出主程序的历史增量只核对完成凭证，不能在新库执行或恢复中断。"""
+
+    version: str
+    mysql_checksum: str
+    sqlite_checksum: str
+
+
+# 校验和来自拆分前的原始发布脚本；仅保留历史凭证，不依赖独立租户仓库。
+RETIRED_MIGRATIONS = {
+    "tenant-management-v1": RetiredMigration(
+        "0.6.3",
+        "6b8d84a0aaf454c50c521dc57957d47de1f08e27b52a71e6a0892e14d5e2fc90",
+        "5b44b134bf271ff61308de9c77b171bc3e79ca8460b4fa025fdf068757232e97",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -111,6 +132,31 @@ def _version(value: str) -> tuple[int, ...]:
     ):
         raise UpgradeError("数据库版本标记无效，停止启动以避免错误升级。")
     return tuple(map(int, value.split(".")))
+
+
+def _validate_retired_history(
+    history: dict[str, dict[str, Any]],
+    active: Sequence[Migration],
+    backend: str,
+    target_key: tuple[int, ...],
+) -> None:
+    """只接受明确登记且完整匹配的已完成历史迁移，未知来源仍阻止启动。"""
+    for name in history.keys() - {item.name for item in active}:
+        retired = RETIRED_MIGRATIONS.get(name)
+        if retired is None or _version(retired.version) > target_key:
+            raise UpgradeError(
+                "数据库含当前程序未登记的迁移，请使用匹配版本，禁止猜测升级。"
+            )
+        row = history[name]
+        checksum = retired.sqlite_checksum if backend == "sqlite" else retired.mysql_checksum
+        if row["target_version"] != retired.version or row["checksum"] != checksum:
+            raise UpgradeError(
+                f"历史迁移校验和或版本不匹配：{name}；请使用匹配版本核对，禁止改写流水。"
+            )
+        if row["status"] != "applied":
+            raise UpgradeError(
+                f"历史迁移尚未完成：{name}；请使用原版本修复或恢复备份后再启动。"
+            )
 
 
 def _schema(connection: Any, backend: str) -> dict[str, set[str]]:
@@ -395,6 +441,65 @@ def _upgrade_call_classification(connection: Any, backend: str, script: str) -> 
             cursor.execute(statements[1])
 
 
+def _ensure_call_read_indexes(
+    connection: Any, backend: str, script: str | None = None,
+) -> None:
+    """迁移时恢复已提交的列与索引；已有流水仅核验，残缺结构须停止启动。"""
+    statements = split_sql(script) if script is not None else []
+    indexes = {
+        "idx_call_visible_system_time": (
+            "is_failure_explanation", "system_kind", "create_time", "id",
+        ),
+        "idx_call_session_request": ("session_Id", "request_id"),
+    }
+    with connection.cursor() as cursor:
+        if (statements and "is_failure_explanation"
+                not in _schema(connection, backend).get("agent_bot_call_record", set())):
+            cursor.execute(statements[0])
+        if backend == "sqlite":
+            cursor.execute("PRAGMA table_xinfo(agent_bot_call_record)")
+            column = next((row for row in cursor.fetchall()
+                           if row["name"] == "is_failure_explanation"), None)
+            generated = column and column["hidden"] == 2 and column["type"] == "INTEGER"
+        else:
+            cursor.execute(
+                "SELECT EXTRA AS extra,COLUMN_TYPE AS column_type "
+                "FROM information_schema.columns WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='agent_bot_call_record' AND COLUMN_NAME='is_failure_explanation'"
+            )
+            column = cursor.fetchone()
+            generated = column and column["extra"] == "VIRTUAL GENERATED" and (
+                column["column_type"].lower() in {"tinyint", "tinyint(4)"}
+            )
+        if not generated:
+            raise UpgradeError("调用记录读取生成列结构不匹配，停止启动；请核对读取索引增量。")
+        for position, (name, expected) in enumerate(indexes.items(), 1):
+            if backend == "sqlite":
+                cursor.execute("PRAGMA index_list(agent_bot_call_record)")
+                index = next((row for row in cursor.fetchall() if row["name"] == name), None)
+                cursor.execute(f"PRAGMA index_info({name})")
+                columns = tuple(row["name"] for row in sorted(
+                    cursor.fetchall(), key=lambda row: row["seqno"],
+                ))
+                valid = index and not index["unique"] and not index["partial"]
+            else:
+                cursor.execute(
+                    "SELECT INDEX_NAME AS index_name,NON_UNIQUE AS non_unique,"
+                    "SEQ_IN_INDEX AS position,COLUMN_NAME AS column_name,SUB_PART AS sub_part "
+                    "FROM information_schema.statistics "
+                    "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s", ("agent_bot_call_record",),
+                )
+                rows = [row for row in cursor.fetchall() if row["index_name"] == name]
+                columns = tuple(row["column_name"] for row in sorted(
+                    rows, key=lambda row: row["position"],
+                ))
+                valid = rows and all(row["non_unique"] and row["sub_part"] is None for row in rows)
+            if not columns and statements:
+                cursor.execute(statements[position])
+            elif not valid or columns != expected:
+                raise UpgradeError("调用记录读取索引结构不匹配，停止启动；请核对读取索引增量。")
+
+
 def upgrade_database(
     params: DatabaseParams,
     *,
@@ -471,7 +576,8 @@ def upgrade_database(
                         name: columns
                         - ({"personality_prompt"} if name == "agent_bot_agent" else set())
                         - ({"user_agent"} if name == "agent_bot_ai_provider" else set())
-                        - ({"system_kind"} if name == "agent_bot_call_record" else set())
+                        - ({"system_kind", "is_failure_explanation"}
+                           if name == "agent_bot_call_record" else set())
                         - (
                             {"agent_code", "execution_context"}
                             if name == "agent_bot_job" else set()
@@ -498,10 +604,7 @@ def upgrade_database(
                         f"SELECT migration_id,target_version,checksum,status FROM {HISTORY_TABLE}"
                     )
                     history = {row["migration_id"]: row for row in cursor.fetchall()}
-                if history.keys() - {item.name for item in active}:
-                    raise UpgradeError(
-                        "数据库含当前程序未登记的迁移，请使用匹配版本，禁止猜测升级。"
-                    )
+                _validate_retired_history(history, active, params.backend, target_key)
                 applied = []
                 for item in active:
                     script = resources[item.sqlite if params.backend == "sqlite" else item.mysql]
@@ -540,6 +643,8 @@ def upgrade_database(
                         _upgrade_personality(connection, params.backend, script)
                     elif item.name == "call-record-classification-v1":
                         _upgrade_call_classification(connection, params.backend, script)
+                    elif item.name == "call-record-read-indexes-v1":
+                        _ensure_call_read_indexes(connection, params.backend, script)
                     elif (
                         item.name == "provider-user-agent-v1"
                         and "user_agent" in _schema(connection, params.backend).get(
@@ -583,6 +688,8 @@ def upgrade_database(
                     current_step = None
                     applied.append(item.name)
                 _validate(_schema(connection, params.backend), expected)
+                if any(item.name == "call-record-read-indexes-v1" for item in active):
+                    _ensure_call_read_indexes(connection, params.backend)
                 if any(item.name == "job-agent-execution-v1" for item in active):
                     _validate_job_execution(connection, params.backend)
                 if any(item.name == "agent-portrait-v1" for item in active):

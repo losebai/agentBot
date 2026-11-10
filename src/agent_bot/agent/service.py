@@ -137,7 +137,7 @@ class AgentService:
                 snapshot.agent.system_prompt, snapshot.agent.personality_prompt,
             )))
         if self.evolution is not None and request.interaction:
-            # 通用习惯不依赖角色预设，命名角色可叠加独立的专属习惯，均不扩大权限。
+            # 本轮只读已有习惯，新来源异步学习，模型判断不能阻塞正文或传播超时。
             habits = await self.evolution.suggestions(
                 snapshot.agent.id if snapshot.agent else None, request, authority,
             )
@@ -218,9 +218,9 @@ class AgentService:
             raise AgentError("AGENT_BUSY", status_code=429)
         self.active += 1
         execution_id, started = uuid.uuid4().hex, time.monotonic()
-        sequence, text, saved, prepared, pending_tool = 0, "", True, None, None
-        pending_started = None
-        result_rejected = False
+        sequence, text, saved, prepared = 0, "", True, None
+        pending_tools: dict[str, tuple[AgentEvent, float]] = {}
+        rejected_call_id = None
         begun, final, error_code, status = False, None, None, "failed"
         inputs = AsyncExitStack()
         artifacts = []
@@ -346,10 +346,9 @@ class AgentService:
                             if item.kind == "artifact":
                                 artifacts.append(item.attachment)
                             if item.kind == "tool_start":
-                                pending_tool = item
-                                pending_started = time.monotonic()
+                                pending_tools[item.call_id] = (item, time.monotonic())
                             elif item.kind == "tool_result":
-                                pending_tool = None
+                                pending_tools.pop(item.call_id, None)
                             if begun and item.kind in {
                                 "model_start",
                                 "tool_start",
@@ -390,7 +389,9 @@ class AgentService:
                     yield event("error", code=error_code, message="Agent 执行超时", status_code=504)
                 except AiError as error:
                     error_code = error.code
-                    result_rejected = isinstance(error, ToolResultRejectedError)
+                    rejected_call_id = (
+                        error.call_id if isinstance(error, ToolResultRejectedError) else None
+                    )
                     yield event(
                         "error",
                         code=error.code,
@@ -405,9 +406,28 @@ class AgentService:
                 finally:
                     # 模型预算已耗尽时仍用 save 的最多十秒完成归档，不能重启模型或工具。
                     with anyio.CancelScope(shield=True), clear_request_deadline():
+                        if not begun and prepared is None:
+                            # 目录、素材或协议准备阶段也可能失败；保留原请求，不能只剩后续说明。
+                            begun = await save(self.records.begin, RunStart(
+                                execution_id=execution_id, session_id=request.session_id,
+                                request_id=request.request_id, entry=authority.entry,
+                                model=request.model or request.agent_code or "unresolved",
+                                prompt=request.prompt,
+                                created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                                request_context={
+                                    "stage": "prepare", "model": request.model,
+                                    "agent_code": request.agent_code,
+                                    "messages": [
+                                        message.model_dump() for message in request.messages
+                                    ],
+                                    "options": request.options.model_dump(exclude_none=True),
+                                    "tools": request.tools, "mcp_services": request.mcp_services,
+                                },
+                            ))
                         if begun:
-                            if pending_tool is not None:
+                            for pending_tool, pending_started in pending_tools.values():
                                 sequence += 1
+                                result_rejected = pending_tool.call_id == rejected_call_id
                                 # 收到响应后的校验失败已知，取消或连接中断仍不能断言远端结果。
                                 await save(
                                     self.records.append_step,
@@ -463,5 +483,10 @@ class AgentService:
                 record_timing("agent_total", execution_id, started, status=status)
 
     async def aclose(self):
-        for provider in self.providers.values():
-            await provider.aclose()
+        """先停止本代人格学习，再释放模型；关闭学习失败仍释放业务客户端。"""
+        try:
+            if self.evolution is not None:
+                await self.evolution.aclose()
+        finally:
+            for provider in self.providers.values():
+                await provider.aclose()

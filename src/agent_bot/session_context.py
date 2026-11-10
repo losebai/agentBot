@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import uuid
 from collections.abc import Callable, Sequence
@@ -14,6 +15,7 @@ from typing import Any, TypeVar
 
 import pymysql
 
+from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS
 from agent_bot.ai.database import query
 from agent_bot.database import database_connector
 from agent_bot.memory_store import ChatMemoryStoreError
@@ -44,13 +46,20 @@ class SessionContextPolicy:
     max_history_chars: int
     memory_enabled: bool
     max_memory_chars: int
+    max_context_chars: int = DEFAULT_CONTEXT_MAX_CHARS
+    compression_threshold_percent: float = 80
 
     def __post_init__(self) -> None:
         """策略无效时立即失败，不能静默回退到另一种会话保留规则。"""
         if self.history_turns < 0:
             raise ValueError("history turns cannot be negative")
-        if self.max_history_chars <= 0 or self.max_memory_chars <= 0:
+        if (
+            self.max_history_chars <= 0 or self.max_memory_chars <= 0
+            or self.max_context_chars <= 0
+        ):
             raise ValueError("session context limits must be positive")
+        if not 0 < self.compression_threshold_percent <= 100:
+            raise ValueError("context compression threshold must be between 0 and 100 percent")
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,14 +300,41 @@ class SessionContextStore:
         """独立通知或策略变化后收紧窗口，先同步落盘有界本地摘要供后续读取。"""
         return self._merge(session_id, self._compact, create=False)
 
-    def finish_request(self, session_id: str, request_id: str) -> MemoryCompression | None:
-        """成功或失败终态解除当前输入的压缩保护，不伪造成功回复或改变请求去重。"""
+    def finish_request(
+        self, session_id: str, request_id: str, *, no_reply_reason: str | None = None,
+        failure_reason: str | None = None,
+    ) -> MemoryCompression | None:
+        """终态解除保护；未投递时可注明不回复原因，内部状态不能冒充助手发送。"""
         validate_request_id(request_id)
         if request_id is None:
             raise ValueError("finished request requires a request id")
+        if no_reply_reason is not None and (
+            not no_reply_reason.strip() or len(no_reply_reason) > 200
+        ):
+            raise ValueError("invalid no reply reason")
+        if failure_reason is not None and (
+            not failure_reason.strip() or len(failure_reason) > 200
+        ):
+            raise ValueError("invalid failure reason")
 
         def finish(session: _Session) -> MemoryCompression | None:
             """只标记已登记请求，旧代际的终态不能重新创建消息或摘要。"""
+            if failure_reason is not None:
+                for event in session.messages:
+                    if event["request_id"] == request_id and event["role"] == "user":
+                        event.setdefault("failure_reason", failure_reason)
+            if no_reply_reason is not None and not any(
+                delivery["request_id"] == request_id
+                and delivery["generation_id"] == session.generation_id
+                for delivery in session.metadata["deliveries"].values()
+            ) and not any(
+                event["request_id"] == request_id and event["role"] == "assistant"
+                for event in session.messages
+            ):
+                # 仅给已有本代际用户事件加状态；重复结束不追加行，重置后也不会复活旧输入。
+                for event in session.messages:
+                    if event["request_id"] == request_id and event["role"] == "user":
+                        event.setdefault("no_reply_reason", no_reply_reason)
             receipt = session.metadata["requests"].get(request_id)
             if receipt is None:
                 return None
@@ -656,8 +692,8 @@ class SessionContextStore:
                                            and event["request_id"] == request_id)]
 
     def _preview(self, event: dict[str, Any]) -> str:
-        """模型副本有界截断，素材标识必须完整保留才能读取原件。"""
-        content = event["content"]
+        """模型副本保留内部未回复状态，素材标识完整保留且总长度仍有界。"""
+        content = _context_content(event)
         maximum = min(_MODEL_MESSAGE_CHARS, self.max_history_chars)
         if len(content) <= maximum:
             return content
@@ -665,21 +701,31 @@ class SessionContextStore:
         if event["material_ids"]:
             footer = ("\n[内容已截断，可使用 material_get 读取完整素材；素材 ID："
                       + ", ".join(event["material_ids"]) + "]")
-            if len(footer) > maximum:
-                return ""
-        elif len(footer) > maximum:
+        # 超长原文裁切也保留宿主结果，后续模型不能把未回复或失败输入误认成待执行请求。
+        footer += content[len(event["content"]):]
+        if len(footer) > maximum and event["material_ids"]:
+            return ""
+        if len(footer) > maximum:
             footer = ""
         return content[:maximum - len(footer)] + footer
 
     def _compact(self, session: _Session) -> MemoryCompression | None:
-        """只压缩结束请求的事件，所有并发活动输入组都不能提前进入摘要。"""
+        """达到上下文阈值或历史上限后压缩；所有并发活动输入都保留到请求结束。"""
         session.messages.sort(key=_event_order)
         maximum = self.history_turns * 2
         total = sum(len(self._preview(event)) for event in session.messages)
-        if len(session.messages) <= maximum and total <= self.max_history_chars:
+        threshold_chars = max(1, math.ceil(
+            self._policy.max_context_chars * self._policy.compression_threshold_percent / 100,
+        ))
+        # 自动压缩关闭时仅遵守原历史上限；阈值不是额外的数据丢弃条件。
+        threshold_reached = self._policy.memory_enabled and total >= threshold_chars
+        if (
+            len(session.messages) <= maximum and total <= self.max_history_chars
+            and not threshold_reached
+        ):
             return None
         target = max(1, maximum // 2) if maximum else 0
-        target_chars = max(1, self.max_history_chars // 2)
+        target_chars = max(1, min(self.max_history_chars, threshold_chars) // 2)
         if not self._policy.memory_enabled:
             target, target_chars = maximum, self.max_history_chars
         protected = {request_id for request_id, receipt in session.metadata["requests"].items()
@@ -702,7 +748,7 @@ class SessionContextStore:
         turns = []
         for event in evicted:
             if event["role"] == "user":
-                turns.append(ConversationTurn(event["content"], "", event["request_id"]))
+                turns.append(ConversationTurn(_context_content(event), "", event["request_id"]))
             elif turns and not turns[-1].assistant and turns[-1].request_id == event["request_id"]:
                 user = turns.pop()
                 turns.append(ConversationTurn(user.user, event["content"], event["request_id"]))
@@ -713,7 +759,7 @@ class SessionContextStore:
             session_id=session.session_id, revision=session.memory_revision,
             previous_memory=session.memory, turns=tuple(turns), generation_id=session.generation_id,
             events=tuple(ConversationEvent(
-                id=event["id"], role=event["role"], content=event["content"],
+                id=event["id"], role=event["role"], content=_context_content(event),
                 request_id=event["request_id"], created_at=event["created_at"],
                 source=event.get("source", {}),
             ) for event in evicted),
@@ -746,6 +792,16 @@ class SessionContextStore:
             # 缺少生命周期仓库集成时宁可省略关联事实，不能把旧正文重新注入。
             entries = tuple(entry for entry in entries if not entry.get("memory_refs"))
         return _render_memory(entries, self._policy.max_memory_chars)
+
+
+def _context_content(event: dict[str, Any]) -> str:
+    """状态来自宿主独立字段，原始用户文本不能伪造已发送的助手事件。"""
+    content = event["content"]
+    if reason := event.get("failure_reason"):
+        content += f"\n[宿主记录：原调用失败；{reason}。后续失败说明不代表原请求成功。]"
+    if reason := event.get("no_reply_reason"):
+        content += f"\n[宿主记录：本条消息未回复；原因：{reason}。此状态未向用户发送。]"
+    return content
 
 
 def _json(value: Any) -> str:

@@ -171,7 +171,7 @@ def register_plugin_handlers(
 
     @matchers.natural_chat.handle()
     async def handle_natural_chat(bot: Bot, event: MessageEvent) -> None:
-        """在运行时租约内处理自然聊天消息。"""
+        """私聊、At 和名称呼叫已明确触发回复，权限通过后直接处理，不再请求回复决策。"""
 
         async with dependencies.runtime_lease():
             if await dependencies.is_authorized(event):
@@ -196,7 +196,7 @@ def register_plugin_handlers(
         event: MessageEvent,
         state: T_State,
     ) -> None:
-        """将命中配置作为模型事实，仅发送生成正文和真实发送者 At。"""
+        """关键词命中直接生成回复和真实发送者 At，访问权限仍先校验。"""
 
         async with dependencies.runtime_lease():
             if not await dependencies.is_authorized(event):

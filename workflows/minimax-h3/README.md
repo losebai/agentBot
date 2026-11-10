@@ -2,9 +2,9 @@
 
 ## 当前两倍潜空间高清版
 
-`minimax_h3_r2v_upscale2x.json` 与对应 API 模板现在使用两段采样：448×800 主采样 → 3D 学习型潜空间 2 倍放大 → 896×1600 低降噪细化 → 解码。保持 8 秒、24 FPS 和首次采样的音轨，不叠加逐帧 RealESRGAN。
+`minimax_h3_r2v_upscale2x.json` 与对应 API 模板现在使用量化 `ref2va` 16G 底座和 4 步 Turbo LoRA：448×800 主采样 → 3D 学习型潜空间 2 倍放大 → 896×1600 一步低降噪快速细化 → 解码。默认 8 秒，机器人可通过 `duration_seconds` 在模型标称训练的 5—15 秒范围选择时长，并把对齐后的帧数同步到两段条件节点；输出保持 24 FPS 和首次采样的音轨，不叠加逐帧 RealESRGAN。
 
-需要作者的 `MinimaxH3LatentUpscaler3D` 配套节点和 `minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors`；下载地址、文件摘要与参数见 [`minimax_h3_video_guide.md`](../../src/resources/minimax_h3_video_guide.md)。二次细化默认 6 步、降噪 0.25；高分辨率增加耗时与显存，不能保证恢复原始低分辨率中已经丢失的细节。
+需要作者的 `MinimaxH3LatentUpscaler3D` 配套节点和 `minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors`；下载地址、文件摘要与参数见 [`minimax_h3_video_guide.md`](../../src/resources/minimax_h3_video_guide.md)。量化底座在 8 GB test 设备上使用 `weight_dtype=fp8_e4m3fn`，主采样使用 LoRA 的 4 步，高清快速细化使用 1 步，Turbo LoRA 强度 1.0；高分辨率仍会增加耗时与显存，不能保证恢复原始低分辨率中已经丢失的细节。
 
 ## 720p 时序一致性优先版
 
@@ -22,7 +22,7 @@
 
 `minimax_h3_r2v_upscale2x.json` 与 `minimax_h3_r2v_upscale2x_api.json` 现已改为上文的潜空间放大及二次细化链路；早期 RealESRGAN 两倍方案保留在本地变更备份中，不与新链路同时放大。
 
-机器人现已支持 `image_to_video` 类型和独立 `local_workflow_generate_video` 工具。将配套 API JSON 导入工作流管理，启用后给目标 Agent 显式授权“工作流列表”和“工作流生视频”。H3 不支持负向提示词，也不能作为默认生图工作流。部署预算、媒体存储和同步目录说明见 [`minimax_h3_video_guide.md`](../../src/resources/minimax_h3_video_guide.md)。
+机器人现已支持 `image_to_video` 类型和独立 `local_workflow_generate_video` 工具。将配套 API JSON 导入工作流管理，启用后给目标 Agent 显式授权“工作流列表”和“工作流生视频”。视频工具要求按用户意图传入 5—15 秒的 `duration_seconds`，未指定时使用 8 秒；H3 不支持负向提示词，也不能作为默认生图工作流。部署预算、媒体存储和同步目录说明见 [`minimax_h3_video_guide.md`](../../src/resources/minimax_h3_video_guide.md)。
 
 以下是早期 fl2va 单图模板的设计记录，文件名为 `minimax_h3_i2v*`；其模型文件名与参数与当前 ref2va 模板不同。
 

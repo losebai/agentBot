@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import NoReturn
 
 from nonebot import logger
@@ -150,6 +151,26 @@ class ConversationHandler:
 
         return register
 
+    async def record_no_reply(
+        self, bot: Bot, event: MessageEvent, *, reason: str, prompt: str | None = None,
+        generation_id: str | None = None,
+    ) -> None:
+        """只记录已获授权的入站消息，内部状态不走回复网关或生成模型。"""
+        group_id = str(event.group_id) if isinstance(event, GroupMessageEvent) else None
+        content = prompt if prompt is not None else event.original_message.extract_plain_text()
+        await self._chat_service_provider().record_no_reply(
+            self._session_id_provider(bot, event),
+            (content.strip() or "[收到非文本消息]")[:self._config_provider().chat_max_input_chars],
+            request_id=f"qq-unanswered-{bot.self_id}-{group_id or 'private'}-{event.message_id}",
+            reason=reason, created_at=datetime.fromtimestamp(event.time, UTC),
+            generation_id=generation_id,
+            chat_context=ChatContext(
+                scene="group" if group_id is not None else "private",
+                botId=bot.self_id, groupId=group_id, senderId=str(event.user_id),
+                senderName=self._current_user_name_provider(event),
+            ),
+        )
+
     async def reply_intent(
         self,
         bot: Bot,
@@ -276,32 +297,16 @@ class ConversationHandler:
         event: GroupMessageEvent,
         message: Message,
     ) -> Message:
-        """把非指令原生 @ 转成群成员名称，纯机器人 @ 保留为有效称呼。"""
+        """原生 @ 均转成群名片或昵称，保留机器人称呼、其他正文与附件。"""
 
-        semantic_message = Message(
-            [
-                segment
-                for segment in message
-                if not (
-                    segment.type == "at"
-                    and str(segment.data.get("qq", "")).strip() == bot.self_id
-                )
-            ]
-        )
-        # 触发 At 旁有正文或附件时只保留正文；单独 At 的名称本身就是用户输入。
-        if all(
-            segment.type == "text" and not str(segment.data.get("text", "")).strip()
-            for segment in semantic_message
-        ):
-            semantic_message = message
-        if not any(segment.type == "at" for segment in semantic_message):
-            return semantic_message
+        if not any(segment.type == "at" for segment in message):
+            return message
         members = await self._group_members_loader(bot, event.group_id)
         try:
-            return render_semantic_mentions(semantic_message, members)
+            return render_semantic_mentions(message, members)
         except MentionTargetNotFoundError:
             refreshed = await self._group_members_refresher(bot, event.group_id)
-            return render_semantic_mentions(semantic_message, refreshed)
+            return render_semantic_mentions(message, refreshed)
 
     async def reset(
         self,
@@ -474,14 +479,18 @@ class ConversationHandler:
         # 一条入站消息只计数一次；提醒解析交回普通聊天时不能再次扣减额度。
         user_id = str(event.user_id)
         if not self._message_counter_provider().try_consume(user_id):
+            await self.record_no_reply(bot, event, reason="用户消息条数超限")
             await matcher.finish()
         mention_message: Message | None = None
         if isinstance(event, GroupMessageEvent) and mention_handler is not None:
             mention_message = await mention_handler(bot, event)
-        source_message = message if message is not None else self._restore_original_prefix(
-            event,
-            mention_message or event.get_message(),
-        )
+        # 已解析的提醒指令使用专用投递正文，不能再被原始机器人 At 及指令文本覆盖。
+        if message is not None:
+            source_message = message
+        elif mention_message is not None:
+            source_message = mention_message
+        else:
+            source_message = self._restore_original_prefix(event, event.get_message())
         if mention_message is None and isinstance(event, GroupMessageEvent):
             try:
                 source_message = await self._render_group_mentions(
@@ -688,6 +697,10 @@ class ConversationHandler:
                 job.job_id,
                 type(exc).__name__,
             )
+            await self.record_no_reply(
+                bot, event, reason="回复队列拒绝：" + type(exc).__name__,
+                prompt=normalized_prompt,
+            )
             await matcher.finish()
         except Exception as exc:
             logger.warning(
@@ -703,20 +716,12 @@ class ConversationHandler:
         await matcher.finish()
 
     def _restore_original_prefix(self, event: MessageEvent, message: Message) -> Message:
-        """恢复 OneBot 删除的纯机器人 At，以及定向文本开头的称呼。"""
+        """恢复适配器删除的机器人提及及文本称呼，保留原有段顺序且不修改事件。"""
 
-        # 适配器会把纯 At 清空，必须从原始消息保留目标，随后解析其实际群名称。
-        if all(
-            segment.type == "text" and not str(segment.data.get("text", "")).strip()
-            for segment in message
-        ) and all(
-            (
-                segment.type == "at"
-                and str(segment.data.get("qq", "")).strip() == str(event.self_id)
-            )
-            or (
-                segment.type == "text" and not str(segment.data.get("text", "")).strip()
-            )
+        # 开头或结尾的机器人 At 会被 OneBot 消费；原始段同时保留称呼、空格及附件。
+        if any(
+            segment.type == "at"
+            and str(segment.data.get("qq", "")).strip() == str(event.self_id)
             for segment in event.original_message
         ):
             return deepcopy(event.original_message)

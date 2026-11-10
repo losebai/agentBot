@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field, replace
+from unittest.mock import AsyncMock
 
 import nonebot
 import pytest
@@ -194,6 +195,8 @@ async def test_shutdown_stops_auto_speak_before_closing_clients(
     monkeypatch.setattr(chat_plugin.conversation_queue, "stop", stop_queue)
     monkeypatch.setattr(chat_plugin.image_queue, "stop", stop_image_queue)
     monkeypatch.setattr(chat_plugin._redis_client, "aclose", close_redis)
+    # 生命周期测试只验证先后关系；共享夹具的素材存储替身不拥有实际资源。
+    monkeypatch.setattr(chat_plugin._media_resources, "aclose", AsyncMock())
     monkeypatch.setattr(
         chat_plugin,
         "_runtime_state",

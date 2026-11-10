@@ -5,7 +5,7 @@ from datetime import datetime
 
 import pytest
 
-from agent_bot.ai.call_origin import command_call, command_scope
+from agent_bot.ai.call_origin import autonomy_scope, command_call, command_scope
 from agent_bot.ai.call_records import CallRecordStore, legacy_record
 from agent_bot.ai.contracts import SessionWrite, TokenUsage
 from agent_bot.ai.errors import AiError
@@ -75,6 +75,25 @@ async def test_command_context_is_task_local_and_reaches_database_worker(ai_para
     store = CallRecordStore(ai_params, connect=ai_database.connect)
     assert [r.request_id for r in (await store.list_calls(category="system")).items] == ["a"]
     assert [r.request_id for r in (await store.list_calls(category="conversation")).items] == ["b"]
+
+
+async def test_autonomy_context_is_recorded_as_system_command(ai_params, ai_database):
+    """自主循环写入系统调用分类，并在详情数据中保留后台来源标记。"""
+    sessions = AiSessionStore(ai_params, connect=ai_database.connect)
+    record = SessionWrite(
+        execution_id="c" * 32, session_id="autonomy-session", request_id="autonomy-1",
+        configured_model="model:1", model="model", status="completed", duration_ms=1,
+        usage=TokenUsage(), created_at=datetime.now(), prompt="内部反思", content="完成",
+    )
+    async with autonomy_scope():
+        await sessions.save(record)
+    store = CallRecordStore(ai_params, connect=ai_database.connect)
+    system = await store.list_calls(category="system")
+    assert len(system.items) == 1
+    assert system.items[0].system_kind == "command"
+    detail = await store.get_call(system.items[0].id)
+    assert detail.data["call_origin"] == "autonomy"
+    assert not (await store.list_calls(category="conversation")).items
 
 
 async def test_old_system_markers_excluded_even_with_ordinary_type(ai_params, ai_database):

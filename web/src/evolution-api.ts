@@ -25,6 +25,18 @@ export interface EvolutionRecordsPage {
   items: EvolutionRecord[]; next_cursor: number | null; total: number;
 }
 
+export interface EvolutionLearningPage {
+  enabled: boolean; paused: boolean; total: number; summary: Record<string, number>;
+  items: { id: number; create_time: string | null; source: string; type: string;
+    call_status: string; review: { status: string; reason?: string; error_code?: string;
+      knowledge_id?: number } }[];
+}
+
+export interface EvolutionCheck {
+  status: 'no_evidence' | 'collecting' | 'changed' | 'scope_paused' | 'decision_denied' | 'failed';
+  checked_at: string; error_code?: string;
+}
+
 export interface EvolutionResearch {
   profile_id: number; revision: number; preview_key: string; before: Traits; after: Traits;
   memory_evidence?: { memory_id: number; revision: number; dimension: keyof Traits; direction: number; excerpt: string; content: string }[];
@@ -33,6 +45,12 @@ export interface EvolutionResearch {
 
 /** 管理控制只能研究既有证据并按版本应用，不能伪造原话、身份或任意档位。 */
 export class EvolutionApi extends ApiClient {
+  /** 知识判断独立分页，不因表达习惯尚未建档而丢掉判断与失败记录。 */
+  learning(signal: AbortSignal, page = 1, limit = 10) {
+    return this.request<EvolutionLearningPage>(`evolution/learning?page=${page}&limit=${limit}`,
+      'GET', undefined, signal);
+  }
+
   /** 不指定角色时读取通用习惯；角色范围仍支持取消及主键分页。 */
   profiles(agent: number | null, signal: AbortSignal, page = 1, limit = 10) {
     const query = new URLSearchParams({ page: String(page), limit: String(limit) });

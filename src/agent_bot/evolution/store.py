@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from agent_bot.agent.errors import AgentError
+from agent_bot.ai.call_records import call_record_time, insert_record
 from agent_bot.ai.database import AiDatabase, query
 from agent_bot.evolution.rules import TRAITS, extract_feedback, extract_preference
 
@@ -19,10 +20,12 @@ def _profile(row: dict) -> dict:
 class EvolutionStore(AiDatabase):
     """演化范围行锁串行化观察、暂停与重置；角色关联可空且不拥有审计生命周期。"""
 
-    def __init__(self, database, *, connect, clock: Callable[[], datetime] | None = None):
-        """观察窗口以处理时钟为准，迟到消息不能排除已经收到的反向反馈。"""
+    def __init__(self, database, *, connect, clock: Callable[[], datetime] | None = None,
+                 knowledge_review_enabled=False):
+        """观察窗口以处理时钟为准；显式授权后仅将实际变化入队进行知识判断。"""
         super().__init__(database, connect=connect)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.knowledge_review_enabled = knowledge_review_enabled
 
     def _agent(self, connection, agent_id: int, *, lock: bool = False) -> None:
         """显式关联必须指向真实 Agent；独立演化路径不调用此校验。"""
@@ -198,6 +201,25 @@ class EvolutionStore(AiDatabase):
                            (profile_id, source_key, kind, dimension, direction, excerpt, stamp,
                             before, after, json.dumps(evidence)))
             return cursor.lastrowid
+
+    async def read_traits(self, agent_id: int | None, *, subject_key: str) -> dict[str, int]:
+        """只读已提交习惯，不创建范围或画像；专属非零习惯优先，暂停范围不应用。"""
+        def read(connection):
+            """一次事务读取通用和角色范围，不锁定或消费任何反馈证据。"""
+            traits = dict.fromkeys(TRAITS, 0)
+            scopes = (None, agent_id) if agent_id is not None else (None,)
+            for scope_id in scopes:
+                scope = self._scope(connection, scope_id)
+                if not scope['enabled']:
+                    continue
+                row = query(connection, 'SELECT traits FROM agent_bot_evolution_state '
+                            'WHERE scope_key=%s AND subject_key=%s',
+                            (scope['scope_key'], subject_key), one=True)
+                if row is not None:
+                    traits.update({key: value for key, value in json.loads(row['traits']).items()
+                                   if scope_id is None or value})
+            return traits
+        return await self.run(read)
 
     async def observe(self, agent_id: int | None, *, subject_key: str, source_key: str,
                       text: str | None, observed_at: datetime,
@@ -404,7 +426,7 @@ class EvolutionStore(AiDatabase):
     def _advance(self, connection, profile: dict, dimension: str, stamp: datetime,
                  *, manual=False) -> None:
         """自动净支持三次、手动一次；不要求跨日等待，消费后最多变化一档。"""
-        rows = query(connection, 'SELECT id,source_key,direction,observed_at '
+        rows = query(connection, 'SELECT id,source_key,direction,observed_at,excerpt '
                          'FROM agent_bot_evolution_record '
                      "WHERE profile_id=%s AND dimension=%s AND kind='feedback' AND consumed=0 "
                      'AND observed_at>=%s AND observed_at<=%s ORDER BY id',
@@ -425,10 +447,23 @@ class EvolutionStore(AiDatabase):
         if before == after:
             return
         profile['traits'][dimension] = after
-        self._event(connection, profile['id'], uuid.uuid4().hex, 'change', dimension,
+        event = self._event(connection, profile['id'], uuid.uuid4().hex, 'change', dimension,
                     direction, ('手动确认真实反馈及有效偏好记忆，净支持达到一次。' if manual
                                 else '独立反馈净支持达到三次，不要求跨日期等待。'),
                     stamp, before=before, after=after, evidence=[row['id'] for row in rows])
+        if self.knowledge_review_enabled:
+            # 与真实变化同事务入队，不预先调用模型，也不把用户偏好直接当公共知识。
+            insert_record(connection, {
+                'source': 'python:agent_bot_evolution_record', 'source_id': str(event),
+                'type': 'unknown', 'status': 'completed',
+                'request_id': f'evolution-{event}', 'create_time': call_record_time(stamp),
+                'content': json.dumps({'dimension': dimension, 'before': before, 'after': after,
+                                      'evidence': [row['excerpt'][:500] for row in rows[:10]]},
+                                     ensure_ascii=False),
+                'replay_context': '真实反馈推动了该主体的习惯变化；仅供判断知识价值。',
+                'data': {'system_kind': 'command', 'call_origin': 'evolution',
+                         'evolution_record_id': event, 'knowledge_review': {'status': 'pending'}},
+            })
         with connection.cursor() as cursor:
             cursor.execute('UPDATE agent_bot_evolution_state SET traits=%s,'
                            'revision=revision+1 WHERE id=%s',

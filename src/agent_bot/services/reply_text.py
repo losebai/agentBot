@@ -43,6 +43,11 @@ def contains_tool_call_markup(text: str) -> bool:
     return _TOOL_CALL_MARKUP.search(text) is not None
 
 
+def contains_internal_material_reference(text: str) -> bool:
+    """识别历史素材占位符，供 Agent 在发送前要求真实读取或改写正文。"""
+    return _INTERNAL_MATERIAL.search(text) is not None
+
+
 def strip_tool_call_markup(text: str) -> str:
     """丢弃首个伪工具开标记到最后一个闭标记之间的全部内容，只保留正常正文。
 

@@ -20,6 +20,7 @@ from agent_bot.autonomy.contracts import (
     Step,
     TaskCreate,
 )
+from agent_bot.autonomy.experience import ExperienceMixin
 from agent_bot.memory.policy import time_value
 
 LEASE_SECONDS = 180
@@ -46,7 +47,7 @@ def approval_policy(policy: Policy) -> dict:
     return policy.model_dump(mode="json", exclude={"paused"})
 
 
-class AutonomyStore(AiDatabase):
+class AutonomyStore(ExperienceMixin, AiDatabase):
     """每次变更先锁身份行，模型预算、暂停和任务领取在同一事务内裁定。"""
 
     def __init__(self, params, *, connect, secret: str, clock=None, local_only=False):
@@ -161,8 +162,10 @@ class AutonomyStore(AiDatabase):
             )
 
     def _view(self, row: dict) -> dict:
-        """公开视图不包含内部命名空间或所有者散列，未完成目标由任务列表查询。"""
-        return {"id": row["id"], "revision": row["revision"], **row["document"]}
+        """公开身份不含内部经验快照；经验入口每次复核来源有效期。"""
+        return {"id": row["id"], "revision": row["revision"], **{
+            key: value for key, value in row["document"].items() if key != "experiences"
+        }}
 
     async def create_profile(self, body: ProfileCreate) -> dict:
         """唯一所有者键保证重启认领原身份；重复创建只返回原版本，不覆盖设定。"""
@@ -361,21 +364,20 @@ class AutonomyStore(AiDatabase):
         return await self.run(write, write=True)
 
     async def chat_context(self, id: str, task_id: str) -> list[dict]:
-        """按会话的提交顺序读取先前已完成回复，不将其他参与者或未来消息混入上下文。"""
+        """对话按提交顺序读取前文，后台任务读取最新已完成对话，均只限当前身份。"""
         def read(connection):
             """历史最多六轮和2400字符，重启从持久检查点恢复。"""
             self._profile(connection, id)
             current = self._task(connection, id, task_id)
-            if not current['request_id'].startswith('chat:'):
-                return []
             rows = query(connection,
                 "SELECT t.document_json FROM agent_bot_autonomy_audit a "
                 "JOIN agent_bot_autonomy_task t ON t.id=a.subject_id "
-                "WHERE a.profile_id=%s AND a.kind='task_created' AND a.id< "
+                "WHERE a.profile_id=%s AND a.kind='task_created' AND (%s=0 OR a.id< "
                 "(SELECT id FROM agent_bot_autonomy_audit WHERE profile_id=%s "
-                "AND kind='task_created' AND subject_id=%s) "
+                "AND kind='task_created' AND subject_id=%s)) "
                 "AND t.request_id LIKE 'chat:%%' AND t.status='succeeded' "
-                "ORDER BY a.id DESC LIMIT 6", (id, id, task_id))
+                "ORDER BY a.id DESC LIMIT 6",
+                (id, int(current['request_id'].startswith('chat:')), id, task_id))
             result, remaining = [], 2400
             for row in rows:
                 doc = json.loads(row['document_json'])
@@ -404,7 +406,8 @@ class AutonomyStore(AiDatabase):
         return {**row, "document": json.loads(row["document_json"])}
 
     def _task_view(self, row: dict) -> dict:
-        """管理视图包含进度和审批版本，租约令牌仅留给实际执行器。"""
+        """管理视图提供UTC创建和结束时间，结束后整理经验不能改变完成时间。"""
+        completed = row["document"].get("completed_at") or row.get("historical_completed_at")
         return {
             "id": row["id"],
             "profile_id": row["profile_id"],
@@ -415,6 +418,11 @@ class AutonomyStore(AiDatabase):
             "kind": row["document"].get("kind", "user_task"),
             "next_run_at": time_value(row["next_run_at"]).replace(tzinfo=timezone.utc).isoformat(),
             **row["document"],
+            "created_at": time_value(row["created_at"]).replace(tzinfo=timezone.utc).isoformat(),
+            "completed_at": (
+                time_value(completed).replace(tzinfo=timezone.utc).isoformat()
+                if row["status"] in TERMINAL and completed else None
+            ),
         }
 
     def _create_task(
@@ -555,6 +563,34 @@ class AutonomyStore(AiDatabase):
 
         return await self.run(read)
 
+    async def task_page(self, id: str, *, page: int = 1, limit: int = 10) -> dict:
+        """按页码读取最近创建的任务与总数，正文仅加载当前页，身份检查先于查询。"""
+        if (isinstance(page, bool) or not isinstance(page, int) or page < 1
+                or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100):
+            raise AiError("AI_INVALID_PAGE", status_code=422)
+
+        def read(connection):
+            """总数与当前页共用事务；创建时间相同则由主键稳定排序。"""
+            self._profile(connection, id)
+            total = query(connection,
+                "SELECT COUNT(*) AS count FROM agent_bot_autonomy_task WHERE profile_id=%s",
+                (id,), one=True)["count"]
+            rows = query(connection,
+                "SELECT t.*, (SELECT MAX(a.created_at) FROM agent_bot_autonomy_audit a "
+                "WHERE a.profile_id=t.profile_id AND a.subject_id=t.id AND "
+                "(a.kind='task_cancelled' OR (a.kind IN ('step_completed','step_failed') "
+                "AND JSON_EXTRACT(a.document_json,'$.status') "
+                "IN ('succeeded','failed')))) AS historical_completed_at "
+                "FROM (SELECT * FROM agent_bot_autonomy_task WHERE profile_id=%s "
+                "ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s) t "
+                "ORDER BY t.created_at DESC,t.id DESC",
+                (id, limit, (page - 1) * limit))
+            return {"items": [self._task_view({
+                **row, "document": json.loads(row["document_json"]),
+            }) for row in rows], "total": total}
+
+        return await self.run(read)
+
     async def decide_task(self, id: str, task_id: str, revision: int, approve: bool) -> dict:
         """批准绑定当前计划；取消会使旧执行令牌失效，后续结果不能重开任务。"""
 
@@ -589,6 +625,10 @@ class AutonomyStore(AiDatabase):
                 else None
             )
             row["status"] = "pending" if approve else "cancelled"
+            if not approve:
+                row["document"]["completed_at"] = (
+                    self.now().replace(tzinfo=timezone.utc).isoformat()
+                )
             if not approve and profile["document"]["state"]["current_task"] == task_id:
                 profile["document"]["state"].update(current_task=None, activity="sleeping")
                 self._save_profile(connection, profile)
@@ -624,8 +664,62 @@ class AutonomyStore(AiDatabase):
                 ),
             )
 
-    async def discover(self, id: str) -> None:
-        """只从宿主确认的用户任务意图发现工作；到期情节遗忘原文并保留墓碑。"""
+    async def discovery_context(self, id: str) -> dict | None:
+        """只读检查真实候选；空闲轮询、未来唤醒和暂停不产生付费决策。"""
+        def read(connection):
+            """候选窗口与发现事务一致，已处理或过期的事件不再询问模型。"""
+            profile = self._profile(connection, id)
+            policy = Policy.model_validate(profile["document"]["policy"])
+            if policy.paused or time_value(profile["next_wake_at"]) > self.now():
+                return None
+            day = (self.now() + timedelta(hours=8)).date().isoformat()
+            review = False
+            if ("review" in policy.allowed_actions
+                    and profile["document"].get("decision_review_day") != day):
+                review = not query(connection,
+                    "SELECT id FROM agent_bot_autonomy_task WHERE profile_id=%s "
+                    "AND request_id=%s LIMIT 1", (id, "daily-review:" + day), one=True)
+            rows = query(connection,
+                "SELECT * FROM agent_bot_autonomy_episode "
+                "WHERE profile_id=%s AND id>%s ORDER BY id LIMIT 100",
+                (id, profile["document"].get("episode_cursor", "")))
+            candidates = []
+            for row in rows:
+                episode = json.loads(row["document_json"])
+                if time_value(row["expires_at"]) <= self.now():
+                    continue
+                if ((policy.discover_tasks and episode["task_requested"]
+                     and not episode.get("task_discovered"))
+                        or (policy.auto_consolidate
+                            and not episode.get("consolidation_scheduled"))):
+                    candidates.append({"id": row["id"], "text": episode["text"][:2000]})
+            if not review and not candidates:
+                return None
+            return {"daily_review": review, "episodes": candidates}
+        return await self.run(read)
+
+    async def record_evolution_decision(self, id: str, key: str) -> None:
+        """保存已判断的证据指纹，相同被拒证据不会在空闲轮询中重复计费。"""
+        def write(connection):
+            """指纹仅去重决策，不修改或消费原始演化反馈。"""
+            profile = self._profile(connection, id, lock=True)
+            profile["document"]["evolution_decision_key"] = key
+            self._save_profile(connection, profile)
+        await self.run(write, write=True)
+
+    async def record_evolution_check(self, id: str, result: dict) -> None:
+        """保存实际后台研究状态，未形成习惯时也能区分无证据、暂停和执行失败。"""
+        def write(connection):
+            """仅更新运行进度，不递增管理版本、不新增反馈或伪造演进次数。"""
+            profile = self._profile(connection, id, lock=True)
+            profile['document']['evolution_check'] = {
+                **result, 'checked_at': self.clock().isoformat(),
+            }
+            self._save_profile(connection, profile)
+        await self.run(write, write=True)
+
+    async def discover(self, id: str, *, allow_creation: bool = True) -> None:
+        """统一许可控制候选任务；拒绝仍消费候选标记，到期原文仍按期限清理。"""
 
         def write(connection):
             """发现与情节消费标记同事务提交，重启不能重复排期。"""
@@ -633,7 +727,7 @@ class AutonomyStore(AiDatabase):
             policy = Policy.model_validate(profile["document"]["policy"])
             if policy.paused or time_value(profile["next_wake_at"]) > self.now():
                 return
-            if "review" in policy.allowed_actions:
+            if "review" in policy.allowed_actions and allow_creation:
                 day = (self.now() + timedelta(hours=8)).date().isoformat()
                 self._create_task(
                     connection,
@@ -644,6 +738,10 @@ class AutonomyStore(AiDatabase):
                         steps=(Step(action="review"),),
                     ),
                 )
+            if not allow_creation:
+                profile["document"]["decision_review_day"] = (
+                    self.now() + timedelta(hours=8)
+                ).date().isoformat()
             after = profile["document"].get("episode_cursor", "")
             rows = query(
                 connection,
@@ -663,26 +761,22 @@ class AutonomyStore(AiDatabase):
                         and episode["task_requested"]
                         and not episode.get("task_discovered")
                     ):
-                        self._create_task(
-                            connection,
-                            profile,
-                            TaskCreate(
-                                request_id="discover:" + row["id"],
-                                goal=episode["text"][:4000],
-                            ),
-                            episode=row["id"],
-                        )
+                        if allow_creation:
+                            self._create_task(
+                                connection, profile,
+                                TaskCreate(request_id="discover:" + row["id"],
+                                           goal=episode["text"][:4000]),
+                                episode=row["id"],
+                            )
                         episode["task_discovered"] = True
                     if policy.auto_consolidate and not episode.get("consolidation_scheduled"):
-                        self._create_task(
-                            connection,
-                            profile,
-                            TaskCreate(
-                                request_id="consolidate:" + row["id"],
-                                goal="整理有来源的情节记忆",
-                            ),
-                            episode=row["id"],
-                        )
+                        if allow_creation:
+                            self._create_task(
+                                connection, profile,
+                                TaskCreate(request_id="consolidate:" + row["id"],
+                                           goal="整理有来源的情节记忆"),
+                                episode=row["id"],
+                            )
                         episode["consolidation_scheduled"] = True
                     episode["processed"] = True
                 with connection.cursor() as cursor:
@@ -827,6 +921,9 @@ class AutonomyStore(AiDatabase):
                     if changed:
                         self._audit(connection, id, "step_blocked", {"code": code}, row["id"])
                     if row["status"] == "failed":
+                        doc["completed_at"] = self.now().replace(tzinfo=timezone.utc).isoformat()
+                        self._experience_outcome(connection, profile, row)
+                        self._save_task(connection, row)
                         state = profile["document"]["state"]
                         if state["current_task"] == row["id"]:
                             state.update(
@@ -931,6 +1028,7 @@ class AutonomyStore(AiDatabase):
         output: Any = None,
         error: str | None = None,
         plan: list[dict] | None = None,
+        learn_experience: bool = True,
     ) -> bool:
         """只接受当前未过期令牌；每步结果与进度一起提交，完成步骤不会重放。"""
 
@@ -948,7 +1046,8 @@ class AutonomyStore(AiDatabase):
             if error:
                 doc["error_code"] = error
                 policy = Policy.model_validate(profile["document"]["policy"])
-                row["status"] = "failed" if row["attempts"] >= policy.max_attempts else "retry"
+                row["status"] = ("cancelled" if error == "AUTO_DECISION_DENIED" else
+                                 "failed" if row["attempts"] >= policy.max_attempts else "retry")
                 next_run = self.now() + timedelta(seconds=min(300, 10 * 2 ** row["attempts"]))
                 errors = profile["document"]["state"]["recent_errors"]
                 profile["document"]["state"].update(
@@ -969,6 +1068,8 @@ class AutonomyStore(AiDatabase):
                 next_run = self.now()
                 if doc["steps"][0]["action"] == "reflect" and isinstance(output, dict):
                     reflection = SelfReflection.model_validate(output)
+                    if learn_experience:
+                        self._learn_experience(connection, profile, row, reflection.experience)
                     state = profile["document"]["state"]
                     state.update(
                         latest_reflection=reflection.reflection,
@@ -1002,6 +1103,9 @@ class AutonomyStore(AiDatabase):
                          and bool(reflection.intent) and policy.self_intent_discovery},
                         task_id,
                     )
+            if row["status"] in TERMINAL:
+                doc["completed_at"] = self.now().replace(tzinfo=timezone.utc).isoformat()
+            self._experience_outcome(connection, profile, row)
             self._save_task(connection, row, next_run=next_run)
             self._terminal_notice(connection, profile, row)
             state = profile["document"]["state"]

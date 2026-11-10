@@ -79,6 +79,8 @@ class Policy(Contract):
     episode_retention_days: int = Field(default=90, ge=1, le=3650)
     # 自我循环独立于人工任务；关闭后仍保留身份、记忆和已有任务。
     self_cycle_enabled: bool = False
+    # 经验只作为带来源的待验证方法，不写入用户事实或扩大工具权限。
+    experience_learning: bool = False
     self_intent_discovery: bool = False
     self_reflection_interval_seconds: int = Field(default=3600, ge=300, le=604800)
 
@@ -202,6 +204,30 @@ class TaskCreate(Contract):
         return self
 
 
+class ExperienceProposal(Contract):
+    """反思只能引用宿主提供的任务证据，方法仍是需要验证的模型建议。"""
+
+    source_task_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    applicability: str = Field(min_length=1, max_length=200)
+    method: tuple[str, ...] = Field(min_length=1, max_length=4)
+    caution: str = Field(default="", max_length=200)
+    evidence_excerpt: str = Field(min_length=1, max_length=160)
+
+    @model_validator(mode="after")
+    def bounded_method(self):
+        """每条方法有界且非空，避免一条经验占满整个推理上下文。"""
+        if any(not item.strip() or len(item) > 160 for item in self.method):
+            raise ValueError("experience method must contain 1-160 characters per step")
+        return self
+
+
+class ExperienceDecision(Contract):
+    """人工反馈绑定所见经验版本；重新试用不等于证明有效。"""
+
+    expected_revision: int = Field(ge=1)
+    decision: Literal["useful", "retire", "retest"]
+
+
 class SelfReflection(Contract):
     """自我循环的结构化内在演讲；内容只记录判断，不直接授予工具或消息权限。"""
 
@@ -211,6 +237,7 @@ class SelfReflection(Contract):
     decision: Literal["sleep", "create_task", "ask_user"] = "sleep"
     intent: str | None = Field(default=None, max_length=2000)
     wake_after_seconds: int = Field(default=3600, ge=300, le=604800)
+    experience: ExperienceProposal | None = None
 
     @model_validator(mode="after")
     def intent_required(self):

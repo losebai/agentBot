@@ -118,11 +118,20 @@ class AdminMediaToolSession:
                 "prompt 写完整画面要求，start_reply 写开画文案；结果保存为当前会话附件。"
                 "只支持文生图，不能把当前附图作为编辑输入。与工作流生图共享一次额度。"
             ),
-            "local_workflow_list": "列出已配置且可执行的本地工作流，绘图前必须先选择工作流。",
+            "local_workflow_list": (
+                "列出已配置且可执行的本地工作流，绘图前必须先选择工作流。"
+                "画你自己时优先选当前角色的专属参考；角色卡和三视图选择支持所需画幅与版式的版本。"
+                "用户明确指定时遵从其选择，所需流程不可用时说明限制，不自行换成通用文生图。"
+            ),
             "local_workflow_generate_image": (
                 "使用所选工作流生成一张图片并保存为本次会话附件。每次请求最多一次。"
+                "画当前角色自身形象时优先使用专属参考工作流，实际画幅由工作流配置决定。"
+                "角色卡需要的同一人物多表情、三视图和文字不得写入负向排除项。"
             ),
-            "local_workflow_generate_video": "使用图生视频工作流将当前唯一原图生成视频并保存附件。",
+            "local_workflow_generate_video": (
+                "使用图生视频工作流将当前唯一原图生成视频并保存附件；"
+                "duration_seconds 控制 5—15 秒时长，默认 8 秒。"
+            ),
             "tts_generate": (
                 "使用固定 GPT-SoVITS 音色合成回复正文并保存语音附件，每次请求最多一次。"
             ),
@@ -228,12 +237,16 @@ class AdminMediaToolSession:
         if summary.requires_image and len(self.images) != 1:
             raise AgentError("MEDIA_IMAGE_REQUIRED", status_code=422)
         image = self.images[0] if summary.requires_image else None
+        duration_options = (
+            {"duration_seconds": parsed.duration_seconds} if video else {}
+        )
         request = await self.owner.workflow.prepare_request(
             workflow_key=parsed.workflow_key,
             positive_prompt=parsed.positive_prompt,
             negative_prompt=getattr(parsed, "negative_prompt", ""),
             request_scope=self.scope.execution_id,
             input_image=DownloadedImage(image.media_type, image.data) if image else None,
+            **duration_options,
         )
         execution = OwnedPrompt(self.owner.comfy)
         token = active_image_task.set(execution)
@@ -246,6 +259,7 @@ class AdminMediaToolSession:
                 negative_prompt=request.negative_prompt,
                 input_image=request.input_image,
                 workflow_sha256=request.workflow_sha256,
+                **duration_options,
             )
             completed = True
             if video:

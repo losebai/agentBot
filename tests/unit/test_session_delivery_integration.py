@@ -86,6 +86,7 @@ async def test_failed_agent_notice_is_confirmed_in_context_once(
         reply_gateway=gateway, operation_store_provider=lambda: None,
         image_submitter=AsyncMock(), workflow_service_provider=lambda: None,
         outgoing_recorder=recorder, finish_received=service.finish_received,
+        failure_recorder=service.record_failure,
     )
     job = ConversationJob(jobId="job", requestId="r", createdAt=10, sessionId="s",
                           botId="90001", scene="private", userId="10001", prompt="查一下资料",
@@ -99,7 +100,9 @@ async def test_failed_agent_notice_is_confirmed_in_context_once(
             await processor.deliver_failure(job, error)
             await processor.deliver_failure(job, error)
         context = await service.conversation_context("s")
-        assert [row.content for row in context.messages if row.role == "user"] == ["查一下资料"]
+        inputs = [row.content for row in context.messages if row.role == "user"]
+        assert len(inputs) == 1 and inputs[0].startswith("查一下资料")
+        assert "原调用失败" in inputs[0] and "AGENT_CONTEXT_TOO_LARGE" in inputs[0]
         notices = [row.content for row in context.messages if row.role == "assistant"]
         assert len(notices) == (0 if platform_fails or llm_fails else 1)
         if notices:

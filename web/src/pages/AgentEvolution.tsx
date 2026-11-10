@@ -5,6 +5,7 @@ import { AgentApi } from '../agent-api';
 import type { Agent } from '../agent-types';
 import { errorMessage } from '../api';
 import { AgentEvolution as EvolutionPanel } from '../components/AgentEvolution';
+import { EvolutionLearning } from '../components/EvolutionLearning';
 
 /** 默认管理通用演化；可选角色目录独立读取，失败不阻挡通用状态与记录。 */
 export function AgentEvolutionPage({ token }: { token: string }) {
@@ -52,5 +53,6 @@ export function AgentEvolutionPage({ token }: { token: string }) {
     </div>
     {!loading && !error && !agents.length && <p>暂无关联角色，通用演化仍可正常使用。</p>}
     <EvolutionPanel key={`${token}-${selected}`} token={token} agentId={selected} />
+    <EvolutionLearning token={token} />
   </div>;
 }

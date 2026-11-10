@@ -1,9 +1,10 @@
-import type { EvolutionResearch } from './evolution-api';
+import type { EvolutionCheck, EvolutionResearch } from './evolution-api';
 import { ApiClient } from './api';
 
 export type Action = 'plan' | 'recall' | 'draft' | 'consolidate' | 'review' | 'report' | 'reflect';
 export interface PersistentIdentity { name: string; role: string; style: string; relationships: string; boundaries: string }
 export interface AutonomyPolicy {
+  experience_learning?: boolean;
   paused: boolean; self_cycle_enabled?: boolean; self_intent_discovery?: boolean; self_reflection_interval_seconds?: number; agent_code?: string | null; allowed_tools?: ('read_url' | 'knowledge_search')[]; model: string; allowed_actions: Action[]; discover_tasks: boolean;
   auto_consolidate: boolean; auto_correct: boolean; notify_qq: boolean;
   max_model_calls_per_day: number; daily_cost_limit: number; input_cost_per_million: number | null;
@@ -24,6 +25,7 @@ export interface Profile {
 export interface AutonomousTask {
   id: string; revision: number; goal: string; status: string; cursor: number; attempts: number;
   next_run_at?: string;
+  created_at?: string; completed_at?: string | null;
   steps: { action: Action; text: string; tags: string[] }[]; outputs: unknown[]; error_code: string | null; kind?: string;
 }
 export interface MemoryProposal {
@@ -38,8 +40,20 @@ export interface ConversationEntry {
 }
 export interface ConversationPage { items: ConversationEntry[]; next_before: string | null }
 
+export interface TaskExperience {
+  source_task_id: string; source_goal: string; source_status: string; revision: number;
+  applicability: string; method: string[]; caution: string; evidence_excerpt: string;
+  status: 'candidate' | 'confirmed' | 'retired'; completed: number; failed: number;
+}
+
 /** 持续身份接口只提交有界数据和审核意图，页面不能调用系统命令或控制进程。 */
 export class AutonomyApi extends ApiClient {
+  /** 经验有独立来源校验，不从身份快照直接读取过期内容。 */
+  experiences(id: string, signal?: AbortSignal) { return this.request<TaskExperience[]>(`autonomy/profiles/${id}/experiences`, 'GET', undefined, signal); }
+  /** 反馈绑定经验版本，确认有效、停用或重新试用都留下审计。 */
+  decideExperience(id: string, item: TaskExperience, decision: 'useful' | 'retire' | 'retest', signal?: AbortSignal) {
+    return this.request<TaskExperience>(`autonomy/profiles/${id}/experiences/${item.source_task_id}/decision`, 'POST', { expected_revision: item.revision, decision }, signal);
+  }
   /** 单页使用稳定主键游标，调用者显式加载下一页。 */
   profiles(after = '', signal?: AbortSignal) { return this.request<Profile[]>(`autonomy/profiles?limit=50&after=${after}`, 'GET', undefined, signal); }
   /** 只创建明确绑定，默认保持宿主暂停。 */
@@ -54,7 +68,9 @@ export class AutonomyApi extends ApiClient {
   reflection(id: string, signal?: AbortSignal) { return this.request<{ state: Profile['state']; context: unknown }>(`autonomy/profiles/${id}/reflection`, 'GET', undefined, signal); }
   /** 提前唤醒下一轮循环，实际行动仍由后台 worker 和策略裁定。 */
   wake(id: string) { return this.request<void>(`autonomy/profiles/${id}/wake`, 'POST'); }
-  /** 查询步骤状态，返回正文仅由 React 文本节点渲染。 */
+  /** 任务按服务端页码查询，只加载当前页并返回该身份的总条数。 */
+  taskPage(id: string, page = 1, limit = 10, signal?: AbortSignal) { return this.request<{ items: AutonomousTask[]; total: number }>(`autonomy/profiles/${id}/tasks?page=${page}&limit=${limit}`, 'GET', undefined, signal); }
+  /** 自动任务汇总仍可按原游标读取，避免与页码查询混用。 */
   tasks(id: string, after = '', signal?: AbortSignal) { return this.request<AutonomousTask[]>(`autonomy/profiles/${id}/tasks?limit=50&after=${after}`, 'GET', undefined, signal); }
   /** 创建持久目标，不在网页中启动执行器。 */
   createTask(id: string, goal: string, run_at: string | null) { return this.request<AutonomousTask>(`autonomy/profiles/${id}/tasks`, 'POST', { request_id: crypto.randomUUID(), goal, run_at }); }
@@ -75,7 +91,7 @@ export class AutonomyApi extends ApiClient {
   /** 独立网页消息只入队，后台执行器继续处理并持久化回复。 */
   send(id: string, text: string, requestId: string) { return this.request<AutonomousTask>(`autonomy/profiles/${id}/messages`, 'POST', { request_id: requestId, text }); }
   /** 状态刷新仅查询已保存画像，不登记证据或触发演进。 */
-  evolutionStatus(id: string, signal?: AbortSignal) { return this.request<{ research: EvolutionResearch | null }>(`autonomy/profiles/${id}/evolution`, 'GET', undefined, signal); }
+  evolutionStatus(id: string, signal?: AbortSignal) { return this.request<{ research: EvolutionResearch | null; check?: EvolutionCheck | null }>(`autonomy/profiles/${id}/evolution`, 'GET', undefined, signal); }
   /** 独立身份自动定位自身演进画像，页面不能指定其他参与者的画像。 */
   evolution(id: string, signal?: AbortSignal) { return this.request<{ research: EvolutionResearch | null }>(`autonomy/profiles/${id}/evolution/research`, 'POST', undefined, signal); }
   advanceEvolution(id: string, value: EvolutionResearch) { return this.request(`autonomy/profiles/${id}/evolution`, 'POST', { expected_revision: value.revision, preview_key: value.preview_key }); }

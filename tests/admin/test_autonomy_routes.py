@@ -46,6 +46,8 @@ async def test_autonomy_requires_admin_and_rejects_unknown_permissions(autonomy_
     for method, path in (
         ("GET", "/profiles"),
         ("GET", "/profiles/unknown/conversations"),
+        ("GET", "/profiles/unknown/experiences"),
+        ("POST", "/profiles/unknown/experiences/unknown/decision"),
         ("POST", "/profiles"),
         ("POST", "/pause"),
         ("POST", "/profiles/unknown/evaluate"),
@@ -59,6 +61,23 @@ async def test_autonomy_requires_admin_and_rejects_unknown_permissions(autonomy_
     )
     assert bad.status_code == 422
     assert "shell" not in bad.text
+
+
+async def test_experience_routes_preserve_policy_and_reject_missing_source(autonomy_api):
+    """经验入口沿用身份权限，策略开关持久化；不能通过反馈创建不存在的经验。"""
+    created = await autonomy_api.post('/api/v1/autonomy/profiles', headers=HEADERS,
+        json={**BODY, 'policy': {'experience_learning': True}})
+    assert created.status_code == 201
+    profile = created.json()
+    assert profile['policy']['experience_learning'] is True
+    path = '/api/v1/autonomy/profiles/' + profile['id'] + '/experiences'
+    assert (await autonomy_api.get(path, headers=HEADERS)).json() == []
+    missing = await autonomy_api.post(path + '/' + 'a' * 32 + '/decision', headers=HEADERS,
+        json={'expected_revision': 1, 'decision': 'useful'})
+    assert missing.status_code == 404
+    invalid = await autonomy_api.post(path + '/' + 'a' * 32 + '/decision', headers=HEADERS,
+        json={'expected_revision': 1, 'decision': 'execute'})
+    assert invalid.status_code == 422
 
 
 async def test_profile_idempotency_revision_and_cross_profile_task_isolation(autonomy_api):
@@ -86,6 +105,14 @@ async def test_profile_idempotency_revision_and_cross_profile_task_isolation(aut
         json={"request_id": "same-request", "goal": "等待重启后继续"},
     )
     assert task.status_code == 201
+    paged = await api.get(path + '/tasks?page=1&limit=10', headers=HEADERS)
+    assert paged.status_code == 200
+    assert paged.json()['total'] == 1 and paged.json()['items'][0]['id'] == task.json()['id']
+    assert (await api.get(path + '/tasks?page=2&limit=10', headers=HEADERS)).json() == {
+        'items': [], 'total': 1,
+    }
+    for query in ('page=0', 'page=1&after=old', 'page=1&limit=101'):
+        assert (await api.get(path + '/tasks?' + query, headers=HEADERS)).status_code == 422
     other = await api.post(
         root, headers=HEADERS, json={**BODY, "owner": {**BODY["owner"], "sender_id": "10003"}}
     )

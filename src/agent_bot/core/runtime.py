@@ -14,6 +14,7 @@ from agent_bot.agent.tools.chat import ChatToolBridge
 from agent_bot.agent.tools.host import HostTools
 from agent_bot.agent.tools.media import AdminMediaTools
 from agent_bot.agent.tools.runtime import ToolRuntime
+from agent_bot.ai.automatic_decision import AutomaticDecisionService
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.providers.langchain import LangChainProvider
@@ -87,7 +88,8 @@ def build_core_state(
     job_store = JobStore(database, connect=database_pool.connect)
     python_service = AiService(
         catalog,
-        AiSessionStore(database, connect=database_pool.connect),
+        AiSessionStore(database, connect=database_pool.connect,
+                       knowledge_review_enabled=config.chat_auto_decision_knowledge_enabled),
         CredentialResolver(),
         {
             "openai-responses": LangChainProvider(
@@ -99,6 +101,15 @@ def build_core_state(
         maximum_context_chars=config.chat_llm_context_max_chars,
     )
     comfy_client = comfy_resources.client if comfy_resources is not None else None
+    automatic_decision = AutomaticDecisionService(python_service, config)
+    # 人格判断串行运行于独立模型服务，复用所选决策模型但不占用普通对话名额。
+    evolution_ai = AiService(
+        catalog, AiSessionStore(database, connect=database_pool.connect), CredentialResolver(),
+        {protocol: LangChainProvider(protocol) for protocol in
+         ('openai-chat', 'openai-responses', 'ollama')},
+        max_concurrent_requests=1,
+        maximum_context_chars=config.chat_llm_context_max_chars,
+    )
     workflow_service = comfy_resources.workflow_service if comfy_resources is not None else None
 
     tts_client: GptSoVitsClient | None = None
@@ -131,6 +142,7 @@ def build_core_state(
             database,
             connect=database_pool.connect,
             media_store=media_resources.store if media_resources else None,
+            knowledge_review_enabled=config.chat_auto_decision_knowledge_enabled,
         ),
         CredentialResolver(),
         {
@@ -171,15 +183,22 @@ def build_core_state(
         maximum_tool_calls=config.chat_agent_max_steps,
         maximum_context_chars=config.chat_llm_context_max_chars,
         evolution=EvolutionService(
-            EvolutionStore(database, connect=database_pool.connect),
+            EvolutionStore(database, connect=database_pool.connect,
+                           knowledge_review_enabled=config.chat_auto_decision_knowledge_enabled),
             secret=config.chat_session_secret.get_secret_value(),
             memories=TaggedMemoryStore(database, connect=database_pool.connect,
                 secret=config.chat_session_secret.get_secret_value()),
+            automatic_decision=AutomaticDecisionService(evolution_ai, config),
         ),
+    )
+    job_executor = JobAgentExecutor(
+        agent_service, job_store,
+        SettingsStore(database, connect=database_pool.connect, static_config=config),
     )
     ai_client = RoutingAiClient(
         python_service,
         legacy_system_prompt=config.chat_system_prompt,
+        automatic_decision=automatic_decision,
         timeout_seconds=config.chat_timeout_seconds,
         default_options=LlmRequestOptions(
             **{name: getattr(config, f"chat_llm_{name}") for name in LlmRequestOptions.model_fields}
@@ -189,10 +208,9 @@ def build_core_state(
         agent_code=config.chat_python_agent_code,
         agent_max_steps=config.chat_agent_max_steps,
         agent_service=agent_service,
-        job_service=JobService(job_store, python_service, JobAgentExecutor(
-            agent_service, job_store,
-            SettingsStore(database, connect=database_pool.connect, static_config=config),
-        )),
+        job_service=JobService(job_store, python_service, job_executor,
+                               automatic_decision=automatic_decision,
+                               authorize_job=job_executor.authorize),
     )
     model_guard = RoutedModelGuard(
         catalog,

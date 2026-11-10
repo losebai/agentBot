@@ -33,6 +33,7 @@ class MessageAutoSpeakService(Protocol):
         *,
         trigger_message: str,
         chat_context_provider: AutoSpeakMetadataProvider | None = None,
+        no_reply_recorder: Callable[[str], Awaitable[None]] | None = None,
     ) -> bool:
         """把捕获的当前消息与近期群背景交给自动发言运行时。"""
 
@@ -55,6 +56,7 @@ class GroupAutoSpeakTrigger:
         recent_context_store_provider: ContextStoreProvider,
         record_recent_group_text: RecentTextRecorder,
         chat_context_provider: ChatContextProvider | None = None,
+        no_reply_recorder: Callable[[Bot, GroupMessageEvent, str], Awaitable[None]] | None = None,
     ) -> None:
         """保存动态运行时入口和现有近期上下文边界。"""
 
@@ -62,10 +64,11 @@ class GroupAutoSpeakTrigger:
         self._recent_context_store_provider = recent_context_store_provider
         self._record_recent_group_text = record_recent_group_text
         self._chat_context_provider = chat_context_provider
+        self._no_reply_recorder = no_reply_recorder
         self._group_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     async def handle(self, bot: Bot, event: GroupMessageEvent) -> None:
-        """非目标仅记录；目标在群锁内记录后读取包含当前消息的快照。"""
+        """非目标记录未回复状态；目标在群锁内保存快照再判断，禁止冒充机器人发送。"""
 
         bot_id = str(bot.self_id)
         group_id = str(event.group_id)
@@ -74,6 +77,8 @@ class GroupAutoSpeakTrigger:
         service = self._service_provider()
         if service is None or not service.accepts_message(bot_id, group_id):
             await self._record_recent_group_text(bot, event)
+            if self._no_reply_recorder is not None:
+                await self._no_reply_recorder(bot, event, "普通群消息未触发回复")
             return
 
         lock = self._group_locks.setdefault((bot_id, group_id), asyncio.Lock())
@@ -92,4 +97,6 @@ class GroupAutoSpeakTrigger:
                     (lambda: self._chat_context_provider(bot, event))
                     if self._chat_context_provider is not None else None
                 ),
+                **({"no_reply_recorder": lambda reason: self._no_reply_recorder(bot, event, reason)}
+                   if self._no_reply_recorder is not None else {}),
             )

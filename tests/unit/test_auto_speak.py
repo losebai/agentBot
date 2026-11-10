@@ -472,6 +472,68 @@ async def test_message_decision_error_is_silent_and_never_sends() -> None:
     assert errors == ["ChatAiUnavailableError"]
 
 
+@pytest.mark.parametrize("failed", [False, True])
+async def test_message_silence_and_decision_error_record_unanswered_context(failed):
+    """主动群聊未发言也回调原事件记录器，判断失败与拒绝有不同状态且不发送。"""
+    from unittest.mock import AsyncMock
+
+    bot = FakeBot()
+    jobs = FakeJobSubmitter()
+    record = AsyncMock()
+    service = make_service(
+        job_submitter=jobs,
+        decision_client=FakeDecisionClient([
+            ChatAiUnavailableError("upstream") if failed else decision(False),
+        ]),
+        context_store=FakeContextStore({}), bot_provider=lambda _: bot, trigger_mode="message",
+    )
+    assert not await service.handle_group_message(
+        bot, "88888", "当前消息", trigger_message="当前消息", no_reply_recorder=record,
+    )
+    record.assert_awaited_once()
+    assert ("失败" in record.await_args.args[0]) is failed
+    assert not jobs.jobs and not bot.calls
+
+
+@pytest.mark.parametrize("choice", ["speak", "silent", "error"])
+async def test_automatic_reply_strategy_still_uses_unified_model(choice):
+    """普通群消息仍走总决策，许可才入队，沉默或模型异常均不回复。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tests.unit.test_plugin_settings import valid_config
+
+    from agent_bot.ai.automatic_decision import AutomaticDecisionService
+    from agent_bot.ai.errors import AiError
+
+    requests = []
+
+    async def complete(request, *, validate_content):
+        """只使用离线模型结果，验证真实策略链路确实调用了统一决策。"""
+        requests.append(request)
+        if choice == "error":
+            raise AiError("AI_TIMEOUT", status_code=504)
+        validate_content(json.dumps({"choice": choice}))
+
+    config = valid_config(chat_auto_decision_enabled=True, chat_auto_decision_model="model:1")
+    gate = AutomaticDecisionService(SimpleNamespace(complete=complete), config)
+    bot, jobs, record = FakeBot(), FakeJobSubmitter(), AsyncMock()
+    service = make_service(job_submitter=jobs, decision_client=gate,
+        context_store=FakeContextStore({}), bot_provider=lambda _: bot,
+        trigger_mode="message", decision_backend="llm")
+    replied = await service.handle_group_message(
+        bot, "88888", "群友：普通群聊消息", trigger_message="普通群聊消息",
+        no_reply_recorder=record,
+    )
+    assert replied is (choice == "speak")
+    assert len(requests) == 1
+    assert json.loads(requests[0].prompt)["action"] == "auto_speak"
+    assert requests[0].model == "model:1"
+    assert len(jobs.jobs) == int(choice == "speak")
+    assert record.await_count == int(choice != "speak")
+    assert not bot.calls
+
+
 @pytest.mark.asyncio
 async def test_speak_preserves_context_and_auto_reply_limit_in_queued_job() -> None:
     """自动发言的群上下文与专用上限随普通会话任务持久化。"""

@@ -87,10 +87,15 @@ async def test_disabled_comfy_denies_formal_workflow_http(
     plugins.running_plugin.assert_called_with('comfy')
 
 
-async def test_h3_import_requires_enable_and_cannot_replace_default_image(workflow_api):
+@pytest.mark.parametrize('resource', [
+    'minimax_h3_r2v_upscale2x_api.json',
+])
+async def test_h3_import_requires_enable_and_cannot_replace_default_image(
+    workflow_api, resource,
+):
     """视频可同步和启用，但不能被默认生图入口选择。"""
     content = await asyncio.to_thread(
-        Path('src/resources/minimax_h3_r2v_upscale2x_api.json').read_text, 'utf-8',
+        (Path('src/resources') / resource).read_text, 'utf-8',
     )
     item = await import_one(workflow_api, content, filename='h3.json')
     assert item['workflow_type'] == 'image_to_video'

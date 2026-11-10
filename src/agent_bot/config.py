@@ -68,6 +68,10 @@ class PluginConfig(BaseModel):
     chat_llm_max_tokens: int | None = Field(default=None, ge=1, le=128_000)
     # 输入上下文预算独立于输出 Token 上限，修改后由运行快照热刷新生效。
     chat_llm_context_max_chars: int = Field(default=DEFAULT_CONTEXT_MAX_CHARS, gt=0)
+    # 按上下文预算的百分比提前压缩历史，数据库仍保留原字符预算以兼容既有配置。
+    chat_llm_context_compression_threshold_percent: float = Field(
+        default=80, gt=0, le=100, allow_inf_nan=False,
+    )
     chat_llm_temperature: float | None = Field(
         default=None,
         ge=0,
@@ -207,6 +211,12 @@ class PluginConfig(BaseModel):
     chat_job_poll_seconds: float = Field(default=5, ge=1, le=60, allow_inf_nan=False)
     chat_active_actions_paused: bool = False
     chat_autonomy_capture_enabled: bool = False
+    # 总决策不替代各功能开关、访问策略与来源证据校验。
+    chat_auto_decision_enabled: bool = False
+    # 知识收录独立授权，开启后仅在调用或演变结束后判断可复用知识。
+    chat_auto_decision_knowledge_enabled: bool = False
+    chat_auto_decision_model: str = Field(default="", max_length=200)
+    chat_auto_decision_timeout_seconds: float = Field(default=30, gt=0, le=300)
     # 决策端点和凭据只从管理端 MCP 目录读取，配置中只保存 code。
     chat_auto_speak_enabled: bool = False
     chat_auto_speak_decision_backend: Literal["laya", "llm"] = "laya"
@@ -384,7 +394,10 @@ class PluginConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_python_background_capabilities(self) -> "PluginConfig":
-        """校验后台能力所需的本地授权和决策依赖。"""
+        """统一决策替代发言单独决策依赖，其余后台授权保持独立。"""
+        if ((self.chat_auto_decision_enabled or self.chat_auto_decision_knowledge_enabled)
+                and not self.chat_auto_decision_model.strip()):
+            raise ValueError("automatic decision requires an independent decision model")
         if self.chat_job_enabled and not self.chat_mcp_enabled:
             raise ValueError("Job requires chat MCP sessions")
         if (self.chat_auto_speak_trigger_mode == "interval"
@@ -393,12 +406,13 @@ class PluginConfig(BaseModel):
         if self.chat_auto_speak_enabled:
             if not (self.chat_auto_speak_bot_id and self.chat_auto_speak_groups):
                 raise ValueError("auto-speak requires bot and groups")
-            # 决策方式显式二选一，不允许通过普通聊天模型或另一后端补齐依赖。
-            if self.chat_auto_speak_decision_backend == "laya":
-                if not self.chat_auto_speak_mcp_code:
-                    raise ValueError("Laya auto-speak requires registered MCP code")
-            elif not self.chat_auto_speak_decision_model.strip():
-                raise ValueError("LLM auto-speak requires an independent decision model")
+            # 开启总决策后只依赖统一模型；关闭时保留原已配置的独立后端。
+            if not self.chat_auto_decision_enabled:
+                if self.chat_auto_speak_decision_backend == "laya":
+                    if not self.chat_auto_speak_mcp_code:
+                        raise ValueError("Laya auto-speak requires registered MCP code")
+                elif not self.chat_auto_speak_decision_model.strip():
+                    raise ValueError("LLM auto-speak requires an independent decision model")
             if not self.chat_group_recent_context_enabled:
                 raise ValueError("auto-speak requires recent group context")
             if self.chat_max_concurrent_requests < 2:
@@ -476,6 +490,7 @@ class PluginConfig(BaseModel):
         "chat_image_model",
         "chat_memory_embedding_model",
         "chat_auto_speak_decision_model",
+        "chat_auto_decision_model",
     )
     @classmethod
     def validate_model_id(cls, value: str) -> str:
@@ -826,6 +841,10 @@ class RuntimeConfig(PluginConfig):
 
 
 CONFIG_DESCRIPTIONS: dict[str, str] = {
+    "chat_auto_decision_enabled": "统一自动决策总开关",
+    "chat_auto_decision_knowledge_enabled": "启用知识收录判断",
+    "chat_auto_decision_model": "统一自动决策模型",
+    "chat_auto_decision_timeout_seconds": "统一自动决策超时秒数",
     "chat_sticker_model": "表情包视觉与语境检索模型",
     "chat_sticker_vision_prompt": "表情包自定义识图要求",
     "chat_sticker_timeout_seconds": "表情包识图与检索超时 (秒)",
@@ -843,6 +862,7 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_system_prompt": "系统提示词(可留空)",
     "chat_llm_max_tokens": "LLM 最大生成 Token 数",
     "chat_llm_context_max_chars": "LLM 上下文最大字符数",
+    "chat_llm_context_compression_threshold_percent": "上下文压缩阈值 (%)",
     "chat_llm_temperature": "LLM Temperature 采样参数",
     "chat_llm_top_p": "LLM Top P 采样参数",
     "chat_llm_top_k": "LLM Top K 采样参数",

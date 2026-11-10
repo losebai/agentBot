@@ -145,7 +145,7 @@ function EvolutionBody({ token, agentId }: { token: string; agentId: number | nu
       <Button type="primary" loading={busy} disabled={!config?.enabled || !research?.changes.some(item => item.eligible && item.before !== item.after)} onClick={() => void advance()}>手动演进</Button>
     </Modal>
     <p>长期互动逐步形成表达习惯。同一对象的明确反馈或有效偏好记忆可参与研究；自动演进需要三次独立净支持，手动一次即可，相反反馈抵消，每次只调整一档。</p>
-    <p className="field-help">先支持“以后请简洁一点”“以后请详细一点”“以后请亲切一点”“以后请幽默一点”“以后请主动一点”等完整反馈句，也支持“简洁一点”“请温柔一点”。使用最近 90 天的证据，个人习惯互相隔离；不修改角色和工具权限。此处操作立即保存。</p>
+    <p className="field-help">支持对话中的完整反馈句，如“以后回答能简洁一点吗？”“你的回答太啰嗦了”，也支持“简洁一点”“请温柔一点”。使用最近 90 天的证据，个人习惯互相隔离；不修改角色和工具权限。此处操作立即保存。</p>
     <p className="field-help">通用习惯适用于所有普通对话；角色范围的非零习惯优先，零值沿用通用习惯。各范围分别暂停和重置。</p>
     <p className="field-help">档位范围 -3 至 +3。负值趋向简洁、正式、严肃、减少主动建议；正值趋向详细、亲切、幽默、增加主动建议。</p>
     {error && <Alert type="error" showIcon message={error} />}

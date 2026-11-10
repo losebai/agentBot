@@ -20,12 +20,14 @@ export function EvolutionRecords({ token, revision, disabled, onView }: {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const pending = useRef<AbortController>();
+  const reading = useRef(false);
 
   /** 页码或筛选变化时替换当前页；晚到的响应不能污染当前筛选。 */
   const load = useCallback(async () => {
     pending.current?.abort();
     const controller = new AbortController(); pending.current = controller;
     setLoading(true); setError('');
+    reading.current = true;
     setItems([]);
     try {
       const page = await api.records(controller.signal, pageNumber, pageSize, {
@@ -35,12 +37,18 @@ export function EvolutionRecords({ token, revision, disabled, onView }: {
       setItems(page.items);setTotal(page.total);const last=Math.max(1,Math.ceil(page.total/pageSize));if(pageNumber>last)setPageNumber(last);
     } catch (failure) {
       if (!controller.signal.aborted) setError(errorMessage(failure));
-    } finally { if (!controller.signal.aborted) setLoading(false); }
+    } finally {
+      if (!controller.signal.aborted) { setLoading(false); reading.current = false; }
+    }
   }, [api, kind, scope, pageNumber, pageSize]);
 
   useEffect(() => {
     void load();
-    return () => pending.current?.abort();
+    // 演进发生在后台，可见页面定时只读刷新，不能长期显示打开时的零记录快照。
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !reading.current) void load();
+    }, 10000);
+    return () => { pending.current?.abort(); window.clearInterval(timer); };
   }, [load, revision]);
 
   return <section className="evolution-records" aria-label="演化记录列表" aria-busy={loading}>

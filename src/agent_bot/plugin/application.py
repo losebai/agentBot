@@ -218,7 +218,7 @@ def _build_runtime_state(
 
 
 def _publish_runtime_state(state: _RuntimeState) -> None:
-    """发布运行时快照，同时更新适配器名称，避免旧名称继续触发 to_me。"""
+    """发布上下文预算与压缩策略，并同步适配器名称以保证触发规则一致。"""
 
     global plugin_config, _session_secret, _naraka_default_role_id
     global access_policy, ai_client, model_guard, conversation_store, chat_service
@@ -232,6 +232,10 @@ def _publish_runtime_state(state: _RuntimeState) -> None:
             max_history_chars=state.config.chat_history_max_chars,
             memory_enabled=state.config.chat_memory_enabled,
             max_memory_chars=state.config.chat_memory_max_chars,
+            max_context_chars=state.config.chat_llm_context_max_chars,
+            compression_threshold_percent=(
+                state.config.chat_llm_context_compression_threshold_percent
+            ),
         )
     )
     state.group_recent_context_store.update_policy(
@@ -304,6 +308,9 @@ _group_auto_speak_trigger = GroupAutoSpeakTrigger(
         _event_context.record_recent_group_text(bot, event)
     ),
     chat_context_provider=lambda bot, event: _chat_context(bot, event),
+    no_reply_recorder=lambda bot, event, reason: _conversation_handler.record_no_reply(
+        bot, event, reason=reason,
+    ),
 )
 _message_routing = MessageRouting(
     config_provider=lambda: plugin_config,
@@ -380,6 +387,7 @@ _tool_session_manager = ChatToolSessionManager(
     material_store_provider=lambda: _media_resources.materials,
     operation_store_provider=_tool_operations,
     file_sender=_reply_gateway.send_file,
+    automatic_decision_provider=lambda: ai_client.automatic_decision,
     catalog_provider=lambda: model_guard.catalog,
     plugin_tools_provider=_plugin_tool_names,
     bot_config_tools_provider=lambda: getattr(
@@ -455,9 +463,10 @@ class _ConversationProcessor(ConversationQueueProcessor):
             material_store_provider=lambda: _media_resources.materials,
             outgoing_recorder=_reply_gateway.recorder,
             receive_queued=lambda *args, **kwargs: chat_service.receive_queued(*args, **kwargs),
-            finish_received=lambda session_id, request_id: chat_service.finish_received(
-                session_id, request_id,
+            finish_received=lambda session_id, request_id, **kwargs: chat_service.finish_received(
+                session_id, request_id, **kwargs,
             ),
+            failure_recorder=lambda *args, **kwargs: chat_service.record_failure(*args, **kwargs),
         )
 
 

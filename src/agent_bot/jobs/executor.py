@@ -35,23 +35,27 @@ class JobAgentExecutor:
         self.store = store
         self.settings = settings
 
+    async def authorize(self, job):
+        """决策前和工具调用前均核对权威配置、原始身份和持久租约。"""
+        stored = await finish_database_write(self.settings.load)
+        config = stored.config
+        policy = AccessPolicy(
+            allowed_users=config.chat_allowed_users, allowed_groups=config.chat_allowed_groups,
+            blocked_users=config.chat_blocked_users, blocked_groups=config.chat_blocked_groups,
+            allow_all=config.chat_allow_all,
+        )
+        if (not config.chat_job_enabled or config.chat_active_actions_paused
+                or not config.chat_mcp_enabled
+                or not policy.allows(user_id=job.sender_id, group_id=job.group_id)
+                or not await self.store.lease_active(job.id, job.lease_token)):
+            raise AiError("JOB_EXECUTION_UNAUTHORIZED", status_code=403)
+        return stored
+
     async def __call__(self, job):
         """恢复原身份、收紧角色授权及 MCP 绑定，再运行完整 Agent 工具循环。"""
         async def authorize():
-            """暂停、撤权、取消或租约失效后不再发起新的工具副作用。"""
-            stored = await finish_database_write(self.settings.load)
-            config = stored.config
-            policy = AccessPolicy(
-                allowed_users=config.chat_allowed_users, allowed_groups=config.chat_allowed_groups,
-                blocked_users=config.chat_blocked_users, blocked_groups=config.chat_blocked_groups,
-                allow_all=config.chat_allow_all,
-            )
-            if (not config.chat_job_enabled or config.chat_active_actions_paused
-                    or not config.chat_mcp_enabled
-                    or not policy.allows(user_id=job.sender_id, group_id=job.group_id)
-                    or not await self.store.lease_active(job.id, job.lease_token)):
-                raise AiError("JOB_EXECUTION_UNAUTHORIZED", status_code=403)
-            return stored
+            """执行中仍复核撤权，统一许可不能替代每项工具的授权。"""
+            return await self.authorize(job)
 
         stored = await authorize()
         saved = job.execution_context

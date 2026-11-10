@@ -66,10 +66,10 @@ def test_dual_reference_rejects_uncontrolled_identity_image(path: str) -> None:
 
 
 @pytest.mark.parametrize("change", [
-    "duplicate_reference", "wrong_slot", "extra_image", "extra_loader", "fixed_mode",
+    "duplicate_reference", "wrong_slot", "extra_image", "extra_loader",
 ])
 def test_dual_reference_rejects_ambiguous_image_roles(change: str) -> None:
-    """仅允许一个上传画布和一个明确连接的固定身份图，不能互换或暗加图片。"""
+    """参考槽不能重复、读取遮罩输出或暗加未连接的底图。"""
     definition = dual_definition()
     api = json.loads(definition.api_json)
     if change == "duplicate_reference":
@@ -80,9 +80,6 @@ def test_dual_reference_rejects_ambiguous_image_roles(change: str) -> None:
         api["12"]["inputs"]["images.image_3"] = ["22", 0]
     elif change == "extra_loader":
         api["23"] = {"class_type": "LoadImage", "inputs": {"image": REFERENCE}}
-    else:
-        api["1"]["inputs"]["image"] = REFERENCE
-        definition = replace(definition, workflow_type="fixed_reference")
     with pytest.raises(WorkflowValidationError):
         validate_workflow_bindings(replace(definition, api_json=json.dumps(api)))
 

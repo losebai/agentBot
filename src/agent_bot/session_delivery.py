@@ -86,10 +86,30 @@ class SessionDeliveryStore:
         self,
         session_id: str,
         request_id: str,
+        *, no_reply_reason: str | None = None,
     ) -> MemoryCompression | None:
-        """结束用户请求的在途保护；失败输入可压缩，但不伪造助手回复。"""
+        """结束在途保护，可附宿主未回复状态，不能登记为平台发送回执。"""
         store = self._store_provider()
-        return await finish_database_write(partial(store.finish_request, session_id, request_id))
+        return await finish_database_write(partial(
+            store.finish_request, session_id, request_id, no_reply_reason=no_reply_reason,
+        ))
+
+    async def record_failure(
+        self, session_id: str, request_id: str, prompt: str, *, error_code: str,
+        error_type: str, completed_tool_calls: int, request_context: dict,
+    ) -> MemoryCompression | None:
+        """失败先持久归档，再标记原用户事件；失败说明不能覆盖原调用或冒充成功。"""
+        from agent_bot.ai.call_records import CallRecordStore
+
+        store = self._store_provider()
+        await CallRecordStore(store.params, connect=store.connect).record_failure(
+            session_id, request_id, prompt, error_code=error_code, error_type=error_type,
+            completed_tool_calls=completed_tool_calls, request_context=request_context,
+        )
+        return await finish_database_write(partial(
+            store.finish_request, session_id, request_id,
+            failure_reason=f"错误类型={error_type}；错误代码={error_code}",
+        ))
 
     async def claim_delivery(
         self,

@@ -52,6 +52,100 @@ def contents(store, session="s", **kwargs):
             for message in store.context(session, **kwargs).messages]
 
 
+def test_unanswered_context_survives_restart_without_fake_assistant_or_duplicates(context_store):
+    """沉默只给原输入加宿主状态，重启可读、重复终态幂等且旧代际不复活。"""
+    from agent_bot.session_context import SessionContextStore
+
+    store, params, policy, _ = context_store
+    generation = store.ensure_generation("s")
+    for _ in range(2):
+        store.record_received("s", "桃桃 你好", request_id="r", generation_id=generation)
+        store.finish_request("s", "r", no_reply_reason="回复决策选择不回复")
+    restarted = SessionContextStore(params, policy=policy)
+    rows = contents(restarted)
+    assert len(rows) == 1 and rows[0][0] == "user"
+    assert "桃桃 你好" in rows[0][1] and "本条消息未回复" in rows[0][1]
+    assert "回复决策选择不回复" in rows[0][1]
+    assert not store.list_messages("s", generation)
+    store.clear("s")
+    store.record_received("s", "桃桃 你好", request_id="r", generation_id=generation)
+    store.finish_request("s", "r", no_reply_reason="迟到的沉默")
+    assert not contents(store)
+
+
+def test_sent_or_uncertain_delivery_is_never_marked_unanswered(context_store):
+    """工具已发消息或平台发送结果未知时，正文沉默不能错误记为整轮没有回复。"""
+    store, _, _, _ = context_store
+    generation = store.ensure_generation("s")
+    store.record_received("s", "原问题", request_id="r")
+    store.claim_delivery("s", generation, "a" * 64, "r", None, "工具回复", ())
+    store.finish_request("s", "r", no_reply_reason="正文模型选择不回复")
+    assert contents(store) == [("user", "原问题")]
+    store.finish_delivery("s", "a" * 64, "100")
+    store.finish_request("s", "r", no_reply_reason="正文模型选择不回复")
+    assert contents(store) == [("user", "原问题"), ("assistant", "工具回复")]
+
+
+@pytest.mark.parametrize("group", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_unanswered_state_is_persisted_once_for_private_and_group(
+    context_store, group, failed,
+):
+    """策略沉默或失败产生的未回复状态可幂等保存，不调用生成或发送。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from nonebot.adapters.onebot.v11 import (
+        GroupMessageEvent,
+        Message,
+        PrivateMessageEvent,
+    )
+    from tests.unit.test_plugin_settings import valid_config
+
+    from agent_bot.integrations.onebot.conversation import ConversationHandler
+    from agent_bot.model_router import ContentModelRouter
+    from agent_bot.services.chat import ChatService
+    from agent_bot.session_delivery import SessionDeliveryStore
+
+    store, _, _, _ = context_store
+    config = valid_config(chat_auto_decision_enabled=True, chat_auto_decision_model="model:1")
+    service = ChatService(
+        client=SimpleNamespace(), store=store,
+        session_delivery=SessionDeliveryStore(lambda: store), system_prompt="",
+        max_input_chars=1000, cooldown_seconds=0, max_concurrent_requests=1,
+        model_router=ContentModelRouter("t", "v", "i", "a"),
+    )
+    handler = ConversationHandler(
+        config_provider=lambda: config, chat_service_provider=lambda: service,
+        message_counter_provider=lambda: None, queue_provider=lambda: None,
+        session_id_provider=lambda *_: "group" if group else "private",
+        llm_user_name_provider=lambda _: None, current_user_name_provider=lambda _: "用户",
+        chat_context_provider=AsyncMock(), recent_context_provider=AsyncMock(return_value=None),
+        available_tools_provider=lambda _: (), reply_service=None,
+        group_members_loader=AsyncMock(return_value=[{"user_id": 90001, "card": "桃桃"}]),
+        group_members_refresher=AsyncMock(),
+    )
+    message = Message("普通群消息" if group else "你好")
+    data = dict(time=100, self_id=90001, post_type="message", user_id=10001,
+                message_id=7, message=message, original_message=message.copy(),
+                raw_message=str(message), font=0, sender={"user_id": 10001, "nickname": "用户"},
+                to_me=False)
+    event = (GroupMessageEvent(**data, message_type="group", sub_type="normal", group_id=20001)
+             if group else PrivateMessageEvent(**data, message_type="private", sub_type="friend"))
+    try:
+        for _ in range(2):
+            await handler.record_no_reply(SimpleNamespace(self_id="90001"), event,
+                reason="回复决策失败：AI_RESPONSE_INVALID" if failed else "回复决策选择不回复")
+        rows = contents(store, "group" if group else "private")
+        assert len(rows) == 1 and rows[0][0] == "user"
+        assert ("普通群消息" if group else "你好") in rows[0][1]
+        assert "本条消息未回复" in rows[0][1]
+        assert ("AI_RESPONSE_INVALID" if failed else "决策选择不回复") in rows[0][1]
+        assert not contents(store, "private" if group else "group")
+    finally:
+        await service.aclose()
+
+
 def test_received_messages_survive_restart_without_ttl_and_exclude_only_current_user(context_store):
     """接收即持久化，时间推进不删除；当前输入只排除自身用户事件。"""
     from agent_bot.session_context import SessionContextStore
@@ -254,6 +348,45 @@ def test_policy_change_compacts_without_ttl_or_deleting_session(context_store):
     assert contents(store) == []
     assert store.ensure_generation("s") == generation
     assert store.history_turns == 0 and store.max_history_chars == 1000
+
+
+@pytest.mark.parametrize("percent", [25, 65.5, 80, 100])
+def test_context_threshold_compresses_at_boundary_and_protects_active_input(
+    context_store, percent,
+):
+    """达到配置比例即压缩旧输入，活动输入保持完整并在结束后允许压缩。"""
+    from agent_bot.session_context import SessionContextPolicy
+
+    store, _, _, _ = context_store
+    store.update_policy(SessionContextPolicy(
+        50, 10_000, True, 4000, max_context_chars=1000,
+        compression_threshold_percent=percent,
+    ))
+    boundary = int(1000 * percent / 100)
+    old = "旧" * (boundary - 1)
+    assert store.record_received("s", old, request_id="old") is None
+    assert store.finish_request("s", "old") is None
+    compression = store.record_received("s", "新", request_id="active")
+    assert compression is not None
+    assert [event.content for event in compression.events] == [old]
+    assert contents(store) == [("user", "新")]
+    assert store.record_received("s", "保护" * boundary, request_id="protected") is None
+    assert ("user", "保护" * boundary) in contents(store)
+    assert store.finish_request("s", "protected") is not None
+    assert contents(store) == [("user", "新")]
+
+
+def test_context_threshold_does_not_discard_history_when_compression_disabled(context_store):
+    """关闭自动压缩时仍保留原历史窗口，不按上下文百分比丢弃消息。"""
+    from agent_bot.session_context import SessionContextPolicy
+
+    store, _, _, _ = context_store
+    store.update_policy(SessionContextPolicy(
+        50, 10_000, False, 4000, max_context_chars=1000,
+        compression_threshold_percent=80,
+    ))
+    assert store.commit_exchange("s", "用" * 500, "助" * 500, request_id="r1") is None
+    assert contents(store) == [("user", "用" * 500), ("assistant", "助" * 500)]
 
 
 def test_explicit_history_import_is_atomic_idempotent_and_compatible_with_live_dedup(context_store):

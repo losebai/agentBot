@@ -1,4 +1,4 @@
-"""纯机器人 At 必须还原真实名称并进入正常聊天队列。"""
+"""机器人 At 保留真实称呼并直接进入聊天队列，不再执行回复许可决策。"""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -101,6 +101,71 @@ async def test_bare_bot_mention_refreshes_missing_member_name(
     assert len(jobs) == 1
     assert jobs[0].args[0].prompt == "最新群名片"
     reply_model.assert_not_awaited()
+
+
+@pytest.mark.parametrize("adapter_preprocessed", [False, True])
+@pytest.mark.parametrize(("message", "expected"), [
+    (Message([MessageSegment.at(90001), MessageSegment.text(" 你好")]), "桃桃 你好"),
+    (Message([MessageSegment.text("你好 "), MessageSegment.at(90001)]), "你好 桃桃"),
+    (Message([MessageSegment.text("请问 "), MessageSegment.at(90001),
+              MessageSegment.text(" 在吗")]), "请问 桃桃 在吗"),
+    (Message([MessageSegment.at(90001), MessageSegment.text(" "),
+              MessageSegment.at(10086), MessageSegment.text(" 你好")]), "桃桃 小明 你好"),
+])
+async def test_bot_mention_with_text_preserves_name_in_chat_queue(
+    chat_plugin, monkeypatch, adapter_preprocessed, message, expected,
+):
+    """适配器删除提及后仍恢复完整称呼，直接入队且不改写原始消息。"""
+    monkeypatch.setattr(chat_plugin, "_load_group_members", AsyncMock(return_value=[
+        {"user_id": 90001, "card": "桃桃", "nickname": "QQ桃桃"},
+        {"user_id": 10086, "card": "小明", "nickname": "QQ小明"},
+    ]))
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_auto_decision_enabled", True)
+    decision = SimpleNamespace(allows=AsyncMock(return_value=True))
+    monkeypatch.setattr(chat_plugin.ai_client, "automatic_decision", decision)
+    monkeypatch.setattr(chat_plugin.chat_service, "history_generation",
+                        AsyncMock(return_value="a" * 32))
+    monkeypatch.setattr(chat_plugin._conversation_handler, "_recent_context_provider",
+                        AsyncMock(return_value=None))
+    event = _group_event(message)
+    bot = SimpleNamespace(self_id="90001")
+    if adapter_preprocessed:
+        event.to_me = False
+        _check_at_me(bot, event)
+    original = deepcopy(event.original_message)
+    processed = deepcopy(event.message)
+    matcher = Mock(send=AsyncMock(), finish=AsyncMock(side_effect=FinishedException))
+    handler = chat_plugin._conversation_handler
+
+    with pytest.raises(FinishedException):
+        await handler.natural_chat(bot, event, matcher=matcher, mention_handler=None)
+    decision.allows.assert_not_awaited()
+    job = chat_plugin.conversation_queue.enqueue.await_args.args[0]
+    assert job.prompt == expected
+    assert job.mention_target_id is None
+    assert event.original_message == original
+    assert event.message == processed
+    matcher.send.assert_not_awaited()
+
+
+async def test_bot_mention_restoration_preserves_attachments(chat_plugin, monkeypatch):
+    """恢复称呼只转换 At 段，图片等附件保持原顺序且不会重复。"""
+    monkeypatch.setattr(chat_plugin, "_load_group_members", AsyncMock(return_value=[
+        {"user_id": 90001, "card": "桃桃", "nickname": "QQ桃桃"},
+    ]))
+    image = MessageSegment.image("https://gchat.qpic.cn/example.png")
+    event = _group_event(Message([
+        MessageSegment.at(90001), MessageSegment.text(" 看看这张图"), image,
+    ]))
+    bot = SimpleNamespace(self_id="90001")
+    _check_at_me(bot, event)
+    handler = chat_plugin._conversation_handler
+    message = await handler._render_group_mentions(
+        bot, event, handler._restore_original_prefix(event, event.get_message()),
+    )
+    assert message.extract_plain_text() == "桃桃 看看这张图"
+    assert [segment for segment in message if segment.type == "image"] == [image]
+    assert message[-1] == image
 
 
 @pytest.mark.parametrize("prompt,members", [

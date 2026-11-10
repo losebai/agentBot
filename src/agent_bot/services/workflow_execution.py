@@ -26,6 +26,7 @@ from agent_bot.services.workflows import (
     ApiWorkflow,
     WorkflowDefinition,
     WorkflowType,
+    WorkflowValidationError,
     prepare_workflow_prompt,
     validate_workflow_bindings,
 )
@@ -85,6 +86,7 @@ class WorkflowImageRequest(BaseModel):
     workflow_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     fixed_reference: bool = Field(default=False, strict=True)
     output_kind: Literal["image", "video"] = "image"
+    duration_seconds: int | None = Field(default=None, ge=5, le=15, strict=True)
 
     @model_validator(mode="after")
     def validate_image_snapshot(self) -> WorkflowImageRequest:
@@ -92,6 +94,8 @@ class WorkflowImageRequest(BaseModel):
         if self.output_kind == "video" and (self.input_image is None
                 or self.workflow_sha256 is None or self.fixed_reference or self.negative_prompt):
             raise ValueError("video request requires a single input and snapshot without negatives")
+        if self.output_kind == "image" and self.duration_seconds is not None:
+            raise ValueError("image request cannot contain a video duration")
         if self.fixed_reference:
             if self.input_image is not None or self.workflow_sha256 is None:
                 raise ValueError("fixed reference requires only a workflow snapshot")
@@ -107,6 +111,8 @@ class WorkflowImageRequest(BaseModel):
         data = handler(self)
         if self.output_kind == "image":
             data.pop("output_kind", None)
+        if self.duration_seconds is None:
+            data.pop("duration_seconds", None)
         if not self.fixed_reference:
             data.pop("fixed_reference", None)
         return data
@@ -253,7 +259,7 @@ class WorkflowExecutionService:
     async def prepare_request(
         self, *, workflow_key: str, positive_prompt: str, negative_prompt: str,
         image_urls: tuple[str, ...] = (), request_scope: str,
-        input_image: DownloadedImage | None = None,
+        input_image: DownloadedImage | None = None, duration_seconds: int | None = None,
     ) -> WorkflowImageRequest:
         """两种图像来源互斥；图生图上传唯一原图，固定底图不被用户覆盖。"""
         if input_image is not None and image_urls:
@@ -264,8 +270,19 @@ class WorkflowExecutionService:
             workflow_key=workflow_key, positive_prompt=positive_prompt,
             negative_prompt=negative_prompt,
         )
+        if definition.workflow_type != "image_to_video" and duration_seconds is not None:
+            raise WorkflowExecutionError("INVALID_ARGUMENT", "图片工作流不接受视频时长")
         if definition.workflow_type == "image_to_video" and negative_prompt.strip():
             raise WorkflowExecutionError("INVALID_ARGUMENT", "H3 不支持负向提示词")
+        if definition.workflow_type == "image_to_video" and duration_seconds is not None:
+            from agent_bot.services.video_workflows import h3_frame_count
+
+            try:
+                h3_frame_count(duration_seconds)
+            except WorkflowValidationError as error:
+                raise WorkflowExecutionError(
+                    "INVALID_ARGUMENT", "H3 视频时长必须是 5—15 秒的整数"
+                ) from error
         if definition.workflow_type == "text_to_image":
             return request
         if definition.workflow_type == "fixed_reference":
@@ -294,6 +311,7 @@ class WorkflowExecutionService:
             negative_prompt=negative_prompt, input_image=uploaded,
             workflow_sha256=definition.execution_sha256,
             output_kind="video" if definition.workflow_type == "image_to_video" else "image",
+            duration_seconds=duration_seconds,
         )
 
     async def generate(
@@ -304,6 +322,7 @@ class WorkflowExecutionService:
         negative_prompt: str,
         input_image: WorkflowInputImage | None = None,
         workflow_sha256: str | None = None,
+        duration_seconds: int | None = None,
         _video: bool = False,
     ) -> GeneratedWorkflowImage | GeneratedWorkflowVideo:
         """执行一次数据库工作流；取消时等待查询线程结束再释放运行时。"""
@@ -339,6 +358,7 @@ class WorkflowExecutionService:
                 negative_prompt=negative_prompt,
                 seed=seed,
                 input_image=input_image,
+                duration_seconds=duration_seconds,
             )
             output_node_id = definition.output_node_id
             if output_node_id is None:
@@ -354,7 +374,7 @@ class WorkflowExecutionService:
             logger.warning(
                 "本地工作流执行失败：stage=%s workflow_key=%s workflow_sha256=%s "
                 "output_node_id=%s seed=%s positive_chars=%s negative_chars=%s "
-                "code=%s error=%s elapsed_ms=%s",
+                "duration_seconds=%s code=%s error=%s elapsed_ms=%s",
                 stage,
                 workflow_key,
                 definition.content_sha256 if definition is not None else "-",
@@ -362,6 +382,7 @@ class WorkflowExecutionService:
                 seed if seed is not None else "-",
                 len(positive_prompt),
                 len(negative_prompt),
+                duration_seconds if duration_seconds is not None else "-",
                 error_code,
                 type(error).__name__,
                 round((time.monotonic() - started_at) * 1000),

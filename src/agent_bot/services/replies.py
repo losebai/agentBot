@@ -6,10 +6,12 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
+from agent_bot.ai.call_origin import failure_explanation_scope
 from agent_bot.models import ChatContext
 from agent_bot.services.chat import ChatService
 from agent_bot.services.multi_reply import PLAIN_REPLY_PROMPT, join_reply_array
@@ -280,33 +282,38 @@ class LlmReplyComposer:
         try:
             # asyncio 的未锁定 acquire 不会挂起；检查和占用之间没有让出执行权。
             async with self._semaphore:
-                text = await asyncio.wait_for(
-                    self._chat_service_provider().generate_reply_queued(
-                        intent.session_id,
-                        (
-                            "图片已生成并已发送给用户。请按人设简短表达绘图完成，"
-                            "只做成功通知，不描述失败或等待，不重新执行或判断原画图请求。"
-                            if image_completed
-                            else intent.original_prompt or "请根据已确定事实回复用户。"
+                # 失败说明使用独立请求身份，不能伪装成原任务成功或与原执行混在一起。
+                async with (failure_explanation_scope(intent.request_id)
+                            if isinstance(intent.facts, TaskFailedFacts) else nullcontext()):
+                    text = await asyncio.wait_for(
+                        self._chat_service_provider().generate_reply_queued(
+                            intent.session_id,
+                            (
+                                "图片已生成并已发送给用户。请按人设简短表达绘图完成，"
+                                "只做成功通知，不描述失败或等待，不重新执行或判断原画图请求。"
+                                if image_completed
+                                else intent.original_prompt or "请根据已确定事实回复用户。"
+                            ),
+                            request_id=(f"{intent.request_id[:120]}-failure"
+                                        if isinstance(intent.facts, TaskFailedFacts)
+                                        else intent.request_id),
+                            instruction=self._prompt_builder.build(intent),
+                            untrusted_facts=(
+                                intent.facts.model_dump_json()
+                                if isinstance(intent.facts, CommandResultFacts) else None
+                            ),
+                            user=intent.user,
+                            user_name=intent.user_name,
+                            chat_context=intent.chat_context,
+                            # 失败说明禁用工具，避免重放原任务；模型仍沿用原主备配置。
+                            **({"use_agent": True} if (
+                                isinstance(intent.facts, (TaskFailedFacts, FeatureUnavailableFacts))
+                                or (isinstance(intent.facts, WorkflowStatusFacts)
+                                    and intent.facts.status in {"completed", "failed"})
+                            ) else {}),
                         ),
-                        request_id=intent.request_id,
-                        instruction=self._prompt_builder.build(intent),
-                        untrusted_facts=(
-                            intent.facts.model_dump_json()
-                            if isinstance(intent.facts, CommandResultFacts) else None
-                        ),
-                        user=intent.user,
-                        user_name=intent.user_name,
-                        chat_context=intent.chat_context,
-                        # 失败说明和完成通知沿用 Agent 主备模型；表达事实不能重放原任务工具。
-                        **({"use_agent": True} if (
-                            isinstance(intent.facts, (TaskFailedFacts, FeatureUnavailableFacts))
-                            or (isinstance(intent.facts, WorkflowStatusFacts)
-                                and intent.facts.status in {"completed", "failed"})
-                        ) else {}),
-                    ),
-                    timeout=self._timeout_seconds_provider(),
-                )
+                        timeout=self._timeout_seconds_provider(),
+                    )
                 stage = "output_validation"
                 # 通知独立于普通聊天队列，必须在裁剪或持久化前移除模型的 JSON 包装。
                 normalized = join_reply_array(text).strip() if text is not None else ""

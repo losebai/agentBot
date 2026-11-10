@@ -201,23 +201,33 @@ class AutoSpeakService:
         *,
         trigger_message: str,
         chat_context_provider: AutoSpeakMetadataProvider | None = None,
+        no_reply_recorder: Callable[[str], Awaitable[None]] | None = None,
     ) -> bool:
-        """按群限制消息决策频率；获准发言后才解析正文所需的 QQ 元数据。"""
+        """按群限制判断频率，明确沉默和决策失败通过原事件回调记录内部状态。"""
 
         if not self.accepts_message(str(bot.self_id), group_id) or not trigger_message.strip():
             return False
         now = self._clock()
         last_check = self._last_message_checks.get(group_id)
         if last_check is not None and now - last_check < self._message_interval_seconds:
+            if no_reply_recorder is not None:
+                await no_reply_recorder("主动发言判断间隔未到")
             return False
         try:
-            return await self._evaluate_group(
+            replied = await self._evaluate_group(
                 bot, group_id, recent_group_context, trigger_message,
                 chat_context_provider=chat_context_provider,
             )
         except Exception as exc:
             self._report_error(exc)
-            return False
+            replied = False
+            reason = "主动发言决策或入队失败：" + type(exc).__name__
+        else:
+            reason = "主动发言决策未触发回复"
+        # 记录失败直接向上抛出，不在决策异常边界内重试同一次数据库写入。
+        if not replied and no_reply_recorder is not None:
+            await no_reply_recorder(reason)
+        return replied
 
     async def _evaluate_group(
         self,

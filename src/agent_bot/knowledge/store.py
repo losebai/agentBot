@@ -82,23 +82,24 @@ class KnowledgeStore(AiDatabase):
 
     async def create(self, body: KnowledgeCreate) -> KnowledgeView:
         """正文与主题原子新增，不存在更新原条目的路径。"""
+        return await self.run(lambda connection: self.create_in_transaction(connection, body),
+                              write=True)
 
-        def insert(connection: Any) -> KnowledgeView:
-            """标签写入失败时沿用事务回滚整个知识条目。"""
-            now = datetime.now()
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "INSERT INTO chat_knowledge (title,content,create_time) VALUES (%s,%s,%s)",
-                    (body.title, body.content, now),
-                )
-                id = cursor.lastrowid
-                cursor.executemany(
-                    "INSERT INTO chat_knowledge_tag (knowledge_id,tag) VALUES (%s,%s)",
-                    [(id, tag) for tag in body.tags],
-                )
-            return KnowledgeView(**body.model_dump(), id=id, created_at=now)
-
-        return await self.run(insert, write=True)
+    @staticmethod
+    def create_in_transaction(connection: Any, body: KnowledgeCreate) -> KnowledgeView:
+        """沿用调用者事务，允许后台收录与来源状态一起提交或回滚。"""
+        now = datetime.now()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO chat_knowledge (title,content,create_time) VALUES (%s,%s,%s)",
+                (body.title, body.content, now),
+            )
+            id = cursor.lastrowid
+            cursor.executemany(
+                "INSERT INTO chat_knowledge_tag (knowledge_id,tag) VALUES (%s,%s)",
+                [(id, tag) for tag in body.tags],
+            )
+        return KnowledgeView(**body.model_dump(), id=id, created_at=now)
 
     async def get(self, id: int) -> KnowledgeView:
         """已删除条目不再提供可引用详情。"""

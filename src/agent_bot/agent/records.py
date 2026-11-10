@@ -26,10 +26,11 @@ def decode(row):
 class AgentRunStore(AiDatabase):
     """管理执行状态和工具负载，运行详情通过媒体存储查询已发布成果。"""
 
-    def __init__(self, database, *, connect, media_store=None):
-        """存储可选，旧文本安装不依赖媒体表。"""
+    def __init__(self, database, *, connect, media_store=None, knowledge_review_enabled=False):
+        """媒体存储可选；知识判断只在显式授权后的运行终态入队。"""
         super().__init__(database, connect=connect)
         self.media_store = media_store
+        self.knowledge_review_enabled = knowledge_review_enabled
 
     async def _insert(self, table, record):
         """引用内部列名写入记录，工具负载先脱敏，媒体仅保留公开附件元数据。"""
@@ -101,9 +102,13 @@ class AgentRunStore(AiDatabase):
                 one=True,
             )
             if unified is None:
-                insert_record(connection, python_record(old, "agent"))
+                insert_record(connection, python_record(
+                    old, "agent", knowledge_review_enabled=self.knowledge_review_enabled,
+                ))
             else:
-                updated = python_record(old, "agent")
+                updated = python_record(
+                    old, "agent", knowledge_review_enabled=self.knowledge_review_enabled,
+                )
                 with connection.cursor() as cursor:
                     cursor.execute(
                         "UPDATE agent_bot_call_record SET replay_context=%s,model=%s,duration=%s,"

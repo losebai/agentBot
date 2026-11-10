@@ -40,6 +40,7 @@ EXPECTED_RUNTIME_FIELDS = {
     "chat_system_prompt",
     "chat_llm_max_tokens",
     "chat_llm_context_max_chars",
+    "chat_llm_context_compression_threshold_percent",
     "chat_llm_temperature",
     "chat_llm_top_p",
     "chat_llm_top_k",
@@ -88,6 +89,10 @@ EXPECTED_RUNTIME_FIELDS = {
     "chat_job_poll_seconds",
     "chat_active_actions_paused",
     "chat_autonomy_capture_enabled",
+    "chat_auto_decision_enabled",
+    "chat_auto_decision_model",
+    "chat_auto_decision_knowledge_enabled",
+    "chat_auto_decision_timeout_seconds",
     "chat_mcp_mount_path",
     "chat_mcp_allowed_hosts",
     "chat_mcp_session_ttl_seconds",
@@ -208,6 +213,7 @@ def runtime_config() -> RuntimeConfig:
         "chat_system_prompt": "ordinary-setting-plaintext-must-not-appear",
         "chat_llm_max_tokens": 4096,
         "chat_llm_context_max_chars": 240_000,
+        "chat_llm_context_compression_threshold_percent": 65.5,
         "chat_llm_temperature": 0.6,
         "chat_llm_top_p": 0.8,
         "chat_llm_top_k": 40,
@@ -258,6 +264,10 @@ def runtime_config() -> RuntimeConfig:
         "chat_job_poll_seconds": 7.5,
         "chat_active_actions_paused": True,
         "chat_autonomy_capture_enabled": True,
+        "chat_auto_decision_enabled": True,
+        "chat_auto_decision_model": "model:19",
+        "chat_auto_decision_knowledge_enabled": False,
+        "chat_auto_decision_timeout_seconds": 15,
         "chat_mcp_mount_path": "/private-mcp",
         "chat_mcp_allowed_hosts": ["chat.internal.example.invalid:*"],
         "chat_mcp_session_ttl_seconds": 87.5,
@@ -429,15 +439,18 @@ def test_existing_snapshot_without_multi_reply_settings_keeps_feature_disabled(
 def test_existing_snapshot_without_context_budget_uses_default_without_writes(
     database_params: DatabaseParams, fake_mysql: FakeMySQL, runtime_config: RuntimeConfig,
 ) -> None:
-    """既有库没有新配置键时沿用原预算，读取不改数据库版本或初始化配置。"""
+    """既有库缺少预算或阈值时使用默认值，读取不修改数据库或配置版本。"""
     store = _make_store(database_params)
     store.initialize(runtime_config)
     fake_mysql.table[:] = [
-        row for row in fake_mysql.table if row["config_key"] != "chat_llm_context_max_chars"
+        row for row in fake_mysql.table if row["config_key"] not in {
+            "chat_llm_context_max_chars", "chat_llm_context_compression_threshold_percent",
+        }
     ]
     before = list(fake_mysql.table)
     loaded = store.load()
     assert loaded.config.chat_llm_context_max_chars == 120_000 and loaded.revision == 1
+    assert loaded.config.chat_llm_context_compression_threshold_percent == 80
     assert fake_mysql.table == before
 
 
@@ -667,6 +680,7 @@ def test_invalid_candidate_does_not_overwrite_previous_revision(
 @pytest.mark.parametrize("legacy_key, legacy_value", [
     ("chat_ai_base_url", '"stale-value"'),
     ("chat_agent_enabled", "false"),
+    ("chat_auto_decision_prompt", '"retired-unified-prompt"'),
 ])
 def test_load_drops_legacy_keys_removed_from_model(
     database_params: DatabaseParams,

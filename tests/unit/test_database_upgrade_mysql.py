@@ -22,7 +22,7 @@ from agent_bot.sqlite_database import SqliteConnection
 
 def mysql_factory(
     params, *, lock=1, fail_once=False, fail_personality=None, fail_classification=False,
-    fail_autonomy=False, fail_job=False,
+    fail_autonomy=False, fail_job=False, fail_read_stage=None,
 ):
     """只翻译登记脚本的协议差异，其余读写由真实 SQLite 事务执行。"""
     # 新库的人格列沿用实际 MySQL 定义，避免替身把错误默认值或类型伪装正确。
@@ -56,6 +56,10 @@ def mysql_factory(
         split_sql(resource('call-record-classification.sql')),
         split_sql(resource('call-record-classification.sqlite.sql')), strict=True,
     ))
+    read_index_translations = dict(zip(
+        split_sql(resource('call-record-read-indexes.sql')),
+        split_sql(resource('call-record-read-indexes.sqlite.sql')), strict=True,
+    ))
     with sqlite3.connect(":memory:") as parser:
         parser.executescript(resource("startup-versioning.sqlite.sql"))
         parser.executescript(resource("bilibili-init.sqlite.sql"))
@@ -78,7 +82,7 @@ def mysql_factory(
     state = SimpleNamespace(events=[], closed=0, fail_once=fail_once,
                             fail_personality=fail_personality,
                             fail_classification=fail_classification, fail_autonomy=fail_autonomy,
-                            fail_job=fail_job)
+                            fail_job=fail_job, fail_read_stage=fail_read_stage)
 
     class Connection:
         """每次启动独占一个连接，关闭代表会话锁释放。"""
@@ -135,6 +139,7 @@ def mysql_factory(
             sql = comfy_translations.get(sql, sql)
             sql = independent_translations.get(sql, sql)
             sql = classification_translations.get(sql, sql)
+            sql = read_index_translations.get(sql, sql)
             sql = job_translations.get(sql, sql)
             if "GET_LOCK" in sql:
                 self.rows = [{"acquired": lock}]
@@ -164,6 +169,15 @@ def mysql_factory(
                         for row in self.owner.inner._db.execute(
                             'PRAGMA table_xinfo(agent_bot_call_record)'
                         ) if row[1] == 'system_kind'
+                    ]
+                    return
+                if "COLUMN_NAME='is_failure_explanation'" in sql:
+                    self.rows = [
+                        {"extra": "VIRTUAL GENERATED" if row[6] == 2 else "",
+                         "column_type": "tinyint" if row[2] == "INTEGER" else row[2]}
+                        for row in self.owner.inner._db.execute(
+                            'PRAGMA table_xinfo(agent_bot_call_record)'
+                        ) if row[1] == 'is_failure_explanation'
                     ]
                     return
                 if "COLUMN_NAME='personality_prompt'" in sql:
@@ -226,9 +240,22 @@ def mysql_factory(
             if sql.startswith("ALTER TABLE agent_bot_call_record"):
                 self.inner.execute(sql, values)
                 self.owner.commit()
+                if ("is_failure_explanation" in sql
+                        and state.fail_read_stage == "column"):
+                    state.fail_read_stage = None
+                    raise pymysql.OperationalError(1205, 'offline committed visibility column')
                 if state.fail_classification:
                     state.fail_classification = False
                     raise pymysql.OperationalError(1205, 'offline interrupted after classification')
+                return
+            if sql.startswith("CREATE INDEX idx_call_visible_system_time") or sql.startswith(
+                "CREATE INDEX idx_call_session_request"
+            ):
+                self.inner.execute(sql, values)
+                self.owner.commit()
+                if state.fail_read_stage and state.fail_read_stage in sql:
+                    state.fail_read_stage = None
+                    raise pymysql.OperationalError(1205, 'offline committed read index')
                 return
             if sql.startswith('ALTER TABLE agent_bot_agent'):
                 if 'ADD COLUMN personality_prompt' in sql:
@@ -366,6 +393,7 @@ def test_mysql_known_idempotent_step_resumes_after_partial_ddl(legacy_database):
         "stickers-v1", "agent-evolution-v1", "evolution-independent-v2",
         "provider-user-agent-v1", "job-recovery-v1", "call-record-classification-v1",
         "persistent-agent-v1", "agent-portrait-v1", "job-agent-execution-v1",
+        "call-record-read-indexes-v1",
     )
     assert state.closed == 2
     assert sum("GET_LOCK" in event for event in state.events) == 2
@@ -405,7 +433,8 @@ def test_mysql_personality_resumes_partial_ddl_without_touching_roles(
     assert result.applied == ('agent-personality-v1', 'stickers-v1', 'agent-evolution-v1',
                               'evolution-independent-v2', 'provider-user-agent-v1',
                               'job-recovery-v1', 'call-record-classification-v1',
-                              'persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1')
+                              'persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1',
+                              'call-record-read-indexes-v1')
     assert query(legacy_database, 'SELECT * FROM agent_bot_agent ORDER BY id') == [
         (*before[0], '保留人格'), (*before[1], ''),
     ]
@@ -445,7 +474,8 @@ def test_mysql_classification_resumes_after_column_commit(legacy_database):  # n
     ]
     result = upgrade_database(params, connect=connect, read_resource=resource)
     assert result.applied == ("call-record-classification-v1", "persistent-agent-v1",
-                              "agent-portrait-v1", "job-agent-execution-v1")
+                              "agent-portrait-v1", "job-agent-execution-v1",
+                              "call-record-read-indexes-v1")
     indexes = query(legacy_database, "PRAGMA index_info(idx_call_system_time)")
     assert [row[2] for row in indexes] == ["system_kind", "create_time", "id"]
     assert sum("ADD COLUMN system_kind" in event for event in state.events) == 1
@@ -464,7 +494,8 @@ def test_mysql_autonomy_partial_ddl_resumes_before_version_advance(legacy_databa
     assert query(legacy_database, 'SELECT status FROM agent_bot_schema_migration '
                  "WHERE migration_id='persistent-agent-v1'") == [('failed',)]
     result = upgrade_database(params, connect=connect, read_resource=resource)
-    assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1')
+    assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1',
+                              'call-record-read-indexes-v1')
     assert result.current_version == '0.6.3'
     assert upgrade_database(params, connect=connect, read_resource=resource).applied == ()
 

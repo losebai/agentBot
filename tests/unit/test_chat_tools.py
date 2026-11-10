@@ -500,6 +500,22 @@ def test_local_workflow_tool_requires_explicit_catalog_key() -> None:
     assert "最多生成一张" in definitions["local_workflow_generate_image"].description
 
 
+def test_local_video_workflow_exposes_bounded_duration() -> None:
+    """模型可控制时长，但不能绕过 H3 的训练范围或提交非整数秒数。"""
+
+    registry = build_chat_tool_registry()
+    definition = registry.list_tools(
+        frozenset({"local_workflow_generate_video"})
+    )[0]
+    duration = definition.input_schema["properties"]["duration_seconds"]
+
+    assert duration["default"] == 8
+    assert duration["minimum"] == 5
+    assert duration["maximum"] == 15
+    assert "17n+5" in duration["description"]
+    assert "duration_seconds" not in definition.input_schema["required"]
+
+
 def test_tts_generate_tool_exposes_bounded_text_contract() -> None:
     """缺少或放宽语音文本契约时应失败。"""
 

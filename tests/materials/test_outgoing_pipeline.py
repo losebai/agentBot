@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agent_bot.agent.contracts import ToolCall
-from agent_bot.agent.tools.materials import MaterialGetTool
+from agent_bot.agent.tools.materials import MaterialGetTool, MaterialSearchTool
 from agent_bot.config import RuntimeConfig
 from agent_bot.integrations.onebot.outgoing import DeliveryScope, OutgoingRecorder
 from agent_bot.integrations.onebot.queue_processor import ConversationQueueProcessor
@@ -31,6 +31,7 @@ from agent_bot.services.conversation_queue import (
     PersistedGeneratedReply,
 )
 from agent_bot.services.replies import GeneratedReply
+from agent_bot.services.tool_images import current_tool_images
 from materials.test_store import material_database as _legacy_material_database
 from materials.test_store import materials as materials
 from media.test_inputs import picture
@@ -68,7 +69,7 @@ def make_pipeline_processor(service, config, recorder, gateway, bot):
 async def test_material_picture_is_sent_separately_and_in_next_chat_context(
     material_database, materials, proactive, platform_fails,
 ):
-    """真实读取器与队列打通后，主动消息也能独立发图，后续聊天仍只使用聊天模型。"""
+    """检索不发送，读取才独立发图；正文照抄的引用不能替代附件或泄漏内部ID。"""
     params, pool = material_database
     owner = MediaOwner(entry="qq", session_id="s")
     asset = await materials.put(
@@ -78,13 +79,18 @@ async def test_material_picture_is_sent_separately_and_in_next_chat_context(
     read = MaterialGetTool(materials, MediaScope(
         owner=owner, execution_id="b" * 32, execution_kind="agent",
     ))
+    search = MaterialSearchTool(materials, owner)
     client = SimpleNamespace(complete=AsyncMock())
 
     async def model(**kwargs):
-        """只替换模型响应，图片从真实素材工具进入独立附件收集器。"""
+        """模拟模型先检索再读取；历史标记由正文清理器处理，图片仅来自实际读取。"""
         assert kwargs['model'] == 'chat'
+        await search.call(ToolCall(
+            call_id='find', name='material_search', arguments={'ids': [asset.id]},
+        ))
+        assert current_tool_images() == ()
         await read.call(ToolCall(call_id='get', name='material_get', arguments={'id': asset.id}))
-        return '给你看看这张图片。'
+        return f'给你看看这张图片。\n[图片 素材ID={asset.id} 名称=上一轮.png]'
 
     client.complete.side_effect = model
     memory = MySqlConversationMemoryStore(
@@ -133,6 +139,7 @@ async def test_material_picture_is_sent_separately_and_in_next_chat_context(
     calls = bot.send_group_msg.await_args_list
     assert [part.type for part in calls[0].kwargs['message']] == ['image']
     assert all(part.type != 'image' for part in calls[1].kwargs['message'])
+    assert str(calls[1].kwargs['message']) == '给你看看这张图片。'
     context = await service.conversation_context('s')
     text = '\n'.join(message.content for message in context.messages)
     assert asset.id in text and text.count('给你看看这张图片。') == 1

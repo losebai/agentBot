@@ -498,7 +498,13 @@ CREATE TABLE IF NOT EXISTS agent_bot_call_record (
     OR (SUBSTR(request_id, 1, 9) = 'qq-reply-' AND SUBSTR(content, 1, 1) = '/')
   ) THEN 'command' ELSE NULL END
   ) VIRTUAL COMMENT '系统分类：auto_speak、command；NULL 为普通对话，兼容历史标记',
+  is_failure_explanation TINYINT GENERATED ALWAYS AS (
+  CASE WHEN COALESCE(JSON_EXTRACT(data, '$.call_origin'), '')
+    IN ('failure_explanation', '"failure_explanation"') THEN 1 ELSE 0 END
+  ) VIRTUAL COMMENT '是否为独立失败说明子调用；列表隐藏，原调用详情保留关联',
   PRIMARY KEY (`id`),
+  KEY idx_call_visible_system_time (is_failure_explanation, system_kind, create_time, id) COMMENT '按可见性与系统分类计数和稳定分页，避免读取归档正文',
+  KEY idx_call_session_request (session_Id, request_id) COMMENT '按同会话请求身份定位原调用与失败说明，不跨会话关联',
   KEY idx_call_system_time (system_kind, create_time, id) COMMENT '按系统分类计数和时间稳定分页，避免逐条解析归档 JSON',
   KEY idx_call_time (`create_time`, `id`) COMMENT '按调用时间稳定分页',
   KEY idx_call_source_created (`source`, `created_at_utc`, `execution_id`) COMMENT '普通来源按原始UTC微秒和执行标识分页',

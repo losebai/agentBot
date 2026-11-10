@@ -14,13 +14,16 @@ logger = logging.getLogger(__name__)
 class JobService:
     """每个运行时最多执行一个任务，跨实例执行权由数据库仲裁。"""
 
-    def __init__(self, store, ai_service, agent_executor=None):
-        """Agent 执行器由宿主注入；只有旧数据使用文本路径，新任务缺依赖明确失败。"""
+    def __init__(self, store, ai_service, agent_executor=None, *, automatic_decision=None,
+                 authorize_job=None):
+        """宿主注入统一决策；旧任务文本路径也必须经过相同执行判断。"""
         self.store, self.ai_service, self.agent_executor = store, ai_service, agent_executor
+        self.automatic_decision = automatic_decision
+        self.authorize_job = authorize_job
         self._lock = asyncio.Lock()
 
     async def run_due(self):
-        """领取后提交事务再调用模型；明确失败不重试，中断由持久租约恢复。"""
+        """领取后先统一判断；拒绝留下明确审计且不执行，取消仍由持久租约恢复。"""
         if self._lock.locked():
             return
         async with self._lock:
@@ -29,6 +32,14 @@ class JobService:
                 return
             logger.info("Job 开始执行：job=%s attempt=%s", job.id, job.lease_token)
             try:
+                if self.authorize_job is not None:
+                    await self.authorize_job(job)
+                if self.automatic_decision is not None and not await self.automatic_decision.allows(
+                    "execute_task", context=job.prompt, session_id=job.session_id,
+                ):
+                    await self.store.finish(job.id, lease_token=job.lease_token,
+                                            error_code="AUTO_DECISION_DENIED")
+                    return
                 if job.execution_context is not None:
                     if self.agent_executor is None:
                         raise AiError("JOB_AGENT_NOT_INITIALIZED", status_code=503)

@@ -453,7 +453,7 @@ async def test_runtime_state_hot_reloads_memory_limits_safely(
     chat_plugin,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """构建候选状态不提前改变共享策略，发布后才更新统一上下文窗口。"""
+    """候选状态不改变活动策略，发布后预算、阈值与记忆长度一起热更新。"""
     current = chat_plugin._runtime_state
     token_values = runtime_config_to_plain_values(current.config)
     token_values["chat_memory_compression_max_tokens"] = 256
@@ -465,6 +465,8 @@ async def test_runtime_state_hot_reloads_memory_limits_safely(
 
     limit_values = runtime_config_to_plain_values(current.config)
     limit_values["chat_memory_max_chars"] = 2048
+    limit_values["chat_llm_context_max_chars"] = 64_000
+    limit_values["chat_llm_context_compression_threshold_percent"] = 65.5
     limit_candidate = RuntimeConfig.model_validate(limit_values)
     limit_replacement = chat_plugin._build_runtime_state(limit_candidate, current)
     try:
@@ -476,8 +478,18 @@ async def test_runtime_state_hot_reloads_memory_limits_safely(
             limit_replacement.conversation_store.policy.max_memory_chars
             == current.config.chat_memory_max_chars
         )
+        assert (
+            limit_replacement.conversation_store.policy.compression_threshold_percent
+            == current.config.chat_llm_context_compression_threshold_percent
+        )
+        assert (
+            limit_replacement.conversation_store.policy.max_context_chars
+            == current.config.chat_llm_context_max_chars
+        )
         chat_plugin._publish_runtime_state(limit_replacement)
         assert limit_replacement.conversation_store.policy.max_memory_chars == 2048
+        assert limit_replacement.conversation_store.policy.max_context_chars == 64_000
+        assert limit_replacement.conversation_store.policy.compression_threshold_percent == 65.5
     finally:
         chat_plugin._publish_runtime_state(current)
         await chat_plugin._close_runtime_state(token_replacement)

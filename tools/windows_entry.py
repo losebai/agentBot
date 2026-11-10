@@ -12,10 +12,14 @@ def main() -> int:
     from agent_bot.desktop import prepare_directory
 
     prepare_directory()
-    if sys.argv[1:] == ["--desktop-child"]:
+    if sys.argv[1:] in (["--desktop-child"], ["--desktop-managed-child"],
+                       ["--desktop-agent-child"]):
         from agent_bot.desktop import run_backend
 
-        return run_backend()
+        return run_backend(
+            autonomy=sys.argv[1] == "--desktop-agent-child",
+            external_autonomy=sys.argv[1] == "--desktop-managed-child",
+        )
     if Path(sys.executable).stem == "taobot" and not sys.argv[1:]:
         # 无控制台入口的错误用原生消息框报告，日志保存在可写目录。
         import ctypes

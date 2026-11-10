@@ -49,12 +49,14 @@ class ChatMemoryCompressor:
         store: ConversationStoreProtocol,
         model_router: ContentModelRouter,
         max_tokens: int,
+        automatic_decision=None,
     ) -> None:
         """初始化压缩依赖和受限的模型请求参数。"""
 
         if max_tokens <= 0:
             raise ValueError("memory compression max tokens must be positive")
         self._client = client
+        self._automatic_decision = automatic_decision
         self._store = store
         self._model_router = model_router
         self._request_options = LlmRequestOptions(
@@ -64,7 +66,20 @@ class ChatMemoryCompressor:
         )
 
     async def compress(self, compression: MemoryCompression) -> None:
-        """生成并写回仍与当前 revision 匹配的会话记忆。"""
+        """统一判断允许后才生成摘要，拒绝不写回也不删除原始事件。"""
+
+        decision = self._automatic_decision
+        if decision is not None:
+            context = json.dumps({
+                "previous_memory": compression.previous_memory,
+                "events": [event.content for event in compression.events],
+                "turns": [{"user": turn.user, "assistant": turn.assistant}
+                          for turn in compression.turns],
+            }, ensure_ascii=False)
+            if not await decision.allows(
+                "summarize_memory", context=context, session_id=compression.session_id,
+            ):
+                return
 
         if compression.events:
             await self._compress_events(compression)

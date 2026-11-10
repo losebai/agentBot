@@ -1,5 +1,6 @@
 """启动升级使用独立临时库验证版本、事务、重入和数据保留。"""
 
+import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,18 +19,35 @@ def resource(name: str) -> str:
     return (ROOT / "sql" / name).read_text("utf-8")
 
 
+def without_call_read_indexes(script: str) -> str:
+    """模拟读取优化发布前的完整结构，保留其他功能与既有归档字段。"""
+    from agent_bot.sql_scripts import split_sql
+
+    script = re.sub(
+        r",\n  -- 是否为独立失败说明子调用[^\n]*\n"
+        r"  is_failure_explanation INTEGER GENERATED ALWAYS AS \(.*?\n  \) VIRTUAL",
+        "", script, flags=re.S,
+    )
+    return ';\n'.join(statement for statement in split_sql(script)
+                      if 'idx_call_visible_system_time' not in statement
+                      and 'idx_call_session_request' not in statement) + ';'
+
+
 def released_resource(name: str) -> str:
     """模拟0.6.2发行包的完整结构，不要求尚未发布的持续智能体表。"""
     from agent_bot.sql_scripts import split_sql
 
     script = resource(name)
     if name == 'agent_bot_init.sqlite.sql':
+        script = without_call_read_indexes(script)
         script = script.replace("    agent_code TEXT COLLATE NOCASE NULL,\n", "").replace(
             "    execution_context TEXT NULL CHECK "
             "(execution_context IS NULL OR json_valid(execution_context)),\n", "")
         return ';\n'.join(statement for statement in split_sql(script)
                           if 'agent_bot_autonomy_' not in statement
-                          and 'agent_bot_agent_portrait' not in statement) + ';'
+                          and 'agent_bot_agent_portrait' not in statement
+                          and 'idx_call_visible_system_time' not in statement
+                          and 'idx_call_session_request' not in statement) + ';'
     return script
 
 
@@ -57,6 +75,9 @@ def legacy_database(tmp_path):
         ):
             connection.execute(f"DROP TABLE IF EXISTS {name}")
         connection.execute("ALTER TABLE agent_bot_ai_provider DROP COLUMN user_agent")
+        connection.execute("DROP INDEX idx_call_visible_system_time")
+        connection.execute("DROP INDEX idx_call_session_request")
+        connection.execute("ALTER TABLE agent_bot_call_record DROP COLUMN is_failure_explanation")
         connection.execute("DROP INDEX idx_call_system_time")
         connection.execute("ALTER TABLE agent_bot_call_record DROP COLUMN system_kind")
         connection.execute("CREATE TABLE private_business (value TEXT)")
@@ -80,6 +101,7 @@ def test_unversioned_database_upgrades_and_second_start_has_no_ddl(legacy_databa
         "stickers-v1", "agent-evolution-v1", "evolution-independent-v2",
         "provider-user-agent-v1", "job-recovery-v1", "call-record-classification-v1",
         "persistent-agent-v1", "agent-portrait-v1", "job-agent-execution-v1",
+        "call-record-read-indexes-v1",
     )
     assert query(legacy_database, "SELECT value FROM private_business") == [("must-preserve",)]
     assert query(legacy_database, "SELECT version FROM agent_bot_schema_version") == [
@@ -87,7 +109,7 @@ def test_unversioned_database_upgrades_and_second_start_has_no_ddl(legacy_databa
     ]
     second = upgrade_database(legacy_database, read_resource=resource)
     assert second.applied == () and second.previous_version == __version__
-    assert query(legacy_database, "SELECT count(*) FROM agent_bot_schema_migration") == [(13,)]
+    assert query(legacy_database, "SELECT count(*) FROM agent_bot_schema_migration") == [(14,)]
     assert query(
         legacy_database,
         "SELECT count(*) FROM pragma_table_info('agent_bot_ai_provider') "
@@ -184,7 +206,7 @@ def test_two_startups_serialize_and_only_one_applies_migration(legacy_database):
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda _: start(), range(2)))
-    assert sorted(len(result.applied) for result in results) == [0, 13]
+    assert sorted(len(result.applied) for result in results) == [0, 14]
 
 
 def test_missing_existing_sqlite_file_is_not_created(tmp_path):
@@ -347,7 +369,7 @@ def test_autonomy_upgrade_from_released_version_matches_fresh_schema(legacy_data
     result = upgrade_database(legacy_database, read_resource=resource)
     assert result.previous_version == '0.6.2'
     assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1',
-                              'job-agent-execution-v1')
+                              'job-agent-execution-v1', 'call-record-read-indexes-v1')
     with sqlite3.connect(legacy_database.sqlite_path) as upgraded, sqlite3.connect(
         tmp_path / 'fresh-autonomy.db'
     ) as fresh:

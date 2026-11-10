@@ -14,6 +14,7 @@ from agent_bot.agent.contracts import AgentCreate, ModelEvent, ModelTurn, ToolCa
 from agent_bot.agent.records import AgentRunStore
 from agent_bot.agent.service import AgentService
 from agent_bot.agent.tools.runtime import ToolRuntime
+from agent_bot.ai.call_records import CallRecordStore
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.contracts import ModelCreate, ProviderCreate
 from agent_bot.ai.credentials import CredentialResolver
@@ -224,6 +225,11 @@ async def test_bound_draft_runs_real_agent_tool_loop_and_rechecks_pause(store, m
     usage = (await store.get_profile(profile['id']))['usage']
     assert usage['model_calls'] == 2
     assert agent.active == 0
+    records = CallRecordStore(store.params, connect=store.connect)
+    system = await records.list_calls(category='system')
+    assert len(system.items) == 1 and system.items[0].type == 'agent'
+    assert (await records.get_call(system.items[0].id)).data['call_origin'] == 'autonomy'
+    assert not (await records.list_calls(category='conversation')).items
 
 
 async def test_bound_profile_can_omit_identity_settings(store):

@@ -8,6 +8,7 @@ from agent_bot.ai.errors import AiError
 from agent_bot.autonomy.contracts import (
     Decision,
     EpisodeCreate,
+    ExperienceDecision,
     LocalMessage,
     ProfileCreate,
     ProfileUpdate,
@@ -35,7 +36,8 @@ def install_autonomy_routes(router: APIRouter, runtime) -> None:
                 local_only=getattr(runtime, "local_only", False),
             )
             yield AutonomyService(
-                store, memories, agent_catalog=getattr(runtime, "agent_catalog", None)
+                store, memories, agent_catalog=getattr(runtime, "agent_catalog", None),
+                knowledge_review_enabled=runtime.config.chat_auto_decision_knowledge_enabled,
             )
 
     @router.get("/autonomy/profiles")
@@ -99,6 +101,18 @@ def install_autonomy_routes(router: APIRouter, runtime) -> None:
             profile = await agent.store.get_profile(id)
             return {"state": profile["state"], "context": await agent.store.reflection_context(id)}
 
+    @router.get("/autonomy/profiles/{id}/experiences")
+    async def experiences(id: str):
+        """只读当前身份的有界经验库，失效来源不再展示。"""
+        async with service(read_only=True) as agent:
+            return await agent.store.experiences(id)
+
+    @router.post("/autonomy/profiles/{id}/experiences/{source_id}/decision")
+    async def decide_experience(id: str, source_id: str, body: ExperienceDecision):
+        """人工反馈仅改变现有经验状态，版本冲突必须由页面重新核对。"""
+        async with service() as agent:
+            return await agent.store.decide_experience(id, source_id, body)
+
     @router.post("/autonomy/profiles/{id}/wake", status_code=204)
     async def wake(id: str):
         """手动唤醒只提前下一轮检查，不绕过暂停、预算或审批。"""
@@ -106,9 +120,16 @@ def install_autonomy_routes(router: APIRouter, runtime) -> None:
             await agent.store.wake(id)
 
     @router.get("/autonomy/profiles/{id}/tasks")
-    async def tasks(id: str, after: str = "", limit: int = Query(50, ge=1, le=100)):
-        """任务状态展示检查点、在途事项和恢复原因。"""
+    async def tasks(
+        id: str, after: str = "", limit: int = Query(50, ge=1, le=100),
+        page: int | None = Query(None, ge=1),
+    ):
+        """页面按页码返回任务和总数；未传页码时保留旧游标接口，禁止混用。"""
+        if page is not None and after:
+            raise AiError("AI_INVALID_PAGE", status_code=422)
         async with service(read_only=True) as agent:
+            if page is not None:
+                return await agent.store.task_page(id, page=page, limit=limit)
             return await agent.store.tasks(id, after=after, limit=limit)
 
     @router.post("/autonomy/profiles/{id}/tasks", status_code=201)
@@ -155,11 +176,13 @@ def install_autonomy_routes(router: APIRouter, runtime) -> None:
         from agent_bot.evolution.store import EvolutionStore
 
         async with service(read_only=True) as agent:
+            profile = await agent.store.get_profile(id)
+            check = profile.get('evolution_check')
             profile_id = await agent.store.evolution_profile(id)
             if profile_id is None:
-                return {'research': None}
+                return {'research': None, 'check': check}
             evolution = EvolutionStore(agent.store.params, connect=agent.store.connect)
-            return {'research': await evolution.preview(profile_id)}
+            return {'research': await evolution.preview(profile_id), 'check': check}
 
     @router.post('/autonomy/profiles/{id}/evolution/research')
     async def evolution_research(id: str):

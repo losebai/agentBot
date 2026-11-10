@@ -150,6 +150,8 @@ class ApplicationRuntime:
         self._refresh_task = None
         self._job_task = None
         self._autonomy_task: asyncio.Task[None] | None = None
+        # 桌面壳拥有独立智能体进程时禁用本进程循环；普通命令行部署保留内置调度。
+        self.autonomy_enabled = True
         self._reloader = SettingsReloader(
             self.settings_store, initial_revision=stored.revision, apply=self._apply_settings
         )
@@ -252,9 +254,10 @@ class ApplicationRuntime:
         )
         from agent_bot.autonomy.worker import serve as serve_autonomy
 
-        self._autonomy_task = start_background_task(
-            self._autonomy_task, serve_autonomy, name="agentbot-autonomy-loop"
-        )
+        if self.autonomy_enabled:
+            self._autonomy_task = start_background_task(
+                self._autonomy_task, serve_autonomy, name="agentbot-autonomy-loop"
+            )
 
     async def refresh_once(self) -> bool:
         """管理与离线测试可显式触发同一刷新编排。"""

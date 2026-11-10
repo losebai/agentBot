@@ -10,7 +10,7 @@ from agent_bot.settings import DatabaseParams, VersionedSettings
 
 
 async def test_shared_services_can_be_built_without_qq_callbacks_or_queue():
-    """公共快照只装配公共服务，无需 QQ 对话或机器人提供器。"""
+    """公共快照无需 QQ 回调；后台人格模型使用独立名额且随宿主释放。"""
     from agent_bot.core.runtime import build_core_state, close_core_state
 
     config = valid_config(app_enabled_plugins=[])
@@ -24,8 +24,12 @@ async def test_shared_services_can_be_built_without_qq_callbacks_or_queue():
         assert state.ai_client.agent_service is not None
         assert state.ai_client.agent_service.tool_runtime.chat_bridge is None
         assert state.mcp_connector.reuse_connections is True
+        learner = state.ai_client.agent_service.evolution
+        assert learner.automatic_decision.service is not state.ai_client.python_service
+        assert learner.automatic_decision.config is config
     finally:
         await close_core_state(state)
+    assert learner.automatic_decision.service._closed
 
 
 async def test_core_close_failure_still_closes_other_clients():
@@ -100,6 +104,33 @@ async def test_core_producers_start_and_stop_autonomy_worker(monkeypatch):
     assert runtime._autonomy_task is not None
     await runtime.stop_producers()
     assert stopped.is_set()
+
+
+async def test_desktop_managed_runtime_never_starts_duplicate_autonomy(monkeypatch):
+    """桌面独立进程拥有循环，主服务重复启动生产者也不能抢占调度。"""
+    import asyncio
+
+    from agent_bot.autonomy import worker
+    from agent_bot.core import application
+
+    serve = AsyncMock()
+    monkeypatch.setattr(worker, "serve", serve)
+    runtime = application.ApplicationRuntime(
+        VersionedSettings(valid_config(app_enabled_plugins=[]), 1),
+        database=DatabaseParams("localhost", 3306, "test", "test", "test"),
+        database_pool=SimpleNamespace(connect=Mock(), aclose=AsyncMock()),
+        media_resources=SimpleNamespace(aclose=AsyncMock()),
+    )
+    runtime.autonomy_enabled = False
+    try:
+        for _ in range(2):
+            runtime.start_producers()
+            await asyncio.sleep(0)
+            assert runtime._autonomy_task is None
+            await runtime.stop_producers()
+        serve.assert_not_called()
+    finally:
+        await runtime.stop()
 
 
 async def test_local_workflow_import_receives_path_and_runs_without_qq(monkeypatch, tmp_path):

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from tests.jobs.test_store import create, scope
 
+from agent_bot.ai.errors import AiError
 from agent_bot.jobs.service import JobService
 
 
@@ -16,6 +17,39 @@ async def scheduled(job_store, job_clock):
     job = await job_store.create(scope(), create())
     job_clock[0] += timedelta(seconds=2)
     return job
+
+
+@pytest.mark.parametrize("agent_job", [True, False])
+async def test_unified_denial_never_executes_or_delivers(job_store, job_clock, agent_job):
+    """Agent 和旧文本任务都保留拒绝记录，不执行、不投递、也不自动重试。"""
+    context = {"tools": [], "mcp_tools": {}} if agent_job else None
+    job = await job_store.create(scope(execution_context=context), create())
+    job_clock[0] += timedelta(seconds=2)
+    ordinary, executor = SimpleNamespace(complete=AsyncMock()), AsyncMock()
+    decision = SimpleNamespace(allows=AsyncMock(return_value=False))
+    service = JobService(job_store, ordinary, executor, automatic_decision=decision)
+    await service.run_due()
+    await service.run_due()
+    ordinary.complete.assert_not_awaited()
+    executor.assert_not_awaited()
+    decision.allows.assert_awaited_once()
+    saved = await job_store.get(scope(), job.id)
+    assert saved.status == "FAILED" and saved.error_code == "AUTO_DECISION_DENIED"
+    assert not await service.pending_jobs("10001")
+
+
+async def test_hard_authorization_precedes_paid_decision(job_store, job_clock):
+    """黑名单或暂停拒绝时不能先向决策供应商发送用户任务。"""
+    job = await scheduled(job_store, job_clock)
+    decision = SimpleNamespace(allows=AsyncMock())
+    authorize = AsyncMock(side_effect=AiError("JOB_EXECUTION_UNAUTHORIZED", status_code=403))
+    ordinary = SimpleNamespace(complete=AsyncMock())
+    service = JobService(job_store, ordinary, automatic_decision=decision,
+                          authorize_job=authorize)
+    await service.run_due()
+    decision.allows.assert_not_awaited()
+    ordinary.complete.assert_not_awaited()
+    assert (await job_store.get(scope(), job.id)).error_code == "JOB_EXECUTION_UNAUTHORIZED"
 
 
 async def test_plain_model_once_and_success_waits_for_ack(job_store, job_clock):

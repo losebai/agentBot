@@ -5,6 +5,7 @@ export const modelSettingNames = new Set([
   'chat_model', 'chat_vision_model', 'chat_image_model', 'chat_tts_model',
   'chat_memory_embedding_model',
   'chat_auto_speak_decision_model',
+  'chat_auto_decision_model',
   'chat_sticker_model',
 ]);
 

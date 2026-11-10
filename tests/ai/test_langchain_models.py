@@ -9,9 +9,33 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from agent_bot.ai.call_origin import automatic_decision_scope
 from agent_bot.ai.errors import AiError
 from agent_bot.models import ChatMessage
 from ai.test_providers import ByteStream, call, response, stream_body
+
+
+async def test_unified_decision_never_inherits_responses_chat_persona():
+    """总决策只接收自己的规则，Responses 的独立 instructions 不能混入聊天人设。"""
+    from agent_bot.ai.providers.langchain import LangChainProvider
+
+    requests = []
+
+    def handle(request):
+        """拦截 SDK 实际序列化的协议正文。"""
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=response("openai-responses"))
+
+    provider = LangChainProvider("openai-responses", transport=httpx.MockTransport(handle),
+                                 system_prompt="聊天人设不能用于判断")
+    try:
+        async with automatic_decision_scope("execute_task"):
+            await provider.complete(call("openai-responses"))
+        assert requests[0]["instructions"] == ""
+        await provider.complete(call("openai-responses"))
+        assert requests[1]["instructions"] == "聊天人设不能用于判断"
+    finally:
+        await provider.aclose()
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses", "ollama"])

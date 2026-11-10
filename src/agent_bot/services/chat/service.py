@@ -68,6 +68,7 @@ class ChatService:
         web_search_enabled: bool = True,
         memory_compression_max_tokens: int = 512,
         memory_compression_queue_capacity: int = 64,
+        automatic_decision=None,
         sent_messages: SentMessageStore | None = None,
         session_delivery: SessionDeliveryStore | None = None,
         session_secret: str | None = None,
@@ -109,6 +110,7 @@ class ChatService:
             store=store,
             model_router=model_router,
             max_tokens=memory_compression_max_tokens,
+            automatic_decision=automatic_decision,
         )
         self._compression_queue = ChatCompressionQueue(
             self._memory_compressor.compress,
@@ -184,11 +186,43 @@ class ChatService:
         if compression is not None:
             self._compression_queue.submit(compression)
 
-    async def finish_received(self, session_id: str, request_id: str) -> None:
-        """释放请求输入的压缩保护，失败也保留输入，不新增任何助手事件。"""
+    async def finish_received(
+        self, session_id: str, request_id: str, *, no_reply_reason: str | None = None,
+    ) -> None:
+        """释放输入保护并可记录未回复状态，不新增任何助手发送事件。"""
         if self._session_delivery is None:
             return
-        compression = await self._session_delivery.finish_received(session_id, request_id)
+        compression = await self._session_delivery.finish_received(
+            session_id, request_id, no_reply_reason=no_reply_reason,
+        )
+        if compression is not None:
+            self._compression_queue.submit(compression)
+
+    async def record_no_reply(
+        self, session_id: str, prompt: str, *, request_id: str, reason: str,
+        created_at: datetime | None = None, chat_context: ChatContext | None = None,
+        generation_id: str | None = None,
+    ) -> None:
+        """未入正文队列的消息也保存输入和宿主状态，幂等身份沿用平台事件。"""
+        try:
+            await self.receive_queued(
+                session_id, prompt, request_id=request_id, created_at=created_at,
+                chat_context=chat_context, generation_id=generation_id,
+            )
+        finally:
+            await self.finish_received(session_id, request_id, no_reply_reason=reason)
+
+    async def record_failure(
+        self, session_id: str, prompt: str, *, request_id: str, error_code: str,
+        error_type: str, completed_tool_calls: int = 0, request_context: dict | None = None,
+    ) -> None:
+        """原调用失败独立于失败说明归档，并让下轮模型读到真实失败状态。"""
+        if self._session_delivery is None:
+            return
+        compression = await self._session_delivery.record_failure(
+            session_id, request_id, prompt, error_code=error_code, error_type=error_type,
+            completed_tool_calls=completed_tool_calls, request_context=request_context or {},
+        )
         if compression is not None:
             self._compression_queue.submit(compression)
 

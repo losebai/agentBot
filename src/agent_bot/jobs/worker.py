@@ -12,6 +12,7 @@ from agent_bot.agent.mcp.credentials import McpCredentials
 from agent_bot.agent.records import AgentRunStore
 from agent_bot.agent.service import AgentService
 from agent_bot.agent.tools.runtime import ToolRuntime
+from agent_bot.ai.automatic_decision import AutomaticDecisionService
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.providers.langchain import LangChainProvider
@@ -32,6 +33,12 @@ async def run_cycle(settings: SettingsStore, service: JobService) -> float:
     """领取前刷新开关、预算与全局指令；暂停不影响已在途调用的结果记录。"""
     stored = await finish_database_write(settings.load)
     if stored.config.chat_job_enabled and not stored.config.chat_active_actions_paused:
+        # 独立Job入口与桌面共用来源队列，每轮热更新收录授权，不沿用启动时开关。
+        enabled = stored.config.chat_auto_decision_knowledge_enabled
+        service.ai_service.sessions.knowledge_review_enabled = enabled
+        if service.agent_executor is not None:
+            service.agent_executor.agent.records.knowledge_review_enabled = enabled
+        service.automatic_decision = AutomaticDecisionService(service.ai_service, stored.config)
         service.ai_service.maximum_context_chars = stored.config.chat_llm_context_max_chars
         service.ai_service.providers["openai-responses"].system_prompt = (
             stored.config.chat_system_prompt
@@ -72,7 +79,8 @@ async def serve(*, once: bool = False, inspect_id: str | None = None) -> None:
             maximum_tool_calls=stored.config.chat_agent_max_steps,
             maximum_context_chars=stored.config.chat_llm_context_max_chars,
         )
-        service = JobService(store, ai, JobAgentExecutor(agent, store, settings))
+        executor = JobAgentExecutor(agent, store, settings)
+        service = JobService(store, ai, executor, authorize_job=executor.authorize)
         while True:
             try:
                 delay = await run_cycle(settings, service)

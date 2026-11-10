@@ -10,7 +10,10 @@ import type { Agent } from '../agent-types';
 import { ModelSelect } from '../components/ModelSelect';
 import { useModelDirectory } from '../components/useModelDirectory';
 import { AutonomyEvolution } from '../components/AutonomyEvolution';
+import { EvolutionLearning } from '../components/EvolutionLearning';
+import { AutonomyExperiences } from '../components/AutonomyExperiences';
 import { AutonomyConversation } from '../components/AutonomyConversation';
+import { RecordPagination } from '../components/RecordPagination';
 import './Autonomy.css';
 
 const actions: { label: string; value: Action }[] = [
@@ -22,6 +25,14 @@ const names: Record<string, string> = { pending: '待执行', running: '执行�
   applied: '已写入', applying: '写入中', rejected: '已拒绝', review: '待核对', sleeping: '休眠',
   focused: '专注', neutral: '平静', uncertain: '不确定', concerned: '关注错误' };
 
+/** 任务时间统一按北京时间展示；未结束或旧记录无结束证据时显示空占位。 */
+function taskTime(value?: string | null) {
+  return value ? new Date(value).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  }) : '—';
+}
+
 /** 持续身份工作台：设定、当前状态、任务与记忆分栏，所有副作用经过宿主接口。 */
 export function Autonomy({ token }: { token: string }) {
   const api = useMemo(() => new AutonomyApi(token), [token]);
@@ -30,6 +41,11 @@ export function Autonomy({ token }: { token: string }) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [selected, setSelected] = useState('');
   const [tasks, setTasks] = useState<AutonomousTask[]>([]);
+  const [taskPaging, setTaskPaging] = useState({ owner: '', page: 1, size: 10 });
+  const taskPage = taskPaging.owner === selected ? taskPaging.page : 1;
+  const [taskTotal, setTaskTotal] = useState<number | null>(null);
+  const [taskLoading, setTaskLoading] = useState(false), [taskError, setTaskError] = useState('');
+  const [taskRefresh, setTaskRefresh] = useState(0);
   const [proposals, setProposals] = useState<MemoryProposal[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [before, setBefore] = useState<string | null>(null);
@@ -52,7 +68,7 @@ export function Autonomy({ token }: { token: string }) {
   const source = Form.useWatch('source', form);
 
   /** 切换身份或离开页面时取消旧读取，避免后返回的审计覆盖当前身份。 */
-  const load = useCallback(async () => {
+  const load = useCallback(async (refreshTasks = true) => {
     pending.current?.abort(); const controller = new AbortController(); pending.current = controller;
     setError('');
     try {
@@ -83,15 +99,36 @@ export function Autonomy({ token }: { token: string }) {
       setCapture(settings.fields.find(field => field.name === 'chat_autonomy_capture_enabled')?.value === true);
       if (!selected && items.length) { setSelected((items.find(item => item.owner.channel === 'local') || items[0]).id); return; }
       if (selected && items.some(item => item.id === selected)) {
-        const [newTasks, newProposals, history] = await Promise.all([
-          api.tasks(selected, '', controller.signal), api.proposals(selected, '', controller.signal), api.audit(selected, '', controller.signal),
+        const [newProposals, history] = await Promise.all([
+          api.proposals(selected, '', controller.signal), api.audit(selected, '', controller.signal),
         ]);
         if (controller.signal.aborted) return;
-        setTasks(newTasks); setProposals(newProposals); setAudit(history.items); setBefore(history.next_before);
+        if (refreshTasks) setTaskRefresh(value => value + 1);
+        setProposals(newProposals); setAudit(history.items); setBefore(history.next_before);
       }
     } catch (failure) { if (!controller.signal.aborted) setError(errorMessage(failure)); }
   }, [api, agentApi, base, selected]);
-  useEffect(() => { void load(); return () => pending.current?.abort(); }, [load]);
+  useEffect(() => { void load(false); return () => pending.current?.abort(); }, [load]);
+
+  // 翻页只读取任务，身份切换或页码变化后丢弃旧响应，不能串用其他身份的任务。
+  useEffect(() => {
+    const controller = new AbortController();
+    setTasks([]); setTaskTotal(null); setTaskError('');
+    if (!selected) return () => controller.abort();
+    setTaskLoading(true);
+    api.taskPage(selected, taskPage, taskPaging.size, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      const lastPage = Math.max(1, Math.ceil(result.total / taskPaging.size));
+      if (taskPage > lastPage) {
+        setTaskPaging({ owner: selected, page: lastPage, size: taskPaging.size });
+        return;
+      }
+      setTasks(result.items); setTaskTotal(result.total);
+    }).catch(failure => {
+      if (!controller.signal.aborted) setTaskError(errorMessage(failure));
+    }).finally(() => { if (!controller.signal.aborted) setTaskLoading(false); });
+    return () => controller.abort();
+  }, [api, selected, taskPage, taskPaging.size, taskRefresh]);
 
   /** 写操作成功才刷新列表，失败保留表单草稿与当前选择。 */
   async function operate(action: () => Promise<unknown>, close = false, refresh = true) {
@@ -127,12 +164,16 @@ export function Autonomy({ token }: { token: string }) {
         ...(values.name?.toString().trim() ? { identity: { name: String(values.name).trim(), role: '', style: '', relationships: '', boundaries: '' } } : {}),
         policy: { agent_code: values.agent_code ? String(values.agent_code) : null },
       });
+        setTaskPaging({ owner: created.id, page: 1, size: taskPaging.size });
         setSelected(created.id);
       } else if (profile) {
         if (modal === 'identity') await api.update(profile, { identity: values as unknown as PersistentIdentity });
         if (modal === 'policy') await api.update(profile, { confirm_agent_binding: true, policy: { ...profile.policy, ...values, agent_code: values.agent_code || null } as AutonomyPolicy });
         if (modal === 'state') await api.update(profile, { state: { ...profile.state, ...values } });
-        if (modal === 'task') await api.createTask(profile.id, String(values.goal), values.run_at ? new Date(String(values.run_at)).toISOString() : null);
+        if (modal === 'task') {
+          await api.createTask(profile.id, String(values.goal), values.run_at ? new Date(String(values.run_at)).toISOString() : null);
+          setTaskPaging({ owner: profile.id, page: 1, size: taskPaging.size });
+        }
         if (modal === 'event') await api.ingest(profile.id, String(values.text), values.task_requested === true, String(values.source));
       }
     }, true, modal !== 'create');
@@ -152,7 +193,7 @@ export function Autonomy({ token }: { token: string }) {
     {(error || directory.error) && <Alert type="error" showIcon message={error || directory.error} />}
     <div className="autonomy-host"><label>主动行动总暂停 <Switch aria-label="主动行动总暂停" checked={hostPaused} disabled={busy} onChange={value => void changeHost('chat_active_actions_paused', value)} /></label>
       <label>会话事件归档 <Switch aria-label="会话事件归档" checked={capture} disabled={busy} onChange={value => void changeHost('chat_autonomy_capture_enabled', value)} /></label></div>
-    <div className="autonomy-toolbar"><Select aria-label="持续身份" disabled={busy} value={selected || undefined} onChange={id => { pending.current?.abort(); setTasks([]); setProposals([]); setAudit([]); setBefore(null); setSelected(id); setMemories({}); setDetails(null); setModal(null); }}
+    <div className="autonomy-toolbar"><Select aria-label="持续身份" disabled={busy} value={selected || undefined} onChange={id => { pending.current?.abort(); setTasks([]); setTaskTotal(null); setTaskPaging({ owner: id, page: 1, size: taskPaging.size }); setProposals([]); setAudit([]); setBefore(null); setSelected(id); setMemories({}); setDetails(null); setModal(null); }}
       placeholder="选择持续身份" options={profiles.map(item => ({ value: item.id, label: `${item.identity.name} · ${participant(item.owner)}` }))} />
       {profile && <><Tag color={profile.policy.paused ? 'default' : 'green'}>{profile.policy.paused ? '已暂停' : '已启用'}</Tag>
         <Button onClick={() => void operate(() => api.update(profile, { policy: { ...profile.policy, paused: !profile.policy.paused } }))} disabled={busy}>{profile.policy.paused ? '启用身份' : '暂停身份'}</Button>
@@ -162,7 +203,8 @@ export function Autonomy({ token }: { token: string }) {
     </div>
     {!profile ? <Empty description="暂无持续身份" /> : <Tabs activeKey={tab} onChange={setTab} items={[
       { key: 'conversation', label: '循环对话', children: <AutonomyConversation key={profile.id} api={api} profile={profile} active={tab === 'conversation'} /> },
-      { key: 'evolution', label: '自我演进', children: <AutonomyEvolution key={profile.id} api={api} id={profile.id} /> },
+      { key: 'evolution', label: '自我演进', children: <><AutonomyEvolution key={profile.id} api={api} id={profile.id} /><EvolutionLearning token={token} /></> },
+      { key: 'experiences', label: '任务经验', children: <AutonomyExperiences key={profile.id} api={api} id={profile.id} /> },
       { key: 'reflection', label: '自我演讲', children: <section className="autonomy-reflection"><Space wrap><Button onClick={() => void operate(() => api.wake(profile.id))} disabled={busy || profile.policy.paused}>立即唤醒并准备演讲</Button><Tag>{profile.state.last_reflection_at ? `最近：${new Date(profile.state.last_reflection_at).toLocaleString('zh-CN', { hour12: false })}` : '尚无记录'}</Tag></Space><h3>我现在的判断</h3><p>{profile.state.latest_reflection || '还没有完成一轮自我观察。启用循环后，worker 会在下次唤醒时读取记忆并生成。'}</p><h3>不确定性</h3>{profile.state.uncertainties?.length ? <ul>{profile.state.uncertainties.map(item => <li key={item}>{item}</li>)}</ul> : <p>暂无记录</p>}</section> },
       { key: 'state', label: '当前状态', children: <>
         <Descriptions bordered size="small" column={{ xs: 1, md: 2 }} items={[
@@ -180,15 +222,20 @@ export function Autonomy({ token }: { token: string }) {
         <Space className="autonomy-actions" wrap><Button onClick={() => open('state')}>更新状态</Button><Button onClick={() => open('event')}>记录情节</Button>
           <Button icon={<SafetyCertificateOutlined />} loading={busy} onClick={() => void operate(async () => { setDetails(await api.evaluate(profile.id)); })}>运行离线评测</Button></Space>
       </> },
-      { key: 'tasks', label: `任务 (${tasks.length})`, children: <><Button icon={<PlusOutlined />} onClick={() => open('task')}>新建目标</Button>
-        <Table rowKey="id" dataSource={tasks} scroll={{ x: 780 }} pagination={false} columns={[
+      { key: 'tasks', label: taskTotal === null ? '任务' : `任务 (${taskTotal})`, children: <><Button icon={<PlusOutlined />} onClick={() => open('task')}>新建目标</Button>
+        {taskError && <Alert type="error" message={taskError} action={<Button onClick={() => setTaskRefresh(value => value + 1)}>重试</Button>} />}
+        <Table rowKey="id" dataSource={tasks} loading={taskLoading} scroll={{ x: 1160 }} pagination={false} columns={[
           { title: '目标', dataIndex: 'goal', width: 260, render: (value: string, row: AutonomousTask) => <Button type="link" onClick={() => setDetails(row)}>{value}</Button> },
           { title: '状态', dataIndex: 'status', render: (value: string) => <Tag>{names[value] || value}</Tag> },
           { title: '步骤', render: (_, row: AutonomousTask) => `${row.cursor}/${row.steps.length}` },
+          { title: '创建时间（北京时间）', dataIndex: 'created_at', width: 190, render: taskTime },
+          { title: '完成时间（北京时间）', dataIndex: 'completed_at', width: 190, render: taskTime },
           { title: '错误', dataIndex: 'error_code' },
           { title: '操作', render: (_, row: AutonomousTask) => <Space>{(row.status === 'approval' || (row.status === 'blocked' && ['AGENT_BINDING_CHANGED', 'AGENT_BINDING_STALE'].includes(row.error_code || ''))) && <Tooltip title="批准当前计划"><Button icon={<CheckOutlined />} aria-label="批准当前计划" disabled={busy} onClick={() => void operate(() => api.decideTask(profile.id, row, true))} /></Tooltip>}
             {!['succeeded', 'failed', 'cancelled'].includes(row.status) && <Tooltip title="取消任务"><Button danger icon={<CloseOutlined />} aria-label="取消任务" disabled={busy} onClick={() => void operate(() => api.decideTask(profile.id, row, false))} /></Tooltip>}</Space> },
-        ]} />{tasks.length >= 50 && <Button disabled={busy} onClick={() => void operate(async () => { const more = await api.tasks(profile.id, tasks[tasks.length - 1].id); setTasks(old => [...old, ...more]); }, false, false)}>更多任务</Button>}</> },
+        ]} /><RecordPagination current={taskPage} pageSize={taskPaging.size} total={taskTotal}
+          loading={taskLoading || busy} hasNext={false} countFailed={!!taskError}
+          onChange={(page, size) => setTaskPaging({ owner: selected, page, size })} /></> },
       { key: 'memories', label: '分层记忆', children: <><Space.Compact className="autonomy-search"><Input aria-label="记忆查询" value={query} maxLength={200} onChange={event => setQuery(event.target.value)} onPressEnter={() => void search()} /><Button onClick={() => void search()} disabled={busy}>检索</Button></Space.Compact>
         {(['episodic', 'facts', 'relationships', 'task_memories'] as const).map((key, index) => <section key={key}><h3>{['情节', '事实与偏好', '关系', '任务记忆'][index]}</h3>
           <Table rowKey={(_, rowIndex) => String(rowIndex)} dataSource={(memories[key] || []).map(item => item as Record<string, unknown>)} pagination={{ pageSize: 10 }} scroll={{ x: 560 }} columns={[
@@ -224,6 +271,7 @@ export function Autonomy({ token }: { token: string }) {
           <div className="autonomy-identity-fields">{(['name', 'role', 'style', 'relationships', 'boundaries'] as const).map((key, index) => <Form.Item key={key} name={key} label={['名称', profile?.policy.agent_code ? '补充职责（可选）' : '角色', profile?.policy.agent_code ? '补充风格（可选）' : '表达风格', '关系设定（可选）', '行为边界（可选）'][index]} rules={key === 'name' ? [{ required: true }] : []}>{key === 'name' ? <Input maxLength={100} /> : <Input.TextArea rows={3} maxLength={key === 'role' ? 6000 : 2000} />}</Form.Item>)}</div>
         </>}
         {modal === 'policy' && <><Alert type="info" message="绑定后继承角色、人格、模型与采样配置；保存确认当前版本。角色或模型更新后需重新保存策略，并在任务页确认受影响的旧任务。" />
+          <Form.Item name="experience_learning" label="从任务学习经验" valuePropName="checked" extra="在自我反思中提炼有来源的方法，后续相似任务可参考；使用现有反思预算，关闭后停止学习和引用。"><Switch /></Form.Item>
           <Form.Item name="self_cycle_enabled" label="启用自我循环" valuePropName="checked"><Switch /></Form.Item><Form.Item name="self_intent_discovery" label="允许根据反思形成新意图" valuePropName="checked"><Switch /></Form.Item><Form.Item name="self_reflection_interval_seconds" label="自我反思间隔（秒）"><InputNumber min={300} max={604800} style={{ width: '100%' }} /></Form.Item>
           <Form.Item name="allowed_tools" label="文字步骤工具授权（与 Agent 配置取交集）"><Checkbox.Group options={[{ value: 'read_url', label: '读取网页' }, { value: 'knowledge_search', label: '知识检索' }]} /></Form.Item><Form.Item name="allowed_actions" label="动作白名单"><Checkbox.Group options={actions} /></Form.Item>
           <Form.Item name="model" label="独立模型（绑定 Agent 时忽略）" hidden={!!selectedAgent}><ModelSelect models={directory.page.items} value={form.getFieldValue('model') || ''} nullable onChange={value => form.setFieldValue('model', value || '')} onOpen={() => void directory.load()} /></Form.Item>

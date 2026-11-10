@@ -99,6 +99,33 @@ def test_robot_system_prompt_can_be_explicitly_cleared(admin_store, admin_runtim
     assert field.value == ""
 
 
+def test_unified_decision_fields_save_together_without_restart(admin_store, admin_runtime):
+    """总开关与独立模型原子保存，页面元数据保留热刷新语义。"""
+    manager = service(admin_store, admin_runtime)
+    values = {
+        "chat_auto_decision_enabled": True, "chat_auto_decision_model": "model:9",
+        "chat_auto_speak_llm_prompt": "之前的自动回复规则",
+        "chat_auto_decision_timeout_seconds": 12.5,
+    }
+    result = manager.update(update(1, **values))
+    saved = admin_store.load()
+    fields = {field.name: field for field in result.fields}
+    assert "chat_auto_decision_prompt" not in fields
+    assert result.database_revision == 2 and result.applied_revision == 1
+    for name, value in values.items():
+        assert getattr(saved.config, name) == value
+        assert fields[name].value == value
+        assert not fields[name].restart_required
+
+
+def test_unified_decision_missing_model_does_not_consume_revision(admin_store, admin_runtime):
+    """只启用但不选择模型时整次保存失败，原配置和版本保持可重试。"""
+    with pytest.raises(ValidationError):
+        service(admin_store, admin_runtime).update(update(1, chat_auto_decision_enabled=True))
+    assert admin_store.load().revision == 1
+    assert not admin_store.load().config.chat_auto_decision_enabled
+
+
 @pytest.mark.parametrize("maximum", [1, 120_000, 500_000, 2_000_000])
 def test_context_budget_is_saved_as_runtime_setting(admin_store, admin_runtime, maximum):
     """上下文正整数预算可超过旧硬编码值，保存后等待现有热刷新而非进程重启。"""
@@ -116,6 +143,37 @@ def test_context_budget_rejects_invalid_values(admin_store, admin_runtime, value
     """上下文预算必须是正整数，不能把空值或非整数静默转换为默认值。"""
     with pytest.raises(ValidationError):
         service(admin_store, admin_runtime).update(update(1, chat_llm_context_max_chars=value))
+    assert admin_store.load().revision == 1
+
+
+@pytest.mark.parametrize("percent", [0.1, 65.5, 80, 100])
+def test_context_compression_threshold_is_saved_without_restart(
+    admin_store, admin_runtime, percent,
+):
+    """阈值与字符预算共同保存，热刷新前仍显示当前运行版本。"""
+    manager = service(admin_store, admin_runtime)
+    result = manager.update(update(
+        1, chat_llm_context_max_chars=64_000,
+        chat_llm_context_compression_threshold_percent=percent,
+    ))
+    fields = {field.name: field for field in result.fields}
+    threshold = fields["chat_llm_context_compression_threshold_percent"]
+    assert threshold.value == percent and threshold.kind == "number"
+    assert not threshold.restart_required and not threshold.nullable
+    assert admin_store.load().config.chat_llm_context_compression_threshold_percent == percent
+    assert admin_store.load().config.chat_llm_context_max_chars == 64_000
+    assert result.database_revision == 2 and result.applied_revision == 1
+
+
+@pytest.mark.parametrize("value", [0, -1, 100.1, None, float("inf"), float("nan")])
+def test_context_compression_threshold_rejects_invalid_values(
+    admin_store, admin_runtime, value,
+):
+    """非法阈值不能写入数据库，也不能消耗配置版本。"""
+    with pytest.raises(ValidationError):
+        service(admin_store, admin_runtime).update(update(
+            1, chat_llm_context_compression_threshold_percent=value,
+        ))
     assert admin_store.load().revision == 1
 
 

@@ -124,7 +124,8 @@ class ConversationQueueProcessor:
         material_store_provider: Callable[[], Any] = lambda: None,
         outgoing_recorder: OutgoingRecorder | None = None,
         receive_queued: Callable[..., Awaitable[None]] | None = None,
-        finish_received: Callable[[str, str], Awaitable[None]] | None = None,
+        finish_received: Callable[..., Awaitable[None]] | None = None,
+        failure_recorder: Callable[..., Awaitable[None]] | None = None,
     ) -> None:
         """保存热更新依赖和统一发送记录器，队列与命令使用同一上下文边界。"""
 
@@ -143,6 +144,7 @@ class ConversationQueueProcessor:
         self._outgoing_recorder = outgoing_recorder
         self._receive_queued = receive_queued
         self._finish_received_callback = finish_received
+        self._failure_recorder = failure_recorder
 
     @asynccontextmanager
     async def _delivery_scope(self, job: ConversationJob, key: str):
@@ -605,10 +607,15 @@ class ConversationQueueProcessor:
         signature = hashlib.sha256(request.model_dump_json(exclude_none=True).encode()).hexdigest()
         saved = await operations.begin(job.job_id, "local_workflow_generate_video", signature)
         if saved is None:
+            duration_options = (
+                {"duration_seconds": request.duration_seconds}
+                if request.duration_seconds is not None else {}
+            )
             video = await service.generate_video(
                 workflow_key=request.workflow_key, positive_prompt=request.positive_prompt,
                 negative_prompt=request.negative_prompt, input_image=request.input_image,
                 workflow_sha256=request.workflow_sha256,
+                **duration_options,
             )
             if (execution := active_image_task.get()) is not None:
                 await execution.check_cancelled()
@@ -1060,8 +1067,24 @@ class ConversationQueueProcessor:
             raise
 
     async def deliver_failure(self, job: ConversationJob, error: Exception) -> None:
-        """终态失败结束原输入保护；只有用户实际收到的失败提示才能登记为助手消息。"""
+        """先保存原失败再解释，说明失败也不能丢失事实；仅平台确认的提示记为助手消息。"""
         try:
+            if self._failure_recorder is not None and not job.background_image:
+                async with self._runtime_lease():
+                    await self._failure_recorder(
+                        job.session_id, job.prompt, request_id=job.request_id,
+                        error_code=(error.error_code or type(error).__name__)
+                        if isinstance(error, ChatAiError) else type(error).__name__,
+                        error_type=type(error).__name__,
+                        completed_tool_calls=(
+                            error.completed_tool_calls if isinstance(error, ChatAiError) else 0
+                        ),
+                        request_context={
+                            "prompt": job.prompt, "chat_context": job.chat_context.model_dump()
+                            if job.chat_context is not None else None,
+                            "chat_tools": list(job.chat_tools),
+                        },
+                    )
             async with self._delivery_scope(job, "failure"):
                 await self._deliver_failure(job, error)
         finally:
@@ -1069,13 +1092,18 @@ class ConversationQueueProcessor:
                 async with self._runtime_lease():
                     await self._finish_received(job)
 
-    async def _finish_received(self, job: ConversationJob) -> None:
-        """只结束真实用户请求；重试中的生成失败不能调用，派生任务没有用户占位。"""
+    async def _finish_received(
+        self, job: ConversationJob, *, no_reply_reason: str | None = None,
+    ) -> None:
+        """结束真实用户请求，可注明模型沉默；派生任务不伪造用户占位。"""
         if (
             self._finish_received_callback is not None and not job.background_image
             and job.ai_job_id is None and job.auto_speak_max_reply_chars is None
         ):
-            await self._finish_received_callback(job.session_id, job.request_id)
+            await self._finish_received_callback(
+                job.session_id, job.request_id,
+                **({"no_reply_reason": no_reply_reason} if no_reply_reason is not None else {}),
+            )
 
     async def _deliver_failure(self, job: ConversationJob, error: Exception) -> None:
         """将成功工具回执数与错误码传给独立说明，禁用工具不能被误解成原任务无权限。"""
@@ -1145,7 +1173,10 @@ class ConversationQueueProcessor:
                     and job.auto_speak_max_reply_chars is not None)):
             if self._finish_received_callback is not None:
                 async with self._runtime_lease():
-                    await self._finish_received(job)
+                    await self._finish_received(
+                        job,
+                        no_reply_reason="正文模型选择不回复" if result.kind == "SILENT" else None,
+                    )
             return
         if job.ai_job_id is not None:
             # 定时结果只有确认发送的助手消息；确认 Job 不得把内部任务提示伪造成用户。

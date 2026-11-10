@@ -1,4 +1,4 @@
-"""用 LangGraph 调度模型、整批权限校验、顺序工具执行与最终收尾。"""
+"""用 LangGraph 调度模型、整批预检、有界并发查询和顺序副作用及最终收尾。"""
 
 from __future__ import annotations
 
@@ -20,19 +20,25 @@ from agent_bot.agent.contracts import (
     ToolResult,
     TurnMessage,
 )
-from agent_bot.agent.errors import AgentError
+from agent_bot.agent.errors import AgentError, ToolResultRejectedError
 from agent_bot.agent.prompting import AgentPromptBuilder
 from agent_bot.agent.tools.langchain import LangChainTools
 from agent_bot.agent.tools.schema import bounded_json
 from agent_bot.ai.contracts import TokenUsage
 from agent_bot.ai.errors import AiError
 from agent_bot.services.llm_timing import record_timing
-from agent_bot.services.reply_text import contains_tool_call_markup
+from agent_bot.services.reply_text import (
+    contains_internal_material_reference,
+    contains_tool_call_markup,
+)
 from agent_bot.services.request_deadline import remaining_timeout
 
 if TYPE_CHECKING:
     from agent_bot.agent.engine import PreparedRun
     from agent_bot.ai.providers.langchain import LangChainProvider
+
+# 单个执行最多同时发起四个只读调用，避免搜索批次挤占全部网络和数据库资源。
+MAX_PARALLEL_TOOL_CALLS = 4
 
 
 class AgentState(TypedDict, total=False):
@@ -57,21 +63,24 @@ def build_agent_graph(
 ) -> CompiledStateGraph:
     """条件边推进轮次；显式备用只接管模型节点，不重放工具或图状态。"""
     definitions = tools.bound.definitions
+    parallel_names = {item.name for item in definitions if item.parallel_safe}
+    emit_lock = asyncio.Lock()
     role = "\n\n".join(m.text for m in prepared.call.messages if m.role == "system")
     initial = [m for m in prepared.call.messages if m.role != "system"]
 
     async def emit(kind: str, turn: int, **values) -> None:
-        """仅发布项目定义事件，不暴露 LangGraph 状态或私有消息。"""
-        if acknowledged is not None:
-            acknowledged.clear()
-        get_stream_writer()(
-            AgentEvent(
-                kind=kind, execution_id=prepared.execution_id, sequence=0, turn=turn, **values
+        """并发调用串行发布事件，每项开始记录获确认后才允许执行实际工具。"""
+        async with emit_lock:
+            if acknowledged is not None:
+                acknowledged.clear()
+            get_stream_writer()(
+                AgentEvent(
+                    kind=kind, execution_id=prepared.execution_id, sequence=0, turn=turn, **values
+                )
             )
-        )
-        if acknowledged is not None:
-            # 先让服务保存并发布 tool_start，再执行副作用，保留原生成器背压。
-            await acknowledged.wait()
+            if acknowledged is not None:
+                # 开始与结果共用确认门闩，锁避免不同调用误消费对方的保存确认。
+                await acknowledged.wait()
 
     async def finish(turn: int, model: str, usage: TokenUsage) -> None:
         """模型回答或后台图片入队均以真实模型和累计用量完成父请求。"""
@@ -139,6 +148,7 @@ def build_agent_graph(
             }
         )
         markup_retry = False
+        material_retry = False
         while True:
             router = prepared.model_router
             selected_provider = provider
@@ -173,6 +183,43 @@ def build_agent_graph(
                                 completed = event.turn
                     if completed is None or text != completed.content:
                         raise AgentError("AGENT_MODEL_RESPONSE_INVALID")
+                    if (
+                        not completed.calls
+                        and contains_internal_material_reference(completed.content)
+                    ):
+                        if material_retry:
+                            raise AgentError("AGENT_MODEL_RESPONSE_INVALID")
+                        material_retry = True
+                        # 素材占位符只供程序记录附件，不能由生成文字创建发送动作。
+                        # 未调用 material_get 时重问一次，让模型选择真实读取或说明未发送。
+                        feedback = TurnMessage(role="user", text=(
+                            "[系统提示] 上一条正文包含仅供内部记录的历史素材占位符，"
+                            "不会发送任何图片或文件。用户要求展示、查看或重发素材时，"
+                            "必须先用 material_search 确认 ID，再对每张图片逐张调用"
+                            " material_get(id)；不能用正文素材ID或占位符冒充附件。"
+                            "同轮图片最多4张且合计不超过10MiB，超出时只读取可发送子集，"
+                            "并如实说明其余图片未发送。"
+                            + (
+                                "本轮工具调用次数已用完，不能再调用工具；请删除占位符，"
+                                "并如实说明图片尚未发送。"
+                                if final_only else
+                                "本轮工具权限和剩余额度保持不变，需要发送附件时请使用"
+                                "原生工具调用协议；已经实际读取的附件不要重复读取。"
+                            )
+                        ))
+                        size += len(bounded_json(feedback.model_dump(), maximum=None, depth=32))
+                        if size > prepared.maximum_context_chars:
+                            raise AgentError(
+                                "AGENT_CONTEXT_TOO_LARGE", status_code=422,
+                            )
+                        base = [*base, feedback]
+                        call = call.model_copy(update={"messages": (*call.messages, feedback)})
+                        await emit(
+                            "warning", turn,
+                            code="AGENT_MATERIAL_REFERENCE_RETRIED",
+                            message="正文把素材记录标记当作附件，已要求模型真实读取或改正",
+                        )
+                        continue
                     attempt_status = "completed"
                 except (asyncio.CancelledError, GeneratorExit):
                     attempt_status = "cancelled"
@@ -258,7 +305,7 @@ def build_agent_graph(
         return {"seen": seen, "rejections": rejections}
 
     async def tools_node(state: AgentState) -> AgentState:
-        """记录工具结果后，图片已入队则结束父请求，后台独立生成和投递。"""
+        """相邻独立查询有界并发，副作用形成屏障；模型上下文保持原调用顺序。"""
         completed, turn = state["completed"], state["turn"]
         messages = [
             *state["messages"],
@@ -270,12 +317,12 @@ def build_agent_graph(
             ),
         ]
         total = state.get("total", 0)
-        for call in completed.calls:
+        async def invoke(call: ToolCall, exhausted: bool) -> ToolResult:
+            """单个调用独立保存开始和结果，错误、额度与总期限不因并发而放宽。"""
             remaining_timeout(prepared.request.timeout_seconds)
             started = time.monotonic()
             result = state["rejections"].get(call.call_id)
             rejected = result is not None
-            exhausted = prepared.max_steps is not None and total >= prepared.max_steps
             if exhausted:
                 # 超预算项必须补齐协议结果，但不能执行副作用或占用新的调用额度。
                 result = ToolResult(
@@ -294,14 +341,16 @@ def build_agent_graph(
                     "tool_start", turn, tool=call.name, call_id=call.call_id,
                     arguments=call.arguments,
                 )
-                result = await tools.call(call)
+                # 记录与流消费者背压也计入原请求期限，过期后不再发起工具。
+                remaining_timeout(prepared.request.timeout_seconds)
+                try:
+                    result = await tools.call(call)
+                except ToolResultRejectedError as error:
+                    error.call_id = call.call_id
+                    raise
                 code = "AGENT_TOOL_FAILED" if result.is_error else None
                 message = "工具执行失败" if result.is_error else "工具执行完成"
                 details = {}
-            messages.append(TurnMessage(role="tool", tool_result=result))
-            # 参数错误同样占用预算，超预算且未执行的项只补齐协议结果。
-            if not exhausted:
-                total += 1
             await emit(
                 "tool_result",
                 turn,
@@ -324,7 +373,40 @@ def build_agent_graph(
             if prepared.authority.entry == "admin":
                 for attachment in result.attachments:
                     await emit("artifact", turn, attachment=attachment)
-            if image_queued(call, result):
+            return result
+
+        batches: list[list[ToolCall]] = []
+        for call in completed.calls:
+            if (call.name in parallel_names and batches
+                    and batches[-1][0].name in parallel_names
+                    and len(batches[-1]) < MAX_PARALLEL_TOOL_CALLS):
+                batches[-1].append(call)
+            else:
+                batches.append([call])
+        for batch in batches:
+            allocated = []
+            for call in batch:
+                exhausted = prepared.max_steps is not None and total >= prepared.max_steps
+                allocated.append((call, exhausted))
+                # 先按模型顺序预留额度；参数错误也占预算，超额项仅补协议结果。
+                if not exhausted:
+                    total += 1
+            if len(batch) == 1:
+                results = [await invoke(*allocated[0])]
+            else:
+                tasks = [asyncio.create_task(invoke(call, exhausted))
+                         for call, exhausted in allocated]
+                try:
+                    results = await asyncio.gather(*tasks)
+                finally:
+                    # 超时、硬失败或关闭流均先取消并等待本批任务，再归还 MCP 和输入资源。
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+            for result in results:
+                messages.append(TurnMessage(role="tool", tool_result=result))
+            if len(batch) == 1 and image_queued(batch[0], results[0]):
                 # 开画文案已经由网关发送；终止同批剩余调用及后续模型，不能等待或重复提交。
                 if not completed.content.strip():
                     await emit("text_delta", turn, delta="图片任务已提交，完成后会自动发送。")

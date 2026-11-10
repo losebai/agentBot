@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 from agent_bot.agent.errors import AgentError
+from agent_bot.ai.errors import AiError
 from agent_bot.autonomy.contracts import (
     EpisodeCreate,
     Identity,
@@ -108,7 +109,7 @@ async def test_opposing_memory_cancels_support_and_disputed_memory_is_excluded(s
 
 
 async def test_ordinary_chat_evolution_collects_long_term_preference(store, memories):
-    """普通真实对话也读取本人偏好记忆，手动预览能显示真实来源。"""
+    """普通真实对话后台收集本人偏好，学习完成后的预览能显示真实来源。"""
     from datetime import datetime, timezone
 
     from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority
@@ -134,6 +135,7 @@ async def test_ordinary_chat_evolution_collects_long_term_preference(store, memo
             request_id='one'), ExecutionAuthority(entry='qq'))
     finally:
         current_conversation_source.reset(token)
+    await learner.wait_until_idle()
     profile = (await evolution.profiles(None))['items'][0]
     preview = await evolution.preview(profile['id'])
     assert preview['after']['verbosity'] == -1
@@ -200,3 +202,75 @@ async def test_background_evolution_honors_pause_and_batches_opposing_episodes(s
     await evolution.configure(None, expected_revision=1, enabled=True)
     assert not await service.run_once(profile['id'])
     assert (await evolution.record_history(profile_id))['profile']['traits']['verbosity'] == -1
+
+
+async def test_qq_identity_evolves_before_failing_task_discovery_and_uses_own_habits(
+    store, memories, monkeypatch,
+):
+    """QQ持续身份不能被本地渠道过滤，任务发现错误不能挡住真人反馈研究。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tests.autonomy.conftest import profile_body
+
+    from agent_bot.autonomy.contracts import Step, TaskCreate
+
+    profile = await store.create_profile(profile_body(
+        paused=False, allowed_actions=('draft',), model='model:1',
+        input_cost_per_million=1, output_cost_per_million=1, daily_cost_limit=1,
+    ))
+    for index in range(3):
+        await store.ingest(profile['id'], EpisodeCreate(event_id=f'qq-{index}',
+            text='谢谢解释。以后回答能简洁一点吗？', occurred_at=store.clock()))
+    service = AutonomyService(store, memories)
+    monkeypatch.setattr(store, 'discover', AsyncMock(
+        side_effect=AiError('MODEL_PRICE_OR_SELECTION_REQUIRED')))
+    with pytest.raises(AiError, match='MODEL_PRICE_OR_SELECTION_REQUIRED'):
+        await service.run_once(profile['id'])
+    profile_id = await store.evolution_profile(profile['id'])
+    assert profile_id is not None
+    from agent_bot.evolution.store import EvolutionStore
+
+    history = await EvolutionStore(store.params, connect=store.connect).record_history(profile_id)
+    assert history['profile']['traits']['verbosity'] == -1
+    assert sum(row['kind'] == 'change' for row in history['items']) == 1
+    assert (await store.get_profile(profile['id']))['evolution_check']['status'] == 'changed'
+    service.ai = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content='完成')))
+    task = await store.create_task(profile['id'], TaskCreate(
+        request_id='habit-use', goal='解释事务', steps=(Step(action='draft'),),
+    ))
+    await service._model({
+        **task, 'profile_id': profile['id'], 'owner': profile['owner'],
+        'identity': profile['identity'], 'policy': profile['policy'], 'step': {'action': 'draft'},
+    }, '回答', {})
+    assert '优先简洁概括' in service.ai.complete.await_args.args[0].messages[0].content
+
+
+async def test_background_research_reports_empty_paused_and_failed_checks(
+    store, memories, monkeypatch,
+):
+    """无反馈、范围暂停和记忆错误分别保存可诊断状态，不伪造成功变化记录。"""
+    from unittest.mock import Mock
+
+    from agent_bot.evolution.store import EvolutionStore
+
+    profile = await store.create_profile(ProfileCreate(
+        owner=LocalOwner(agent_key='checks', participant_id='human', session_id='local'),
+        identity=Identity(name='助手'), policy=Policy(paused=False, allowed_actions=()),
+    ))
+    service = AutonomyService(store, memories)
+    await service.run_once(profile['id'])
+    check = (await store.get_profile(profile['id']))['evolution_check']
+    assert check['status'] == 'no_evidence' and check['checked_at']
+    evolution = EvolutionStore(store.params, connect=store.connect)
+    assert (await evolution.records())['total'] == 0
+    await evolution.configure(None, expected_revision=0, enabled=False)
+    await service.run_once(profile['id'])
+    assert (await store.get_profile(profile['id']))['evolution_check']['status'] == 'scope_paused'
+    await evolution.configure(None, expected_revision=1, enabled=True)
+    monkeypatch.setattr(memories, 'evolution_preferences', Mock(side_effect=AiError(
+        'MEMORY_UNAVAILABLE', status_code=503)))
+    with pytest.raises(AiError, match='MEMORY_UNAVAILABLE'):
+        await service.run_once(profile['id'])
+    check = (await store.get_profile(profile['id']))['evolution_check']
+    assert check['status'] == 'failed' and check['error_code'] == 'MEMORY_UNAVAILABLE'

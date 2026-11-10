@@ -196,6 +196,11 @@ class SettingsStore:
         """管理页面只读展示所选后端，凭据仍由响应层脱敏。"""
         return self._params
 
+    @property
+    def connect(self) -> Callable[..., Any]:
+        """管理子模块复用所选数据库和连接所有者，不另读环境或改换后端。"""
+        return self._connect
+
     @_database_boundary
     def initialize(
         self,

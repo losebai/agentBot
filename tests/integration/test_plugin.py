@@ -1533,8 +1533,11 @@ async def test_group_natural_chat_replies_to_bot_only_mention(
     monkeypatch: pytest.MonkeyPatch,
     chat_plugin,
 ) -> None:
-    """纯 At 将机器人群名片作为普通聊天提示词，不能生成校验回复指令。"""
+    """纯 At 直接回复并保留群名片，自动回复决策模型故障不影响明确呼叫。"""
 
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_auto_decision_enabled", True)
+    decision = Mock(allows=AsyncMock(side_effect=AssertionError("direct mention must not decide")))
+    monkeypatch.setattr(chat_plugin.ai_client, "automatic_decision", decision)
     monkeypatch.setattr(chat_plugin, "_load_group_members", AsyncMock(return_value=[
         {"user_id": 90001, "nickname": "机器人昵称", "card": "桃桃"},
     ]))
@@ -1551,6 +1554,7 @@ async def test_group_natural_chat_replies_to_bot_only_mention(
     respond.assert_awaited_once()
     assert respond.await_args.args[1] == "桃桃"
     chat_plugin.chat_service.generate_reply_queued.assert_not_awaited()
+    decision.allows.assert_not_awaited()
 
 
 @pytest.mark.integration
@@ -2657,7 +2661,10 @@ async def test_group_keyword_reply_uses_llm_and_mentions_sender(
     chat_plugin,
     reply_chat: AsyncMock,
 ) -> None:
-    """配置内容只作为生成事实，实际发送模型正文和真实发送者 At。"""
+    """关键词直接触发正文和发送者 At，不调用回复决策或重复进入自动回复策略。"""
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_auto_decision_enabled", True)
+    decision = Mock(allows=AsyncMock(side_effect=AssertionError("keyword match must not decide")))
+    monkeypatch.setattr(chat_plugin.ai_client, "automatic_decision", decision)
     monkeypatch.setattr(chat_plugin.plugin_config, "nickname", {"小派"})
     monkeypatch.setattr(
         chat_plugin.plugin_config,
@@ -2705,6 +2712,7 @@ async def test_group_keyword_reply_uses_llm_and_mentions_sender(
         "tester(QQ 10086)：小派，这里包含特别关键词"
     )
     auto_speak.handle_group_message.assert_not_awaited()
+    decision.allows.assert_not_awaited()
 
 
 @pytest.mark.integration

@@ -34,6 +34,7 @@ async def test_admin_h3_requires_owned_image_and_saves_video_attachment(
                 "workflow_key": "h3",
                 "positive_prompt": "缓慢推镜",
                 "start_reply": "开始制作视频",
+                "duration_seconds": 10,
             },
         )
         image = SimpleNamespace(media_type="image/png", data=b"original")
@@ -45,6 +46,7 @@ async def test_admin_h3_requires_owned_image_and_saves_video_attachment(
             assert handle.read() == MP4
         assert (await store.describe(asset.id, owner=SCOPE.owner)).size_bytes == len(MP4)
         workflow.generate_video.assert_awaited_once()
+        assert workflow.generate_video.await_args.kwargs["duration_seconds"] == 10
 
 
 def test_video_metadata_has_separate_budget_without_relaxing_image_limit():
@@ -107,6 +109,7 @@ async def test_background_video_retry_reuses_asset_and_delivers_video(
             input_image=image,
             workflow_sha256="a" * 64,
             output_kind="video",
+            duration_seconds=12,
         ),
     )
     redis = fakeredis.aioredis.FakeRedis()
@@ -133,6 +136,7 @@ async def test_background_video_retry_reuses_asset_and_delivers_video(
         assert "base64" not in first.model_dump_json()
         assert len(first.model_dump_json()) < 1500
         service.generate_video.assert_awaited_once()
+        assert service.generate_video.await_args.kwargs["duration_seconds"] == 12
         await processor.deliver_part(job, second, 0)
         sent = bot.call_api.await_args or bot.send_private_msg.await_args
         assert sent.kwargs["message"][0].type == "video"

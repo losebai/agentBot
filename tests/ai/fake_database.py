@@ -1,4 +1,4 @@
-"""SQLite-backed DB-API double: real constraints/transactions, no external MySQL."""
+"""SQLite 支撑的离线 DB-API 替身，真实验证约束与事务，不连接外部 MySQL。"""
 
 import sqlite3
 import threading
@@ -69,7 +69,10 @@ class Connection:
 
 
 class FakeDatabase:
+    """共享单个受锁保护的内存库，安装与真实调用归档一致的增量结构。"""
+
     def __init__(self):
+        """初始化目录及归档结构，读取优化生成列和索引同样由实际 SQL 创建。"""
         self.lock = threading.RLock()
         self.connection = sqlite3.connect(":memory:", check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
@@ -97,6 +100,10 @@ class FakeDatabase:
         # 分类生成列及索引与真实升级一致，测试不再依赖运行时 JSON 分类表达式。
         self.connection.executescript(
             Path('sql/call-record-classification.sqlite.sql').read_text(encoding='utf-8')
+        )
+        # 读取索引与真实升级一致，列表不再扫描 JSON，关联详情精确定位会话请求。
+        self.connection.executescript(
+            Path('sql/call-record-read-indexes.sqlite.sql').read_text(encoding='utf-8')
         )
 
     def connect(self, **kwargs):

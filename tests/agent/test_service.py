@@ -132,6 +132,34 @@ def request():
     )
 
 
+async def test_prepare_failure_keeps_original_request_and_error_in_call_detail(
+    agent_database, agent_params, seeded_model, monkeypatch,
+):
+    """准备失败尚未开始模型执行时，也归档原始输入和安全错误，禁止只有失败说明。"""
+    from unittest.mock import AsyncMock
+
+    from agent_bot.ai.call_records import CallRecordStore
+
+    service = service_for(agent_database, agent_params)
+    monkeypatch.setattr(service, "_prepare", AsyncMock(
+        side_effect=AgentError("AI_RESPONSE_INVALID"),
+    ))
+    incoming = request().model_copy(update={
+        "messages": (ChatMessage(role="user", content="真正的原消息"),),
+    })
+    with pytest.raises(AgentError, match="AI_RESPONSE_INVALID"):
+        await service.complete(incoming, ExecutionAuthority(entry="qq"))
+    records = CallRecordStore(agent_params, connect=agent_database.connect)
+    page = await records.list_calls(session_id="s")
+    assert len(page.items) == 1
+    detail = await records.get_call(page.items[0].id)
+    assert detail.request_id == "r" and detail.status == "failed"
+    assert detail.data["error_code"] == "AI_RESPONSE_INVALID"
+    assert detail.request_context["stage"] == "prepare"
+    assert detail.request_context["messages"][0]["content"] == "真正的原消息"
+    assert not detail.tool_steps
+
+
 @pytest.mark.parametrize("maximum", [120_000, 300_000])
 async def test_context_budget_comes_from_service_configuration(
     agent_database, agent_params, seeded_model, maximum,

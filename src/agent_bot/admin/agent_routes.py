@@ -70,6 +70,22 @@ def install_agent_routes(router: APIRouter, runtime):
         return await evolution_operation('records', before=cursor, page=page, limit=limit,
                                          kind=kind, agent_id=agent_id, unbound=unbound)
 
+    @router.get('/evolution/learning')
+    async def evolution_learning_records(
+        page: int = Query(1, ge=1), limit: int = Query(10, ge=1, le=100),
+    ):
+        """知识学习与习惯变化分别统计，未收录和失败不能隐藏成零次学习。"""
+        from agent_bot.knowledge.review import KnowledgeReviewStore
+
+        async with runtime.lease(read_only=True):
+            evolution = chat.service().evolution
+            if evolution is None:
+                raise AgentError('AGENT_NOT_INITIALIZED', status_code=503)
+            store = KnowledgeReviewStore(evolution.store.params, connect=evolution.store.connect)
+            return {**await store.records(page=page, limit=limit),
+                    'enabled': runtime.config.chat_auto_decision_knowledge_enabled,
+                    'paused': runtime.config.chat_active_actions_paused}
+
     @router.get('/evolution/profiles/{profile_id}')
     async def evolution_record_history(
         profile_id: int, cursor: int = Query(0, ge=0),

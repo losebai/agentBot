@@ -30,6 +30,8 @@ _SAMPLER_SEED_FIELDS = {"KSampler": "seed", "SamplerCustom": "noise_seed"}
 _FIXED_REFERENCE_PATH = re.compile(
     r"(?:chat-reference|dispatch-chat-reference)/[a-f0-9]{64}\.(png|jpg|webp)"
 )
+# Qwen 2.1 原生图像槽位为 1—16，保持连续顺序才能让提示词中的图号稳定。
+_MAX_IMAGE_REFERENCES = 16
 
 WorkflowNode: TypeAlias = dict[str, Any]
 ApiWorkflow: TypeAlias = dict[str, WorkflowNode]
@@ -649,8 +651,9 @@ def prepare_workflow_prompt(
     negative_prompt: str,
     seed: int,
     input_image: WorkflowInputImage | None = None,
+    duration_seconds: int | None = None,
 ) -> ApiWorkflow:
-    """深复制数据库模板，仅修改提示词、对应采样协议的噪声种子和用户图引用。"""
+    """深复制数据库模板，仅修改提示词、种子、用户图和受控 H3 时长。"""
 
     if not definition.executable or definition.api_json is None:
         raise WorkflowValidationError("workflow is not executable")
@@ -678,15 +681,20 @@ def prepare_workflow_prompt(
     if definition.workflow_type == "image_to_video":
         if negative_prompt.strip():
             raise WorkflowValidationError("H3 does not support a negative prompt")
-        from agent_bot.services.video_workflows import H3_TYPES
+        from agent_bot.services.video_workflows import H3_TYPES, h3_frame_count
 
-        # 拓扑校验已限定两段条件来自同一授权图；同时更新以免高分辨率条件残留旧提示。
+        # 拓扑校验已限定两段条件来自同一授权图；同时更新以免高分辨率条件残留旧值。
+        frame_count = h3_frame_count(duration_seconds) if duration_seconds is not None else None
         for node in workflow.values():
             if node["class_type"] in H3_TYPES:
                 node["inputs"]["prompt"] = positive
+                if frame_count is not None:
+                    node["inputs"]["length"] = frame_count
         workflow[definition.seed_node_id]["inputs"]["noise_seed"] = seed
         workflow[definition.input_image_node_id]["inputs"]["image"] = input_image.comfy_path
         return workflow
+    if duration_seconds is not None:
+        raise WorkflowValidationError("video duration is only supported for H3 workflows")
     assert definition.negative_node_id is not None
     assert definition.seed_node_id is not None
     try:
@@ -704,7 +712,7 @@ def prepare_workflow_prompt(
 
 
 def validate_workflow_bindings(definition: WorkflowDefinition) -> None:
-    """校验单采样编辑链，允许用户画布追加一张受控身份底图。"""
+    """校验单采样编辑链，允许追加受控人物、服装参考及其静态裁图。"""
     if not definition.executable:
         raise WorkflowValidationError("workflow bindings are incomplete")
     if definition.workflow_type == "image_to_video":
@@ -773,7 +781,7 @@ def validate_workflow_bindings(definition: WorkflowDefinition) -> None:
                 raise WorkflowValidationError("image workflow conditioning is invalid")
         generators = [key for key, node in workflow.items() if node["class_type"] == "TextGenerate"]
         if definition.workflow_type == "fixed_reference" or has_identity_reference:
-            # 单图 PE 看不到双图身份关系，固定角色均直接使用 Chat LLM 的编辑指令。
+            # 单图 PE 看不到多图之间的职责，固定角色均直接使用 Chat LLM 的编辑指令。
             if generators or encoder.get("prompt") != [definition.positive_node_id, 0]:
                 raise WorkflowValidationError("fixed reference instruction is invalid")
             return
@@ -806,35 +814,57 @@ def validate_workflow_bindings(definition: WorkflowDefinition) -> None:
 def _validate_image_references(
     workflow: ApiWorkflow, definition: WorkflowDefinition,
 ) -> bool:
-    """首图绑定唯一用户画布，第二图仅允许受控目录内的固定身份图。"""
+    """保留首图画幅；后续图只读管理员底图或其裁图，不能派生自用户上传。"""
     encoder = workflow[definition.negative_node_id]["inputs"]
     image_ids = {definition.input_image_node_id}
-    image_fields = {"images.image_1"}
+    image_fields = {name for name in encoder if name.startswith("images.")}
+    if not 1 <= len(image_fields) <= _MAX_IMAGE_REFERENCES or image_fields != {
+        f"images.image_{index}" for index in range(1, len(image_fields) + 1)
+    }:
+        raise WorkflowValidationError("image workflow reference is ambiguous")
     if encoder.get("images.image_1") != [definition.input_image_node_id, 0]:
         raise WorkflowValidationError("image workflow reference is ambiguous")
-    reference = encoder.get("images.image_2")
-    fixed_id = (
-        definition.input_image_node_id if definition.workflow_type == "fixed_reference" else None
-    )
-    if reference is not None:
-        if (definition.workflow_type != "image_to_image" or not _is_api_link(reference)
-                or reference[1] != 0 or reference[0] in image_ids):
+    if definition.workflow_type == "fixed_reference":
+        _validate_fixed_image_reference(workflow, [definition.input_image_node_id, 0])
+    reference_ids = {definition.input_image_node_id}
+    for index in range(2, len(image_fields) + 1):
+        reference = encoder[f"images.image_{index}"]
+        if (not _is_api_link(reference) or reference[1] != 0
+                or reference[0] in reference_ids):
             raise WorkflowValidationError("image workflow reference is ambiguous")
-        fixed_id = _linked_node_id(reference)
+        fixed_id = _validate_fixed_image_reference(workflow, reference)
+        if (definition.workflow_type == "image_to_image"
+                and fixed_id == definition.input_image_node_id):
+            raise WorkflowValidationError("fixed reference cannot use the uploaded image")
         image_ids.add(fixed_id)
-        image_fields.add("images.image_2")
-    if fixed_id is not None:
-        fixed = workflow[fixed_id]
-        path = fixed["inputs"].get("image")
-        if (fixed["class_type"] != "LoadImage" or not isinstance(path, str)
-                or not _FIXED_REFERENCE_PATH.fullmatch(path)):
-            raise WorkflowValidationError("fixed reference path is invalid")
+        reference_ids.add(reference[0])
     if ({key for key, node in workflow.items() if node["class_type"] == "LoadImage"}
-            != image_ids or any(
-                name.startswith("images.") and name not in image_fields for name in encoder
-            )):
+            != image_ids):
         raise WorkflowValidationError("image workflow reference is ambiguous")
-    return reference is not None
+    return len(image_fields) > 1
+
+
+def _validate_fixed_image_reference(workflow: ApiWorkflow, reference: list[Any]) -> str:
+    """仅接受受控 LoadImage 或一次静态裁剪，不允许任意预处理链绕过图片来源边界。"""
+    node_id = _linked_node_id(reference)
+    node = workflow[node_id]
+    if node["class_type"] == "ImageCrop":
+        inputs = node["inputs"]
+        if set(inputs) != {"image", "width", "height", "x", "y"} or any(
+            type(inputs[field]) is not int or inputs[field] < minimum
+            for field, minimum in (("width", 1), ("height", 1), ("x", 0), ("y", 0))
+        ):
+            raise WorkflowValidationError("fixed reference crop is invalid")
+        source = inputs["image"]
+        if not _is_api_link(source) or source[1] != 0:
+            raise WorkflowValidationError("fixed reference crop source is invalid")
+        node_id = _linked_node_id(source)
+        node = workflow[node_id]
+    path = node["inputs"].get("image")
+    if (node["class_type"] != "LoadImage" or not isinstance(path, str)
+            or not _FIXED_REFERENCE_PATH.fullmatch(path)):
+        raise WorkflowValidationError("fixed reference path is invalid")
+    return node_id
 
 
 def _join_workflow_prompt(model_prompt: str, fixed_prompt: str) -> str:

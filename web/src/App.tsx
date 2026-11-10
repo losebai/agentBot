@@ -116,7 +116,7 @@ export function App() {
         <main className="main-area"><header className="topbar"><span className="topbar-title">{titles[page]}</span><span className="workspace-label">taobot</span></header>
           <section hidden={page !== 'overview'}>{visited.includes('overview') && <Overview token={token} />}</section>
           <section hidden={page !== 'settings'}>{visited.includes('settings') && <Settings token={token}
-            categoryKeys={['basic', 'llm', 'memory', 'reply']} onPlugins={() => navigate('plugin-center')} />}</section>
+            categoryKeys={['quick', 'decision', 'basic', 'llm', 'memory', 'reply']} onPlugins={() => navigate('plugin-center')} />}</section>
           <section hidden={page !== 'plugin-center'}>
             {visited.includes('plugin-center') && <Plugins token={token}
               onConfigure={id => { if (hasPluginConfiguration(id)) navigate(`plugin-${id}`); }} />}

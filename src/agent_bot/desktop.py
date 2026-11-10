@@ -1,4 +1,4 @@
-"""Windows 桌面壳及其专属后端进程；复用管理界面和正常应用生命周期。"""
+"""Windows 桌面壳统一托管机器人与独立智能体，分别管理两个服务的生命周期。"""
 
 from __future__ import annotations
 
@@ -178,19 +178,110 @@ class BackendProcess:
 
 
 class DesktopController:
-    """串行管理本窗口所属的后端，旧进程退出通知不能覆盖新实例的界面。"""
+    """串行管理同级机器人和智能体，旧进程退出通知不能覆盖新实例的界面。"""
 
     def __init__(
         self, directory: Path, command: list[str], show_status: Callable[[str], None],
-        open_url: Callable[[str], None],
+        open_url: Callable[[str], None], *, agent_command: list[str] | None = None,
     ) -> None:
         """注入窗口操作，进程管理不依赖原生 GUI，便于验证实际子进程生命周期。"""
         self.directory, self.command = directory, command
         self.show_status, self.open_url = show_status, open_url
         self.closed = threading.Event()
         self.backend: BackendProcess | None = None
+        self.agent: BackendProcess | None = None
+        self.agent_command = agent_command
         self.on_napcat_login: Callable[[BackendProcess], None] | None = None
         self._operation = threading.Lock()
+
+    def _start_agent(self) -> None:
+        """调用方持有操作锁，智能体与机器人是同级进程，分别拥有退出管道和Job。"""
+        if self.agent_command is None:
+            return
+        if (self.agent is not None and self.agent.process is not None
+                and self.agent.process.poll() is None and self.agent.url):
+            return
+        self.show_status("正在启动独立智能体服务…")
+        agent = BackendProcess(
+            self.agent_command, self.directory, self.directory / "logs" / "desktop-agent.log",
+            desktop_handshake=(sys.platform == "win32"
+                               and "--desktop-agent-child" in self.agent_command),
+        )
+        self.agent = agent
+        try:
+            agent.start()
+            agent.wait_ready(on_status=lambda stage: self.show_status(
+                f"正在启动独立智能体服务…\n{stage}"), cancelled=self.closed)
+        except (OSError, RuntimeError) as error:
+            agent.stop()
+            # RuntimeError 来自私有脱敏通道；操作系统异常可能含路径，统一显示日志入口。
+            detail = str(error) if isinstance(error, RuntimeError) else "无法创建服务进程。"
+            raise RuntimeError(
+                f"智能体服务启动失败：{detail}\n详情：logs/desktop-agent.log"
+            ) from None
+        if not self.closed.is_set():
+            threading.Thread(target=self._watch_agent, args=(agent,), daemon=True).start()
+
+    def _open_agent(self) -> bool:
+        """只访问本窗口所属且仍存活的智能体地址，不能跳转到其他实例。"""
+        agent = self.agent
+        if (not self.closed.is_set() and agent is not None and agent.url
+                and agent.process is not None and agent.process.poll() is None):
+            self.open_url(agent.url)
+            return True
+        return False
+
+    def show_agent(self) -> None:
+        """原生菜单切换工作台，不通过网页开放通用进程控制。"""
+        with self._operation:
+            if not self.closed.is_set() and not self._open_agent():
+                self.show_status("智能体服务未运行，请使用“服务 → 重启智能体服务”。")
+
+    def show_robot(self) -> None:
+        """停止机器人后保留桌面入口，用户可显式恢复服务。"""
+        with self._operation:
+            if self.closed.is_set():
+                return
+            backend = self.backend
+            if (backend and backend.url and backend.process
+                    and backend.process.poll() is None):
+                self.open_url(backend.url)
+            else:
+                self.show_status("机器人服务已停止，可从服务菜单重启后端或切换智能体工作台。")
+
+    def stop_robot(self) -> None:
+        """只回收机器人及其QQ子进程，智能体继续执行且保持原PID。"""
+        with self._operation:
+            if self.closed.is_set():
+                return
+            backend, self.backend = self.backend, None
+            if backend is not None:
+                backend.stop()
+            if not self._open_agent():
+                self.show_status("机器人服务已停止，智能体服务未运行。")
+
+    def restart_agent(self) -> None:
+        """独立重启智能体，机器人连接不随之重建；失败明确留在桌面状态页。"""
+        with self._operation:
+            if self.closed.is_set():
+                return
+            old, self.agent = self.agent, None
+            if old is not None:
+                old.stop()
+            try:
+                self._start_agent()
+                self._open_agent()
+            except RuntimeError as error:
+                if not self.closed.is_set():
+                    self.show_status(str(error))
+
+    def _watch_agent(self, agent: BackendProcess) -> None:
+        """智能体意外退出明确报告，不能让机器人仍在线掩盖自主循环已停止。"""
+        agent.finished.wait()
+        with self._operation:
+            if not self.closed.is_set() and self.agent is agent:
+                self.show_status("智能体服务已停止，请使用“服务 → 重启智能体服务”。\n"
+                                 "详情：logs/desktop-agent.log")
 
     def restart(self, port: int | None = None) -> None:
         """先验证和保存新端口，再停止旧后端，整个交接只允许一个操作进行。"""
@@ -200,6 +291,12 @@ class DesktopController:
             raise ValueError("后端正在启动或重启，请稍后再试。")
         try:
             if self.closed.is_set():
+                return
+            try:
+                self._start_agent()
+            except RuntimeError as error:
+                if not self.closed.is_set():
+                    self.show_status(str(error))
                 return
             if port is not None:
                 host, port = connection_settings(self.directory, port_override=port)
@@ -213,13 +310,16 @@ class DesktopController:
                     check_port_available(host, port)
                 save_port(self.directory, port)
             self.show_status("正在重启后端…" if self.backend else "正在启动服务…")
-            if self.backend is not None:
-                self.backend.stop()
+            old, self.backend = self.backend, None
+            if old is not None:
+                old.stop()
             if self.closed.is_set():
                 return
             backend = BackendProcess(
                 self.command, self.directory, self.directory / "logs" / "desktop-backend.log",
-                desktop_handshake=sys.platform == "win32" and "--desktop-child" in self.command,
+                desktop_handshake=sys.platform == "win32" and any(
+                    flag in self.command for flag in ("--desktop-child", "--desktop-managed-child")
+                ),
             )
             self.backend = backend
             if self.on_napcat_login is not None:
@@ -249,14 +349,20 @@ class DesktopController:
         backend.finished.wait()
         with self._operation:
             if not self.closed.is_set() and self.backend is backend:
-                self.show_status("后端已停止，可通过“服务”菜单重新启动。\n详情：logs/desktop-backend.log")
+                if not self._open_agent():
+                    self.show_status("后端已停止，可通过“服务”菜单重新启动。\n"
+                                     "详情：logs/desktop-backend.log")
 
     def stop(self) -> None:
-        """先取消等待再串行停止进程，避免关窗与重启竞争留下后台服务。"""
+        """退出桌面才统一停止两个同级进程，任一停止失败也必须回收另一个。"""
         self.closed.set()
         with self._operation:
-            if self.backend is not None:
-                self.backend.stop()
+            try:
+                if self.backend is not None:
+                    self.backend.stop()
+            finally:
+                if self.agent is not None:
+                    self.agent.stop()
 
 
 def serve(app: Any, host: str, port: int, *, napcat: Any = None) -> None:
@@ -273,7 +379,8 @@ def serve(app: Any, host: str, port: int, *, napcat: Any = None) -> None:
                 address = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
                 if ":" in address:
                     address = f"[{address}]"
-                url = f"http://{address}:{port}/"
+                actual_port = (self.servers[0].sockets[0].getsockname()[1] if port == 0 else port)
+                url = f"http://{address}:{actual_port}/"
                 print(f"{_READY}{url}", flush=True)
                 if napcat is not None:
                     app.state.napcat_backend_url = url
@@ -295,8 +402,8 @@ def serve(app: Any, host: str, port: int, *, napcat: Any = None) -> None:
     server.run()
 
 
-def run_backend() -> int:
-    """全新安装先生成本地默认配置；已有部署读取数据库中的权威运行值。"""
+def run_backend(*, autonomy: bool = False, external_autonomy: bool = False) -> int:
+    """两个桌面子进程共用首次初始化；智能体先启动，机器人禁用重复循环。"""
     # 冻结解释器可能忽略 PYTHONIOENCODING，明确匹配父进程的 UTF-8 日志解码。
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     sys.stderr.reconfigure(encoding="utf-8", line_buffering=True)
@@ -328,6 +435,13 @@ def run_backend() -> int:
     except (ValueError, SettingsError) as exc:
         print(_ERROR + json.dumps(describe_config_error(exc)), flush=True)
         return 1
+    if autonomy:
+        from agent_bot.autonomy.host import create_host
+
+        print(_STAGE + json.dumps("启动独立智能体和任务循环"), flush=True)
+        # 系统分配本机空闲端口，监听完成后通过私有就绪管道告知桌面，不改写机器人PORT。
+        serve(create_host(local_only=False), "127.0.0.1", 0)
+        return 0
     print(_STAGE + json.dumps("装配机器人和管理接口"), flush=True)
     from dataclasses import asdict
 
@@ -343,6 +457,7 @@ def run_backend() -> int:
 
     napcat.on_status = notify_napcat
     app = create_application(stored, admin, napcat=napcat)
+    app.state.runtime.autonomy_enabled = not external_autonomy
 
     def request_login() -> None:
         """插件只发送固定后台打开意图，URL 和密钥由所属父进程处理。"""
@@ -382,7 +497,7 @@ def status_page(message: str) -> str:
 
 
 def main() -> int:
-    """桌面仅保留服务菜单；QQ 插件通过私有通知请求所属登录窗口。"""
+    """一次启动托管两个服务及原生升级，QQ 插件通过私有通知请求所属登录窗口。"""
     import webview
     from webview.menu import Menu, MenuAction
 
@@ -394,10 +509,11 @@ def main() -> int:
 
     directory = prepare_directory()
     command = (
-        [str(directory / "taobot-cli.exe"), "--desktop-child"]
+        [str(directory / "taobot-cli.exe"), "--desktop-managed-child"]
         if getattr(sys, "frozen", False)
-        else [sys.executable, "-m", "agent_bot.desktop", "--desktop-child"]
+        else [sys.executable, "-m", "agent_bot.desktop", "--desktop-managed-child"]
     )
+    agent_command = [*command[:-1], "--desktop-agent-child"]
     window = webview.create_window(
         "taobot", html=status_page("正在启动服务…"), width=1280, height=860,
         min_size=(800, 600), text_select=True,
@@ -408,7 +524,11 @@ def main() -> int:
         if not controller.closed.is_set():
             window.load_html(status_page(message))
 
-    controller = DesktopController(directory, command, show_status, window.load_url)
+    controller = DesktopController(
+        directory, command, show_status, window.load_url, agent_command=agent_command,
+    )
+    update_operation = threading.Lock()
+    update_installer: subprocess.Popen[bytes] | None = None
     def open_plugin_login(backend: BackendProcess) -> None:
         """忽略旧后端通知，关窗或重启期间禁止打开失去归属的后台。"""
         from agent_bot.napcat.desktop_ui import NapCatDesktopState, open_login
@@ -455,11 +575,32 @@ def main() -> int:
             if not controller.closed.is_set():
                 show_error(window, "端口保存失败，请检查启动配置文件的写入权限。")
 
+    def check_updates() -> None:
+        """原生更新窗口不开放 JS 桥接；重复点击仅保留本窗口的一次升级流程。"""
+        nonlocal update_installer
+
+        from agent_bot.desktop_updates import update_dialog
+
+        if controller.closed.is_set() or not update_operation.acquire(blocking=False):
+            return
+        try:
+            if update_installer is not None and update_installer.poll() is None:
+                show_error(window, "升级安装器仍在运行，请先完成或取消安装。")
+                return
+            update_installer = update_dialog(window, directory)
+        finally:
+            update_operation.release()
+
     try:
         # 明确使用现代内核，避免退回不支持 React 管理页面的旧 IE 内核。
         webview.start(restart, gui="edgechromium", private_mode=True, menu=[
             Menu("服务", [
                 MenuAction("重启后端", restart), MenuAction("修改端口…", change_port),
+                MenuAction("停止机器人服务(保留智能体)", controller.stop_robot),
+                MenuAction("机器人管理", controller.show_robot),
+                MenuAction("智能体工作台", controller.show_agent),
+                MenuAction("重启智能体服务", controller.restart_agent),
+                MenuAction("检查更新…", check_updates),
             ]),
         ])
     finally:
@@ -469,4 +610,10 @@ def main() -> int:
 
 if __name__ == "__main__":
     prepare_directory()
-    raise SystemExit(run_backend() if sys.argv[1:] == ["--desktop-child"] else main())
+    if sys.argv[1:] in (["--desktop-child"], ["--desktop-managed-child"],
+                       ["--desktop-agent-child"]):
+        raise SystemExit(run_backend(
+            autonomy=sys.argv[1] == "--desktop-agent-child",
+            external_autonomy=sys.argv[1] == "--desktop-managed-child",
+        ))
+    raise SystemExit(main())

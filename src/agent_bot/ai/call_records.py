@@ -10,7 +10,13 @@ from typing import Any, Literal
 from pydantic import Field
 
 from agent_bot.agent.contracts import StepView
-from agent_bot.ai.call_origin import auto_speak_call, command_call
+from agent_bot.ai.call_origin import (
+    auto_speak_call,
+    automatic_decision_action,
+    autonomy_call,
+    command_call,
+    failure_parent_request,
+)
 from agent_bot.ai.contracts import AiModel, Page, TokenUsage
 from agent_bot.ai.database import AiDatabase, page_limit, query, sql_columns
 from agent_bot.ai.errors import AiError
@@ -105,21 +111,34 @@ def source_record_time(value: datetime | str) -> datetime:
     return stamp.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def python_record(row, type, context=None):
-    """归档输入输出及分类，普通调用同时保留取代旧执行表的原始 UTC 微秒。"""
+def python_record(row, type, context=None, *, knowledge_review_enabled=False):
+    """归档输入输出及分类，可选标记终态供后台判断知识价值，决策调用不再触发判断。"""
     data = {
         key: json_value(row[key]) if key in {"usage", "revisions"} else row[key]
         for key in ("usage", "revisions", "configured_model", "backend", "entry", "error_code")
         if key in row
     }
     is_decision = auto_speak_call.get()
-    if is_decision:
+    if action := automatic_decision_action.get():
+        # 共用模型不代表共用业务分类；回复选择仍属于发言决策，不能混入任务筛选。
+        reply_decision = action in {"auto_reply", "auto_speak"}
+        if reply_decision:
+            type = "auto_speak"
+            data["decision_backend"] = "llm"
+        data.update(system_kind="auto_speak" if reply_decision else "command",
+                    call_origin="automatic_decision", decision_action=action)
+    elif is_decision:
         # 单次群聊决策沿用普通调用归档，系统分类不混入普通对话分页。
         type = "auto_speak"
         data.update(system_kind="auto_speak", decision_backend="llm")
+    elif autonomy_call.get():
+        # 沿用已建索引的系统指令分类，额外来源标记区分后台循环与真人指令。
+        data.update(system_kind="command", call_origin="autonomy")
     elif command_call.get():
         data["system_kind"] = "command"
-    return bounded_record(
+    if parent := failure_parent_request.get():
+        data.update(call_origin="failure_explanation", parent_request_id=parent)
+    result = bounded_record(
         {
             "session_Id": row["session_id"],
             "content": row["prompt"],
@@ -142,6 +161,11 @@ def python_record(row, type, context=None):
                if type in {"ordinary", "auto_speak"} else {}),
         }
     )
+    if (knowledge_review_enabled and not automatic_decision_action.get()
+            and row['status'] in {'completed', 'failed'}):
+        # 标记放在有界记录最外层，超长正文的兼容包装不能使待收录状态丢失。
+        result['data']['knowledge_review'] = {'status': 'pending'}
+    return result
 
 
 def decision_record(row):
@@ -250,6 +274,7 @@ class CallDetail(CallSummary):
     data: Any = None
     request_context: Any = None
     tool_steps: list[StepView] = Field(default_factory=list)
+    related_records: list["CallDetail"] = Field(default_factory=list)
 
 
 class CallStatistics(AiModel):
@@ -285,7 +310,9 @@ def _call_conditions(
     }:
         raise AiError("AI_INVALID_PAGE", status_code=422)
     filters = [type, session_id, status, category, system_kind]
-    conditions, args = [], []
+    # 子调用仍独立保存用量，列表按原任务展示；关联详情不受此筛选限制。
+    conditions = ["is_failure_explanation=0"]
+    args = []
     for field, value in zip(("type", "session_Id", "status"), filters[:3], strict=True):
         if value is not None:
             conditions.append(f"`{field}`=%s")
@@ -499,41 +526,101 @@ class CallRecordStore(AiDatabase):
 
         return await self.run(write, write=True)
 
-    async def get_call(self, id: int):
-        """详情提供用量及脱敏工具负载，内部 UTC 字段不改变已有接口契约。"""
+    async def record_failure(
+        self, session_id: str, request_id: str, prompt: str, *, error_code: str,
+        error_type: str, completed_tool_calls: int, request_context: dict,
+    ) -> None:
+        """保留原响应并注明宿主失败，准备阶段无模型记录时也建立独立失败归档。"""
+        failure = {"error_code": error_code, "error_type": error_type,
+                   "completed_tool_calls": completed_tool_calls, "stage": "conversation"}
+
+        def write(connection):
+            """原请求与失败说明分别归档，不覆盖原文、模型快照、工具步骤和用量。"""
+            row = query(connection,
+                f"SELECT * FROM {_TABLE} WHERE session_Id=%s AND request_id=%s "
+                "ORDER BY id DESC LIMIT 1 FOR UPDATE", (session_id, request_id), one=True)
+            if row is not None:
+                data = json_value(row["data"]) or {}
+                data["failure"] = failure
+                data["error_code"] = error_code
+                with connection.cursor() as cursor:
+                    cursor.execute(f"UPDATE {_TABLE} SET status='failed',data=%s WHERE id=%s",
+                                   (json.dumps(data, ensure_ascii=False), row["id"]))
+                return
+            insert_record(connection, bounded_record({
+                "session_Id": session_id, "request_id": request_id, "content": prompt,
+                "replay_context": "", "create_time": call_record_time(datetime.now(timezone.utc)),
+                "duration": None, "model": None, "type": "agent", "status": "failed",
+                "source": "python:agent_bot_qq_failure", "execution_id": None,
+                "source_id": hashlib.sha256(f"{session_id}:{request_id}".encode()).hexdigest(),
+                "user_certificate": None, "data": {"failure": failure, "error_code": error_code},
+                "request_context": sanitize_context(request_context),
+            }))
+
+        await self.run(write, write=True)
+
+    async def get_call(self, id: int, *, include_related: bool = True):
+        """单次事务批量读取详情、关联调用与工具步骤，仅按同会话请求身份关联。"""
         columns = sql_columns(set(CallDetail.model_fields) - {
-            "tool_steps", "system_kind", "usage", "provider_name",
+            "tool_steps", "system_kind", "usage", "provider_name", "related_records",
         })
 
         def read(connection):
-            """同一数据库快照读取详情及当前模型目录，避免跨刷新混合身份。"""
+            """关联记录共用快照和目录查询，正文解析在线程内完成，避免阻塞事件循环。"""
+            projection = (
+                f"{columns}, {_SYSTEM_KIND} AS system_kind, {_usage_columns()}, {_MODEL_METADATA}"
+            )
             row = query(
                 connection,
-                f"SELECT {columns}, {_SYSTEM_KIND} AS system_kind, {_usage_columns()}, "
-                f"{_MODEL_METADATA} FROM {_TABLE} WHERE id=%s",
+                f"SELECT {projection} FROM {_TABLE} WHERE id=%s",
                 (id,), one=True,
             )
-            return _add_provider_names(connection, [row])[0] if row else None
+            if row is None:
+                raise AiError("AI_RECORD_NOT_FOUND", status_code=404)
+            row["data"] = json_value(row["data"])
+            peers = []
+            if include_related and row["request_id"] and row["session_Id"]:
+                data = row["data"] if isinstance(row["data"], dict) else {}
+                parent = data.get("parent_request_id") or row["request_id"]
+                peers = query(
+                    connection,
+                    f"SELECT {projection} FROM {_TABLE} WHERE session_Id=%s "
+                    "AND request_id IN (%s,%s) AND id<>%s ORDER BY create_time,id",
+                    (row["session_Id"], parent, f"{parent[:120]}-failure", id),
+                )
+            rows = _add_provider_names(connection, [row, *peers])
+            executions = {
+                item["execution_id"] for item in rows
+                if item["source"] == "python:agent_bot_agent_run" and item["execution_id"]
+            }
+            tool_steps: dict[str, list[StepView]] = {key: [] for key in executions}
+            if executions:
+                steps = query(
+                    connection,
+                    "SELECT * FROM agent_bot_agent_step WHERE execution_id IN ("
+                    + ",".join("%s" for _ in executions)
+                    + ") AND kind IN ('tool_start','tool_result') ORDER BY execution_id,sequence",
+                    tuple(executions),
+                )
+                for step in steps:
+                    tool_steps[step["execution_id"]].append(StepView.model_validate({
+                        key: sanitize_context(json_value(value))
+                        if key in {"arguments", "result"} else value
+                        for key, value in step.items()
+                    }))
+            for item in rows:
+                item["usage"] = _usage_from_row(item)
+                for key in ("data", "request_context"):
+                    item[key] = json_value(item[key])
+                # 执行 ID 可能来自历史导入，只有 Agent 来源才能附带其工具步骤。
+                item["tool_steps"] = (
+                    tool_steps.get(item["execution_id"], [])
+                    if item["source"] == "python:agent_bot_agent_run" else []
+                )
+            row["related_records"] = peers
+            return CallDetail.model_validate(row)
 
-        row = await self.run(read)
-        if row is None:
-            raise AiError("AI_RECORD_NOT_FOUND", status_code=404)
-        row["usage"] = _usage_from_row(row)
-        for key in ("data", "request_context"):
-            row[key] = json_value(row[key])
-        if row["source"] == "python:agent_bot_agent_run" and row.get("execution_id"):
-            steps = await self.run(lambda c: query(
-                c,
-                "SELECT * FROM agent_bot_agent_step WHERE execution_id=%s "
-                "AND kind IN ('tool_start','tool_result') ORDER BY sequence",
-                (row["execution_id"],),
-            ))
-            row["tool_steps"] = [StepView.model_validate({
-                key: sanitize_context(json_value(value))
-                if key in {"arguments", "result"} else value
-                for key, value in step.items()
-            }) for step in steps]
-        return CallDetail.model_validate(row)
+        return await self.run(read)
 
     async def count_calls(
         self, *, type: CallType | None = None, session_id: str | None = None,

@@ -229,6 +229,8 @@ async def test_model_failure_explanation_cannot_infer_missing_tools_from_isolate
     assert "已知故障是模型回答格式无效" in instruction
     assert "不能据此声称原任务没有工具" in instruction
     assert chat.calls[0].use_agent
+    assert chat.calls[0].request_id == "failed-desktop-failure"
+    assert reply.request_id == "failed-desktop"
 
 
 @pytest.mark.parametrize("result,expected", [

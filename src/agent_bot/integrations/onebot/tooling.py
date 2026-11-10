@@ -86,6 +86,7 @@ class ChatToolSessionManager:
         plugin_tools_provider: Callable[[], Sequence[ChatToolName]] = lambda: (),
         bot_config_tools_provider: Callable[[], BotConfigTools | None] = lambda: None,
         file_sender: Callable[..., Awaitable[object]] | None = None,
+        automatic_decision_provider: Callable[[], object | None] = lambda: None,
     ) -> None:
         """保存实时依赖；配置工具只借用宿主明确注入的配置服务。"""
 
@@ -104,6 +105,7 @@ class ChatToolSessionManager:
         self._plugin_tools_provider = plugin_tools_provider
         self._bot_config_tools_provider = bot_config_tools_provider
         self._file_sender = file_sender
+        self._automatic_decision_provider = automatic_decision_provider
 
     def available_tools(self, event: MessageEvent) -> tuple[ChatToolName, ...]:
         """真人可查询配置，修改配置、宿主能力及 B站写工具仅授予超级用户。"""
@@ -415,4 +417,5 @@ class ChatToolSessionManager:
             ),
             deadline_at=context.deadline_at,
             semantic_search=semantic_search,
+            automatic_decision=self._automatic_decision_provider(),
         )

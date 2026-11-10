@@ -12,6 +12,29 @@ from agent_bot.services.workflows import (
 )
 
 H3_TYPES = {"MiniMaxH3ReferenceToVideo", "MiniMaxH3ImageToVideo"}
+H3_FPS = 24
+H3_MIN_DURATION_SECONDS = 5
+H3_MAX_DURATION_SECONDS = 15
+H3_FRAME_STRIDE = 17
+H3_FRAME_OFFSET = 5
+
+
+def h3_frame_count(duration_seconds: int) -> int:
+    """把受控秒数向上对齐到 H3 的 17n+5 帧网格。"""
+
+    if (
+        isinstance(duration_seconds, bool)
+        or not isinstance(duration_seconds, int)
+        or not H3_MIN_DURATION_SECONDS <= duration_seconds <= H3_MAX_DURATION_SECONDS
+    ):
+        raise WorkflowValidationError(
+            "H3 duration must be an integer between 5 and 15 seconds"
+        )
+    requested_frames = duration_seconds * H3_FPS
+    return (
+        (requested_frames - H3_FRAME_OFFSET + H3_FRAME_STRIDE - 1)
+        // H3_FRAME_STRIDE
+    ) * H3_FRAME_STRIDE + H3_FRAME_OFFSET
 
 
 def _validate_refinement(api: dict, encoders: list[str], samplers: list[str]) -> tuple[str, str]:

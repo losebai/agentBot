@@ -73,7 +73,7 @@ def test_cli_entry_does_not_import_gui(tmp_path):
         capture_output=True, text=True, encoding="utf-8", timeout=20,
     )
     assert result.returncode == 0, result.stderr
-    assert "database init" in result.stdout
+    assert "database (db) init/upgrade" in result.stdout
 
 
 def test_startup_failure_reports_safe_detail_and_last_stage(tmp_path):

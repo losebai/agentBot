@@ -731,6 +731,11 @@ CREATE TABLE IF NOT EXISTS agent_bot_call_record (
     OR SUBSTR(session_Id, -15) = ':quoted-summary'
     OR (SUBSTR(request_id, 1, 9) = 'qq-reply-' AND SUBSTR(content, 1, 1) = '/')
   ) THEN 'command' ELSE NULL END
+  ) VIRTUAL,
+  -- 是否为独立失败说明子调用；列表隐藏，原调用详情保留关联，由索引维护筛选值。
+  is_failure_explanation INTEGER GENERATED ALWAYS AS (
+  CASE WHEN COALESCE(JSON_EXTRACT(data, '$.call_origin'), '')
+    IN ('failure_explanation', '"failure_explanation"') THEN 1 ELSE 0 END
   ) VIRTUAL
 );
 -- 来源内唯一，重复导入不得覆盖新记录。
@@ -744,6 +749,11 @@ CREATE INDEX IF NOT EXISTS idx_call_status ON agent_bot_call_record(status, crea
 CREATE INDEX IF NOT EXISTS idx_call_time ON agent_bot_call_record(create_time, id);
 -- 分类前缀用于精确计数，时间和主键用于分类后的稳定分页，避免解析归档 JSON。
 CREATE INDEX IF NOT EXISTS idx_call_system_time ON agent_bot_call_record(system_kind, create_time, id);
+-- 可见性与分类支持覆盖索引计数和稳定分页，不解析历史大 JSON。
+CREATE INDEX IF NOT EXISTS idx_call_visible_system_time ON agent_bot_call_record
+(is_failure_explanation, system_kind, create_time, id);
+-- 同会话请求身份精确定位原调用与失败说明，不扫描整个会话或跨会话关联。
+CREATE INDEX IF NOT EXISTS idx_call_session_request ON agent_bot_call_record(session_Id, request_id);
 
 
 -- 可选本地队列结构同步；运行时默认使用独立 data/queue.sqlite3。

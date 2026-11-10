@@ -374,6 +374,73 @@ async def test_model_markup_pollution_fails_after_one_retry():
     assert len(attempts) == 2
 
 
+async def test_material_reference_without_read_is_corrected_once() -> None:
+    """正文照抄素材占位符时要求真实读取，不能只发送看起来像有图片的文字。"""
+    from agent_bot.agent.graph import build_agent_graph
+    from agent_bot.agent.tools.langchain import LangChainTools
+
+    attempts: list[AgentModelCall] = []
+    marker = "[图片 素材ID=" + "a" * 32 + " 名称=旧图.png]"
+
+    class Provider:
+        """首轮照抄历史标记，收到纠正后给出不含伪附件的正文。"""
+
+        async def stream_turn(self, call: AgentModelCall) -> AsyncIterator[ModelEvent]:
+            attempts.append(call)
+            text = marker if len(attempts) == 1 else "这些图片还没有重新发送。"
+            yield ModelEvent(kind="text_delta", delta=text)
+            yield ModelEvent(kind="turn_end", turn=ModelTurn(content=text, model="actual"))
+
+    bound = BoundTools((
+        ToolDefinition(name="material_get", source="builtin", input_schema={"type": "object"}),
+    ), {"material_get": lambda call: None})
+    graph = build_agent_graph(Provider(), prepared(1), LangChainTools(bound))
+    events = [event async for event in graph.astream({}, stream_mode="custom")]
+
+    assert len(attempts) == 2 and not attempts[-1].final_only
+    assert "material_get" in attempts[-1].messages[-1].text
+    assert [event.code for event in events if event.kind == "warning"] == [
+        "AGENT_MATERIAL_REFERENCE_RETRIED",
+    ]
+    assert [event.delta for event in events if event.kind == "text_delta"][-1] == (
+        "这些图片还没有重新发送。"
+    )
+    assert events[-1].kind == "done"
+
+
+async def test_material_reference_repeated_after_retry_hard_fails() -> None:
+    """模型连续两次把素材记录标记当附件时停止发送，不能删标记后冒充成功。"""
+    from agent_bot.agent.errors import AgentError
+    from agent_bot.agent.graph import build_agent_graph
+    from agent_bot.agent.tools.langchain import LangChainTools
+
+    attempts: list[AgentModelCall] = []
+    text = "[图片 素材ID=" + "b" * 32 + " 名称=旧图.png]图片都在这儿"
+
+    class Provider:
+        """忽略定向纠错并重复输出内部占位符。"""
+
+        async def stream_turn(self, call: AgentModelCall) -> AsyncIterator[ModelEvent]:
+            attempts.append(call)
+            yield ModelEvent(kind="text_delta", delta=text)
+            yield ModelEvent(kind="turn_end", turn=ModelTurn(content=text, model="actual"))
+
+    bound = BoundTools((
+        ToolDefinition(name="material_get", source="builtin", input_schema={"type": "object"}),
+    ), {"material_get": lambda call: None})
+    graph = build_agent_graph(Provider(), prepared(1), LangChainTools(bound))
+    events = []
+    with pytest.raises(AgentError, match="AGENT_MODEL_RESPONSE_INVALID"):
+        async for event in graph.astream({}, stream_mode="custom"):
+            events.append(event)
+
+    assert len(attempts) == 2
+    assert [event.code for event in events if event.kind == "warning"] == [
+        "AGENT_MATERIAL_REFERENCE_RETRIED",
+    ]
+    assert not any(event.kind == "done" for event in events)
+
+
 async def test_model_markup_pollution_with_plain_prefix_still_fails_after_retry():
     """纠正无效时，即使有进度正文也不能把未完成的工具任务归档为成功。"""
     from agent_bot.agent.errors import AgentError

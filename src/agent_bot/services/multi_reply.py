@@ -13,6 +13,15 @@ DEFAULT_MULTI_REPLY_PROMPT = (
     "按自然聊天语义决定是否分成多条消息；简短回答只用一条，不为凑数拆句。"
     "每条应表达完整意思，不拆断代码块、引用或列表，不重复内容，不输出内部过程。"
 )
+# 历史占位符会在正文清理时剥离；生成阶段必须说明真正的附件投递入口。
+_MATERIAL_DELIVERY_PROMPT = (
+    "\n[QQ 历史素材投递规则]\n"
+    "历史中的[图片 素材ID=… 名称=…]和[文件 素材ID=… 名称=…]是记录标记，"
+    "不是可发送附件，不要复制到最终正文。material_search只检索元数据，不会发送。"
+    "用户要看或重发已有图片时，须在授权范围内查到真实ID后逐张调用material_get，"
+    "图片才会进入当前回复的发送队列；发送原文件使用已授权的file_send。"
+    "工具未调用成功时不能声称已发出；加入队列也不等于平台确认送达。"
+)
 PLAIN_REPLY_PROMPT = (
     "[QQ 单条回复协议]\n"
     "本轮最终聊天回复直接输出可发送的正文，以本轮协议为准。"
@@ -20,11 +29,11 @@ PLAIN_REPLY_PROMPT = (
     "唯一例外：决定不回复时只输出 []，表示沉默；不要用空白或空字符串代替。"
     "正文中必要的引用、代码和用户要求展示的数据格式照常保留。"
     "工具调用仍使用原生工具协议，不把工具参数写成最终回复。"
-)
+) + _MATERIAL_DELIVERY_PROMPT
 
 
 def build_multi_reply_prompt(config: "RuntimeConfig") -> str:
-    """自定义表达规则之后固定传输协议，避免编辑提示词意外取消校验约束。"""
+    """在表达规则后固定正文和素材投递协议，避免历史标记冒充真实附件。"""
     return (
         f"{config.chat_multi_reply_prompt}\n\n"
         "[QQ 多条回复协议]\n"
@@ -34,7 +43,7 @@ def build_multi_reply_prompt(config: "RuntimeConfig") -> str:
         "决定不回复时只输出空数组 []，表示沉默，不生成空字符串消息。"
         "数组之外不得输出说明、Markdown 代码块围栏或其他文字。"
         "工具调用保持原工具协议；该数组不是工具参数，不要把工具轮的解释当成最终回复。"
-    )
+    ) + _MATERIAL_DELIVERY_PROMPT
 
 
 def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:

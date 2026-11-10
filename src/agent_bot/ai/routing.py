@@ -143,6 +143,7 @@ class RoutingAiClient:
         web_search_max_steps: int | None = None,
         media_service=None,
         job_service=None,
+        automatic_decision=None,
         legacy_system_prompt: str | None = None,
     ) -> None:
         """服务随运行时快照更新，媒体存储由进程负责释放。"""
@@ -153,6 +154,7 @@ class RoutingAiClient:
         self.agent_max_steps, self.web_search_max_steps = agent_max_steps, web_search_max_steps
         self.media_service = media_service
         self.job_service = job_service
+        self.automatic_decision = automatic_decision
         self.legacy_system_prompt = legacy_system_prompt
 
     async def current_system_prompt(self) -> str | None:

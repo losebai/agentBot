@@ -17,6 +17,68 @@ const snapshot = {
 };
 
 describe('配置编辑', () => {
+  it('知识收录可独立开启，保存时不顺带开启动作总决策', async () => {
+    let submitted: unknown;
+    const fields = [
+      { name: 'chat_auto_decision_enabled', description: '统一自动决策总开关', kind: 'boolean', value: false },
+      { name: 'chat_auto_decision_knowledge_enabled', description: '启用知识收录判断', kind: 'boolean', value: false },
+      { name: 'chat_auto_decision_model', description: '统一自动决策模型', kind: 'string', value: 'model:1' },
+    ].map(field => ({ ...field, nullable: false, secret_is_set: false, restart_required: false }));
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).includes('/ai/models?')) return Response.json({ items: [], next_cursor: null });
+      if (init?.method === 'PATCH') submitted = JSON.parse(init.body);
+      return Response.json({ ...snapshot, fields });
+    }));
+    render(<Settings token="offline-token" />);
+    fireEvent.click(await screen.findByRole('button', { name: '自动决策' }));
+    fireEvent.click(await screen.findByLabelText('启用知识收录判断'));
+    expect(screen.getByLabelText('统一自动决策总开关')).not.toBeChecked();
+    expect(screen.getByText(/不控制回复、任务执行或人格变化/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(submitted).toEqual({ expected_revision: 1,
+      values: { chat_auto_decision_knowledge_enabled: true } }));
+  });
+
+  it('决策只在独立分类编辑，切换快速设置仍保留草稿和原回复提示词', async () => {
+    let submitted: unknown;
+    const fields = [
+      { name: 'chat_auto_decision_enabled', description: '统一自动决策总开关', kind: 'boolean', value: false },
+      { name: 'chat_auto_decision_model', description: '统一自动决策模型', kind: 'string', value: '' },
+      { name: 'chat_auto_decision_prompt', description: '统一自动决策提示词', kind: 'string', value: '总规则' },
+      { name: 'chat_auto_decision_timeout_seconds', description: '统一自动决策超时秒数', kind: 'number', value: 30 },
+      { name: 'chat_auto_speak_decision_backend', description: '自动发言决策后端', kind: 'string', value: 'llm' },
+      { name: 'chat_auto_speak_llm_prompt', description: '旧发言提示词', kind: 'string', value: '旧规则' },
+    ].map(field => ({ ...field, nullable: false, secret_is_set: false, restart_required: false }));
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).includes('/ai/models?')) return Response.json({ items: [{ id: 1,
+        reference: 'model:1', alias: '决策模型', enabled: true, provider_id: 1,
+        provider_name: '离线供应商', upstream_model: 'decision', revision: 1 }], next_cursor: null });
+      if (init?.method === 'PATCH') submitted = JSON.parse(init.body);
+      return Response.json({ ...snapshot, fields });
+    }));
+    render(<Settings token="offline-token" />);
+    fireEvent.click(await screen.findByRole('button', { name: '自动决策' }));
+    fireEvent.click(await screen.findByLabelText('统一自动决策总开关'));
+    await chooseSelect(screen.getByLabelText('统一自动决策模型'), 'decision');
+    expect(screen.queryByLabelText('统一自动决策提示词')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('统一自动决策超时秒数'), { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: '快速设置' }));
+    expect(screen.queryByLabelText('统一自动决策超时秒数')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('统一自动决策提示词')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '自动决策' }));
+    expect(await screen.findByLabelText('统一自动决策超时秒数')).toHaveValue(15);
+    fireEvent.click(screen.getByRole('button', { name: '自动回复设置' }));
+    const originalPrompt = screen.getByLabelText('旧发言提示词');
+    expect(originalPrompt).toHaveValue('旧规则');
+    fireEvent.change(originalPrompt, { target: { value: '保留之前的回复方式' } });
+    expect(screen.queryByLabelText('自动发言决策后端')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(submitted).toEqual({ expected_revision: 1, values: {
+      chat_auto_decision_enabled: true, chat_auto_decision_model: 'model:1',
+      chat_auto_speak_llm_prompt: '保留之前的回复方式', chat_auto_decision_timeout_seconds: 15,
+    } }));
+  });
+
   it('自动发言补充规则可留空并提示两种触发的消息来源', async () => {
     let submitted: unknown;
     const fields = [{ name: 'chat_auto_speak_prompt', description: '自动发言补充规则',
@@ -381,13 +443,13 @@ describe('配置编辑', () => {
     const navigation = screen.getByRole('navigation', { name: '机器人配置分类' });
     await within(navigation).findByRole('button', { name: 'QQ' });
     expect(within(navigation).getAllByRole('button').map(button => button.textContent)).toEqual([
-      '基础设置', 'LLM设置', '记忆设置', 'QQ', '自动回复设置', '游戏资讯设置', 'Comfy',
+      '快速设置', '自动决策', '基础设置', 'LLM设置', '记忆设置', 'QQ', '自动回复设置', '游戏资讯设置', 'Comfy',
     ]);
     expect(await screen.findByLabelText('最大会话数')).toBeInTheDocument();
     expect(screen.getByLabelText('新配置')).toBeInTheDocument();
     fireEvent.click(within(navigation).getByRole('button', { name: 'LLM设置' }));
     // 生图模型由模型供应商提供，应与其他模型一起配置。
-    for (const label of ['Agent 预设', '图片理解模型', '图片生成模型名称', '图片识别', '图片生成']) {
+    for (const label of ['角色 选择', '图片理解模型', '图片生成模型名称', '图片识别', '图片生成']) {
       expect(screen.getByLabelText(label)).toBeInTheDocument();
     }
     for (const label of ['会话记忆', '标签记忆', '历史保留轮数', '记忆压缩 Token']) {
@@ -397,7 +459,7 @@ describe('配置编辑', () => {
     for (const label of ['会话记忆', '标签记忆', '历史保留轮数', '记忆压缩 Token']) {
       expect(screen.getByLabelText(label)).toBeEnabled();
     }
-    expect(screen.queryByLabelText('Agent 预设')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('角色 选择')).not.toBeInTheDocument();
     fireEvent.click(within(navigation).getByRole('button', { name: 'QQ' }));
     for (const label of ['群成员 AT 工具', '群访问列表']) {
       expect(screen.getByLabelText(label)).toBeEnabled();

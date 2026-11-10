@@ -85,7 +85,7 @@ def build_runtime_state(
     sent_messages: SentMessageStore | None = None,
     session_delivery: SessionDeliveryStore | None = None,
 ) -> RuntimeState:
-    """复用统一仓库，并为每次配置快照绑定对应的触发方式和独立间隔。"""
+    """复用统一仓库，为每次配置快照绑定触发方式、上下文预算和压缩阈值。"""
 
     session_secret = config.chat_session_secret.get_secret_value()
     naraka_default_role_id = (
@@ -128,6 +128,8 @@ def build_runtime_state(
         max_history_chars=config.chat_history_max_chars,
         memory_enabled=config.chat_memory_enabled,
         max_memory_chars=config.chat_memory_max_chars,
+        max_context_chars=config.chat_llm_context_max_chars,
+        compression_threshold_percent=config.chat_llm_context_compression_threshold_percent,
     )
     conversation_store = (
         previous.conversation_store
@@ -169,6 +171,7 @@ def build_runtime_state(
         web_search_enabled=config.chat_web_search_enabled,
         memory_compression_max_tokens=config.chat_memory_compression_max_tokens,
         memory_compression_queue_capacity=config.chat_memory_compression_queue_capacity,
+        automatic_decision=ai_client.automatic_decision,
         sent_messages=sent_messages,
         session_delivery=session_delivery,
         session_secret=session_secret,
@@ -182,7 +185,9 @@ def build_runtime_state(
     if config.chat_auto_speak_enabled and not config.chat_active_actions_paused:
         assert config.chat_auto_speak_bot_id is not None
         decision_client: AutoSpeakDecisionClient
-        if config.chat_auto_speak_decision_backend == "llm":
+        if config.chat_auto_decision_enabled:
+            decision_client = ai_client.automatic_decision
+        elif config.chat_auto_speak_decision_backend == "llm":
             # 直接普通调用，不能经聊天路由注入 Agent 人设、工具或会话上下文。
             decision_client = LlmAutoSpeakDecisionService(
                 ai_client.python_service, model=config.chat_auto_speak_decision_model,
@@ -208,7 +213,8 @@ def build_runtime_state(
             bot_id=config.chat_auto_speak_bot_id.get_secret_value(),
             group_ids=config.chat_auto_speak_groups,
             trigger_mode=config.chat_auto_speak_trigger_mode,
-            decision_backend=config.chat_auto_speak_decision_backend,
+            decision_backend=("llm" if config.chat_auto_decision_enabled
+                              else config.chat_auto_speak_decision_backend),
             forward_user_name=config.chat_llm_forward_user_name,
             prompt=config.chat_auto_speak_prompt,
             system_prompt=config.chat_system_prompt,

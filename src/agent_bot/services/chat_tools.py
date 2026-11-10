@@ -78,6 +78,12 @@ from agent_bot.services.tool_operations import (
     ToolOperationConflict,
     ToolOperationStore,
 )
+from agent_bot.services.video_workflows import (
+    H3_FPS,
+    H3_MAX_DURATION_SECONDS,
+    H3_MIN_DURATION_SECONDS,
+    h3_frame_count,
+)
 from agent_bot.services.workflow_execution import (
     GeneratedWorkflowImage,
     WorkflowExecutionError,
@@ -116,7 +122,7 @@ class _WorkflowService(Protocol):
     async def prepare_request(
         self, *, workflow_key: str, positive_prompt: str, negative_prompt: str,
         image_urls: tuple[str, ...] = (), request_scope: str,
-        input_image: DownloadedImage | None = None,
+        input_image: DownloadedImage | None = None, duration_seconds: int | None = None,
     ) -> WorkflowImageRequest: ...
 
     async def generate(
@@ -127,6 +133,7 @@ class _WorkflowService(Protocol):
         negative_prompt: str,
         input_image: WorkflowInputImage | None = None,
         workflow_sha256: str | None = None,
+        duration_seconds: int | None = None,
     ) -> GeneratedWorkflowImage: ...
 
 
@@ -468,11 +475,21 @@ class WorkflowGenerateArguments(_StrictArguments):
 
 
 class WorkflowVideoArguments(_StrictArguments):
-    """H3 仅接受运动描述、工作流键和开始文案，不开放地址或负向字段。"""
+    """H3 仅接受运动描述、时长、工作流键和开始文案，不开放地址或负向字段。"""
 
     start_reply: str = Field(min_length=1, max_length=1000)
     workflow_key: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,127}$")
     positive_prompt: str = Field(min_length=1, max_length=2000)
+    duration_seconds: int = Field(
+        default=8,
+        ge=H3_MIN_DURATION_SECONDS,
+        le=H3_MAX_DURATION_SECONDS,
+        strict=True,
+        description=(
+            "用户要求的视频时长，单位秒，范围 5—15；未指定时使用 8 秒。"
+            "H3 会把实际帧数向上对齐到 17n+5 帧网格。"
+        ),
+    )
 
 
 class WorkflowTasksArguments(_StrictArguments):
@@ -720,13 +737,29 @@ async def _generate_local_workflow(
 ) -> object:
     """图片与视频共用额度；缺少原图在占用额度和副作用前拒绝，供模型明确重新选择。"""
 
+    duration_seconds: int | None = None
     if video:
-        arguments = {
-            **WorkflowVideoArguments.model_validate(arguments).model_dump(),
-            "negative_prompt": "",
-        }
-    parsed = WorkflowGenerateArguments.model_validate(arguments)
+        video_arguments = WorkflowVideoArguments.model_validate(arguments)
+        parsed = WorkflowGenerateArguments(
+            workflow_key=video_arguments.workflow_key,
+            positive_prompt=video_arguments.positive_prompt,
+            negative_prompt="",
+            start_reply=video_arguments.start_reply,
+        )
+        duration_seconds = video_arguments.duration_seconds
+        signature_data = video_arguments.model_dump_json().encode("utf-8")
+    else:
+        parsed = WorkflowGenerateArguments.model_validate(arguments)
+        signature_data = parsed.model_dump_json().encode("utf-8")
     tool = "local_workflow_generate_video" if video else "local_workflow_generate_image"
+    video_result_metadata: dict[str, object] = {}
+    if video:
+        frame_count = h3_frame_count(duration_seconds)
+        video_result_metadata = {
+            "requested_duration_seconds": duration_seconds,
+            "actual_duration_seconds": round(frame_count / H3_FPS, 3),
+            "frames": frame_count,
+        }
     if context.workflow_service is None or context.workflow_collector is None:
         raise ChatToolError("TEMPORARILY_UNAVAILABLE", "本地工作流未配置")
     workflow_key = parsed.workflow_key
@@ -738,7 +771,6 @@ async def _generate_local_workflow(
         raise ChatToolError("TEMPORARILY_UNAVAILABLE", "视频后台队列未配置")
     if summary.requires_image and not _has_unique_workflow_image(context):
         raise ChatToolError("WORKFLOW_INPUT_REQUIRED", WORKFLOW_INPUT_REQUIRED_MESSAGE)
-    signature_data = parsed.model_dump_json().encode("utf-8")
     if summary.requires_image:
         source_digest = hashlib.sha256(
             json.dumps(tuple(dict.fromkeys(
@@ -751,7 +783,9 @@ async def _generate_local_workflow(
     if cached is not None:
         if isinstance(cached, ImageTaskEffect):
             await context.restore_effect(cached)
-            return {"status": "queued", "task_id": cached.task_id}
+            return {
+                "status": "queued", "task_id": cached.task_id, **video_result_metadata,
+            }
         if video or not isinstance(cached, ImageEffect):
             raise ChatToolError("INVALID_RESULT", "持久化图片结果无效")
         await context.restore_effect(cached)
@@ -776,10 +810,14 @@ async def _generate_local_workflow(
             async with context.material_store.open_content(id, owner=owner) as file:
                 data = await finish_database_write(file.read)
             image_options["input_image"] = DownloadedImage(asset.mime_type, data)
+        duration_options = (
+            {"duration_seconds": duration_seconds} if video else {}
+        )
         request = await context.workflow_service.prepare_request(
             workflow_key=workflow_key, positive_prompt=parsed.positive_prompt,
             negative_prompt=parsed.negative_prompt, image_urls=context.image_urls,
             request_scope=context.workflow_request_scope,
+            **duration_options,
             **image_options,
         )
         if (request.input_image is not None) != summary.requires_image:
@@ -798,17 +836,19 @@ async def _generate_local_workflow(
             await context.complete_effect(
                 tool, signature, ImageTaskEffect(task_id=task_id),
             )
-            return {"status": "queued", "task_id": task_id}
+            return {"status": "queued", "task_id": task_id, **video_result_metadata}
         if request.workflow_sha256 is None:
             image = await context.workflow_service.generate(
                 workflow_key=workflow_key, positive_prompt=request.positive_prompt,
                 negative_prompt=request.negative_prompt,
+                **duration_options,
             )
         else:
             image = await context.workflow_service.generate(
                 workflow_key=workflow_key, positive_prompt=request.positive_prompt,
                 negative_prompt=request.negative_prompt, input_image=request.input_image,
                 workflow_sha256=request.workflow_sha256,
+                **duration_options,
             )
         image_index = await context.workflow_collector.add(image)
         await context.complete_effect(
@@ -837,6 +877,7 @@ async def _generate_local_workflow(
         "image_index": image_index,
         "media_type": image.media_type,
         "bytes": len(image.data),
+        **video_result_metadata,
     }
 
 
@@ -1029,6 +1070,9 @@ def build_chat_tool_registry() -> ChatToolRegistry:
                     "列出当前消息可用的本地图片与视频工作流及用途描述；"
                     "只有本次提供或引用唯一用户原图时才列出图生图、图生视频，无图仍可用固定底图。"
                     "生成前必须先调用本工具并依据描述选择可用的 workflow_key。"
+                    "画你自己或使用你的形象时，必须优先选择当前角色的专属参考工作流；"
+                    "角色卡、设定集和三视图选择支持对应画幅、文字及多视图的专用版本。"
+                    "用户明确指定工作流时遵从其选择；所需流程不可用时说明限制，不自行换成通用文生图。"
                 ),
                 input_schema=_StrictArguments.model_json_schema(),
                 handler=_local_workflow_list,
@@ -1040,6 +1084,9 @@ def build_chat_tool_registry() -> ChatToolRegistry:
                     "仅在当前用户向你提出生成请求时调用；对其他人的要求、提到你或引用图片不构成授权。"
                     "必须先调用 local_workflow_list，并显式传入与用户需求最匹配的 "
                     "workflow_key，不允许省略或回退默认工作流。"
+                    "画当前角色自身形象时优先用该角色的专属参考，不能仅在通用文生图中描述外貌代替。"
+                    "实际画幅以所选工作流配置为准，正向词写比例不会改变输出尺寸；"
+                    "角色卡所需的同一人物多表情、三视图及标题文字不得写进负向排除项。"
                     "需要原图的工作流只能在本次已提供或引用唯一原图时选择，不能在提示词中虚构输入图。"
                     "单次聊天请求最多生成一张图片，不允许重复提交已成功的任务。"
                     "收到 WORKFLOW_INPUT_REQUIRED 表示尚未提交，可重新查看列表并更正选择后调用。"
@@ -1060,6 +1107,8 @@ def build_chat_tool_registry() -> ChatToolRegistry:
                 description=(
                     "从唯一输入图片生成带声音的视频。先调用 local_workflow_list 选择 "
                     "image_to_video 工作流，将人物动作、镜头运动和环境声写入 positive_prompt。"
+                    "duration_seconds 必须按用户要求填写 5—15 秒，未指定时使用 8 秒；"
+                    "模型会向上对齐到 H3 帧网格。"
                     "仅在当前用户向你提出生成请求时调用；对其他人的要求、提到你或引用图片不构成授权。"
                     "start_reply 为开始制作的文案；每请求与图片生成共用一次额度。"
                     "后台完成后发送视频，不要重复调用或声称尚未完成的任务已完成。"

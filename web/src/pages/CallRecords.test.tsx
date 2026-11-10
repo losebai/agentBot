@@ -13,6 +13,18 @@ const record = {
     cached_tokens: 300, cache_prompt_tokens: 500 },
 };
 
+it('原调用详情单独展示知识判断结果和知识编号', async () => {
+  const detail = { ...record, data: { knowledge_review: {
+    status: 'accepted', knowledge_id: 42, reason: '包含可复用知识',
+  } } };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? { total: 1 } : String(url).includes('?') ? { items: [record], next_cursor: null } : detail)));
+  render(<CallRecords token="offline" />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  await waitFor(() => expect(screen.getByText(
+    '知识收录判断：已收录 · 知识 #42 · 包含可复用知识')).toBeVisible());
+});
+
 it.each(['conversation', 'system'] as const)('%s 列表和详情显示 Token 用量，缓存率按已上报的输入计算', async category => {
   vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
     ? { total: 1 } : String(url).includes('?') ? { items: [record], next_cursor: null } : record)));
@@ -60,26 +72,28 @@ it('数字页码可直接跳转，返回已读页复用缓存，刷新及更改�
     return Response.json({ items: [{ ...record, id: number }], next_cursor: 'more' });
   }));
   render(<CallRecords token="offline" />);
-  expect(await screen.findByText(/共 101 条/)).toBeVisible();
+  await waitFor(() => expect(screen.getByRole('status', { name: '分页信息' })).toHaveTextContent('共 101 条'));
   const first = requests.find(request => !request.pathname.endsWith('/count'))!;
-  expect(first.searchParams.get('limit')).toBe('20');
-  fireEvent.change(screen.getByRole('spinbutton', { name: '跳转页码' }), { target: { value: '6' } });
-  fireEvent.click(screen.getByRole('button', { name: '跳转' }));
+  expect(first.searchParams.get('limit')).toBe('10');
+  // 公共分页已统一到组件库，使用真实页码、跳页输入及每页条数控件。
+  const jumper = document.querySelector('.ant-pagination-options-quick-jumper input')!;
+  fireEvent.change(jumper, { target: { value: '6' } });
+  fireEvent.keyUp(jumper, { key: 'Enter', code: 'Enter', keyCode: 13 });
   await waitFor(() => expect(screen.getByText('#6')).toBeVisible());
-  fireEvent.click(screen.getByRole('button', { name: '第 1 页' }));
+  fireEvent.click(screen.getByTitle('1'));
   await waitFor(() => expect(screen.getByText('#1')).toBeVisible());
-  fireEvent.click(screen.getByRole('button', { name: '第 3 页' }));
+  fireEvent.click(screen.getByTitle('3'));
   await waitFor(() => expect(screen.getByText('#3')).toBeVisible());
   expect(requests.at(-1)?.searchParams.get('page')).toBe('3');
-  expect(screen.getByRole('button', { name: '第 3 页' })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByTitle('3')).toHaveClass('ant-pagination-item-active');
   const readRequests = requests.length;
-  fireEvent.click(screen.getByRole('button', { name: '第 1 页' }));
+  fireEvent.click(screen.getByTitle('1'));
   await waitFor(() => expect(screen.getByText('#1')).toBeVisible());
   expect(requests).toHaveLength(readRequests);
   expect(requests.filter(request => request.pathname.endsWith('/count'))).toHaveLength(1);
-  await chooseSelect(screen.getByRole('combobox', { name: '每页条数' }), '50 条/页');
+  await chooseSelect(within(screen.getByRole('navigation', { name: '记录分页' })).getByRole('combobox'), /^50/);
   await waitFor(() => expect(requests.at(-1)?.searchParams.get('limit')).toBe('50'));
-  fireEvent.click(screen.getByRole('button', { name: '第 3 页' }));
+  fireEvent.click(screen.getByTitle('3'));
   await waitFor(() => expect(screen.getByText('#3')).toBeVisible());
   fireEvent.click(screen.getByRole('button', { name: /刷新记录/ }));
   await waitFor(() => expect(screen.getByText('#1')).toBeVisible());
@@ -104,7 +118,7 @@ it('总数统计未完成时即可查看首屏，长上下文只在展开后格�
   fireEvent.click(dialog.getByText('请求上下文'));
   expect(dialog.getByText(/长上下文只按需展示/)).toBeVisible();
   resolveCount(Response.json({ total: 1 }));
-  expect(await screen.findByText(/共 1 条/)).toBeVisible();
+  await waitFor(() => expect(screen.getByRole('status', { name: '分页信息' })).toHaveTextContent('共 1 条'));
 });
 
 it('筛选重置页码和缓存，旧筛选迟到的计数不能覆盖当前总页数', async () => {
@@ -122,17 +136,54 @@ it('筛选重置页码和缓存，旧筛选迟到的计数不能覆盖当前总�
       next_cursor: filtered ? null : 'next' });
   }));
   render(<CallRecords token="offline" />);
-  await waitFor(() => expect(screen.getByRole('button', { name: '下一页' })).toBeEnabled());
-  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  const next = document.querySelector('.ant-pagination-next button') as HTMLElement;
+  await waitFor(() => expect(next).toBeEnabled());
+  fireEvent.click(next);
   await waitFor(() => expect(screen.getByText('#2')).toBeVisible());
   fireEvent.change(screen.getByLabelText('会话 ID'), { target: { value: 'new-session' } });
   fireEvent.click(screen.getByRole('button', { name: /筛\s*选/ }));
   await waitFor(() => expect(screen.getByText('#300')).toBeVisible());
-  expect(await screen.findByText(/共 1 条 · 第 1 \/ 1 页/)).toBeVisible();
+  await waitFor(() => expect(screen.getByRole('status', { name: '分页信息' })).toHaveTextContent('共 1 条'));
+  expect(screen.getByTitle('1')).toHaveClass('ant-pagination-item-active');
   expect(oldCountSignal?.aborted).toBe(true);
   await act(async () => resolveOldCount(Response.json({ total: 999 })));
-  expect(screen.getByText(/共 1 条 · 第 1 \/ 1 页/)).toBeVisible();
-  expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
+  expect(screen.getByRole('status', { name: '分页信息' })).toHaveTextContent('共 1 条');
+  expect(next).toBeDisabled();
+});
+
+it('统一自动决策详情显示业务动作及模型依据', async () => {
+  const detail = { ...record, data: { call_origin: 'automatic_decision', decision_action: 'learn_experience' },
+    system_kind: 'command', replay_context: '{"allow":false,"reason":"没有可验证的经验来源"}' };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? { total: 1 } : String(url).includes('?') ? { items: [detail], next_cursor: null } : detail)));
+  render(<CallRecords token="offline" category="system" />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
+  await waitFor(() => expect(dialog.getByText('调用来源：统一自动决策 · 吸取教训')).toBeVisible());
+  expect(dialog.getByText(/没有可验证的经验来源/)).toBeVisible();
+});
+
+it('同次调用详情保留原始失败和独立失败说明，不把说明成功显示为任务成功', async () => {
+  const explanation = { ...record, id: 2, request_id: 'request-failure',
+    replay_context: '这次模型返回格式错误，原请求没有完成。',
+    request_context: { messages: [{ role: 'user', content: '原始用户问题' }] },
+    data: { call_origin: 'failure_explanation', parent_request_id: 'request' } };
+  const detail = { ...record, status: 'failed', content: '原始用户问题',
+    replay_context: '原模型不合协议的输出', data: { error_code: 'AI_RESPONSE_INVALID' },
+    related_records: [explanation] };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? { total: 1 } : String(url).includes('?') ? { items: [detail], next_cursor: null } : detail)));
+  render(<CallRecords token="offline" />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
+  await waitFor(() => expect(dialog.getByText('原调用失败：AI_RESPONSE_INVALID')).toBeVisible());
+  expect(dialog.getByText('原模型不合协议的输出')).toBeVisible();
+  const related = within(dialog.getByRole('region', { name: '原调用与失败记录' }));
+  expect(related.getByRole('heading', { name: '失败说明 #2' })).toBeVisible();
+  expect(related.getByText('这次模型返回格式错误，原请求没有完成。')).toBeVisible();
+  expect(related.getByText(/请求 ID：request-failure/)).toBeVisible();
+  fireEvent.click(related.getByText('关联请求上下文'));
+  expect(related.getByText(/原始用户问题/)).toBeVisible();
 });
 
 it('配置刷新拒绝请求后结束加载，显示明确提示并允许手动刷新', async () => {

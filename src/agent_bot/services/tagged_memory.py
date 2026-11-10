@@ -278,12 +278,13 @@ class MemorySession:
     identity: MemoryIdentity
     deadline_at: float | None = None
     semantic_search: object | None = field(default=None, repr=False)
+    automatic_decision: object | None = field(default=None, repr=False)
     _writes: int = field(default=0, init=False)
     _semantic_reads: int = field(default=0, init=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
 
     async def execute(self, arguments: MemoryArguments) -> MemoryResult:
-        """最多四次可核验写入，引用仅作明确要求保留的资料事实，更正需核对版本。"""
+        """先核验来源和写入额度，再统一判断；拒绝写入明确返回未改变状态。"""
         if arguments.action not in ("recall", "tags"):
             async with self._lock:
                 if self._writes >= 4:
@@ -314,6 +315,13 @@ class MemorySession:
                             source_time=quote.time, source_kind="third_party",
                             source_user_id=quote.user_id,
                         )
+                if self.automatic_decision is not None and not await self.automatic_decision.allows(
+                    "apply_memory", context=arguments.model_dump_json(),
+                    session_id=identity.session_id,
+                ):
+                    return MemoryResult(
+                        status="unchanged", instruction="统一自动决策拒绝本次记忆写入。",
+                    )
                 return await finish_database_write(
                     lambda: self.store.execute(identity, arguments, self.deadline_at)
                 )

@@ -88,7 +88,7 @@ it('主导航可进入标签与知识库，离开后不保留详情页', async (
   expect(screen.queryByText('新增知识', { selector: 'button > span' })).not.toBeInTheDocument();
 });
 
-it('机器人配置提供与 LLM 同级的记忆入口', async () => {
+it('机器人配置默认打开快速设置，并提供与 LLM 同级的记忆入口', async () => {
   vi.stubGlobal('fetch', vi.fn(async url => {
     const path = String(url);
     if (path.endsWith('/auth')) return Response.json({ password_required: false });
@@ -105,8 +105,10 @@ it('机器人配置提供与 LLM 同级的记忆入口', async () => {
   fireEvent.click(within(navigation).getByRole('button', { name: /机器人配置$/ }));
   const categories = await screen.findByRole('navigation', { name: '机器人配置分类' });
   expect(within(categories).getAllByRole('button').map(button => button.textContent)).toEqual([
-    '基础设置', 'LLM设置', '记忆设置', '自动回复设置',
+    '快速设置', '自动决策', '基础设置', 'LLM设置', '记忆设置', '自动回复设置',
   ]);
+  expect(within(categories).getByRole('button', { name: '快速设置' })).toHaveAttribute('aria-current', 'page');
+  expect(await screen.findByLabelText('会话记忆')).toBeVisible();
   fireEvent.click(within(categories).getByRole('button', { name: '记忆设置' }));
   expect(await screen.findByLabelText('会话记忆')).toBeVisible();
 });

@@ -17,6 +17,8 @@ export interface CallDetail extends CallSummary {
   content: string | null; replay_context: string | null; user_certificate: string | null;
   data: unknown; request_context: unknown;
   tool_steps?: RunStep[];
+  /** 同会话原调用与失败说明分别归档，详情合并展示且不递归展开关联。 */
+  related_records?: CallDetail[];
 }
 export interface CallFilters { type: string; session_id: string; status: string; category?: CallCategory; system_kind?: string }
 

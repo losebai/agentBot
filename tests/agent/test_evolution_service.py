@@ -16,7 +16,7 @@ from .test_service import service_for
 async def test_named_agent_execution_receives_only_fixed_habit_suggestions(
     evolution, agent_database, agent_params, role_length,  # noqa: F811
 ):
-    """模型实际收到固定习惯建议，原始反馈不会被提升为系统指令。"""
+    """后台学习完成后后续请求只应用固定建议，原始反馈不会被提升为系统指令。"""
     store, agent_id = evolution
     from agent_bot.agent.contracts import AgentUpdate
 
@@ -35,6 +35,7 @@ async def test_named_agent_execution_receives_only_fixed_habit_suggestions(
         ))
         try:
             await learner.suggestions(agent_id, request, authority)
+            await learner.wait_until_idle()
         finally:
             current_conversation_source.reset(token)
     token = current_conversation_source.set(ConversationSourceBinding(
@@ -45,6 +46,7 @@ async def test_named_agent_execution_receives_only_fixed_habit_suggestions(
         service = service_for(agent_database, agent_params)
         service.evolution = learner
         await service.complete(request, authority)
+        await learner.wait_until_idle()
     finally:
         current_conversation_source.reset(token)
     messages = service.providers['openai-chat'].calls[0].messages
@@ -58,7 +60,7 @@ async def test_named_agent_execution_receives_only_fixed_habit_suggestions(
 async def test_unbound_chat_uses_general_habits_without_agent_preset(
     evolution, agent_database, agent_params,  # noqa: F811
 ):
-    """无预设的正常对话也学习和应用通用习惯，角色不是演化的必要依赖。"""
+    """无预设的正常对话也后台学习并在后续请求应用通用习惯。"""
     store, _ = evolution
     learner = EvolutionService(store, secret='offline-evolution-secret')
     auth = ExecutionAuthority(entry='qq', allowed_tools=('lookup',))
@@ -72,6 +74,7 @@ async def test_unbound_chat_uses_general_habits_without_agent_preset(
         }, START + timedelta(days=day)))
         try:
             await learner.suggestions(None, req, auth)
+            await learner.wait_until_idle()
         finally:
             current_conversation_source.reset(token)
     token = current_conversation_source.set(ConversationSourceBinding('s', {
@@ -82,6 +85,7 @@ async def test_unbound_chat_uses_general_habits_without_agent_preset(
         service = service_for(agent_database, agent_params)
         service.evolution = learner
         await service.complete(req, auth)
+        await learner.wait_until_idle()
     finally:
         current_conversation_source.reset(token)
     system = '\n'.join(item.text for item in service.providers['openai-chat'].calls[0].messages
@@ -145,13 +149,14 @@ async def test_missing_or_foreign_source_never_learns_or_applies(evolution):  # 
 
 
 async def test_admin_identity_survives_session_changes_and_isolated_from_qq(evolution):  # noqa: F811
-    """认证管理对话跨浏览器会话积累，网页历史不能伪造 QQ 身份。"""
+    """管理对话后台学习跨浏览器会话积累，网页历史不能伪造 QQ 身份。"""
     store, agent_id = evolution
     learner = EvolutionService(store, secret='offline-evolution-secret')
     for session in ('admin_one', 'admin_two'):
         await learner.suggestions(agent_id, AgentRequest(
             agent_code='helper', prompt='以后请简洁一点', session_id=session, request_id='r',
         ), ExecutionAuthority(entry='admin'))
+        await learner.wait_until_idle()
     profiles = (await store.profiles(agent_id))['items']
     assert len(profiles) == 1
     assert len((await store.history(agent_id, profiles[0]['id']))['items']) == 2
@@ -159,4 +164,5 @@ async def test_admin_identity_survives_session_changes_and_isolated_from_qq(evol
     await other.suggestions(agent_id, AgentRequest(
         agent_code='helper', prompt='以后请简洁一点', session_id='admin_one', request_id='r',
     ), ExecutionAuthority(entry='admin'))
+    await other.wait_until_idle()
     assert len((await store.profiles(agent_id))['items']) == 2

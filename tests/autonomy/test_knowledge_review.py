@@ -1,0 +1,341 @@
+"""隔离SQLite验证知识准入、关闭授权、来源去重及决策递归隔离，不访问真实模型。"""
+
+import asyncio
+import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError
+
+from agent_bot.agent.contracts import RunFinish, RunStart
+from agent_bot.agent.records import AgentRunStore
+from agent_bot.ai.call_origin import automatic_decision_action, automatic_decision_scope
+from agent_bot.ai.call_records import CallRecordStore
+from agent_bot.ai.contracts import SessionWrite, TokenUsage
+from agent_bot.ai.errors import AiError
+from agent_bot.ai.sessions import AiSessionStore
+from agent_bot.config import RuntimeConfig
+from agent_bot.evolution.store import EvolutionStore
+from agent_bot.knowledge.review import KnowledgeReviewStore, review_once
+from agent_bot.knowledge.store import KnowledgeStore
+from agent_bot.settings import SettingsStore
+
+
+@pytest.fixture
+def review_setup(store):
+    """持久开关与运行快照使用同一隔离数据库，动作总决策保持关闭。"""
+    config = RuntimeConfig(onebot_v11_access_token='o' * 32, chat_session_secret='s' * 32,
+                           app_enabled_plugins=[], chat_auto_decision_model='model:1',
+                           chat_auto_decision_knowledge_enabled=True)
+    settings = SettingsStore(store.params, connect=store.connect, static_config=config)
+    settings.initialize(config)
+    return SimpleNamespace(config=config, settings=settings,
+        reviews=KnowledgeReviewStore(store.params, connect=store.connect),
+        records=CallRecordStore(store.params, connect=store.connect),
+        sessions=AiSessionStore(store.params, connect=store.connect, knowledge_review_enabled=True),
+        knowledge=KnowledgeStore(store.params, connect=store.connect))
+
+
+async def save_call(setup, *, id='a', status='completed', content='SQLite支持事务原子提交。'):
+    """模拟已归档的成功、失败或取消，保留原始用量和错误信息。"""
+    await setup.sessions.save(SessionWrite(
+        execution_id=id * 32, session_id='private-session', request_id=id,
+        configured_model='model:2', model='original', status=status,
+        duration_ms=10, usage=TokenUsage(prompt_tokens=3, completion_tokens=4, total_tokens=7),
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        prompt='说明事务', content=content,
+        error_code='AI_TIMEOUT' if status == 'failed' else None,
+    ))
+
+
+def decision(allow=True, **overrides):
+    """模型只产出固定结构，许可必须有原始结果中的逐字证据。"""
+    value = {'allow': allow, 'reason': '包含有来源的通用知识' if allow else '仅为个人偏好'}
+    if allow:
+        value.update(knowledge={'title': 'SQLite事务', 'content': 'SQLite支持事务原子提交。',
+                                'tags': ['数据库']}, evidence_excerpt='SQLite支持事务原子提交。')
+    return json.dumps({**value, **overrides}, ensure_ascii=False)
+
+
+def fake_model(setup, output, *, before_validate=None):
+    """判断本身也模拟归档，确认同一已授权仓储不会递归入队。"""
+    async def complete(request, *, validate_content):
+        """验证失败前后均保留调用标记，与真实普通模型服务的归档边界一致。"""
+        assert automatic_decision_action.get() == 'knowledge_admission'
+        assert request.model == 'model:1'
+        assert request.request_id.startswith('knowledge-review-')
+        assert '个人偏好' in request.messages[0].content
+        assert setup.config.chat_auto_speak_llm_prompt not in request.messages[0].content
+        if before_validate:
+            before_validate()
+        validate_content(output)
+        await save_call(setup, id='b', content=output)
+    return SimpleNamespace(complete=AsyncMock(side_effect=complete))
+
+
+async def test_accepted_review_adds_once_preserves_original_and_does_not_recurse(review_setup):
+    """知识开关独立于动作总决策；后台新增不改原回复，也不产生无限判断链。"""
+    setup = review_setup
+    assert not setup.config.chat_auto_decision_enabled
+    await save_call(setup)
+    ai = fake_model(setup, decision())
+    assert await review_once(setup.reviews, ai, setup.config)
+    page = await setup.knowledge.list()
+    assert len(page.items) == 1 and page.items[0].title == 'SQLite事务'
+    original = next(row for row in (await setup.records.list_calls()).items
+                    if row.request_id == 'a')
+    detail = await setup.records.get_call(original.id)
+    assert detail.replay_context == 'SQLite支持事务原子提交。'
+    assert detail.usage.total_tokens == 7
+    assert detail.data['knowledge_review']['knowledge_id'] == page.items[0].id
+    assert not await review_once(setup.reviews, ai, setup.config)
+    ai.complete.assert_awaited_once()
+    assert automatic_decision_action.get() is None
+
+
+@pytest.mark.parametrize('output,status,code', [
+    (decision(False), 'rejected', None),
+    ('not JSON', 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
+    ('{"allow":true,"allow":false,"reason":"重复键"}', 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
+    (decision(evidence_excerpt='并不存在的证据'), 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
+    (decision(allow='true'), 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
+])
+async def test_rejected_or_invalid_review_never_writes_knowledge(
+    review_setup, output, status, code,
+):
+    """拒绝、畸形布尔和伪造出处均不能写库，失败只落在知识判断记录中。"""
+    setup = review_setup
+    await save_call(setup)
+    assert await review_once(setup.reviews, fake_model(setup, output), setup.config)
+    assert not (await setup.knowledge.list()).items
+    row = (await setup.records.list_calls(session_id='private-session')).items[-1]
+    result = (await setup.records.get_call(row.id)).data['knowledge_review']
+    assert result['status'] == status
+    if code:
+        assert result['error_code'] == code
+
+
+async def test_model_error_keeps_original_and_does_not_retry(review_setup):
+    """模型失败保留错误码，不改变原调用，也不自动再花费一次模型请求。"""
+    setup = review_setup
+    await save_call(setup, status='failed')
+    ai = SimpleNamespace(complete=AsyncMock(side_effect=AiError('AI_TIMEOUT', status_code=504)))
+    await review_once(setup.reviews, ai, setup.config)
+    assert not await review_once(setup.reviews, ai, setup.config)
+    ai.complete.assert_awaited_once()
+    row = (await setup.records.list_calls()).items[0]
+    detail = await setup.records.get_call(row.id)
+    assert detail.status == 'failed'
+    assert detail.data['knowledge_review']['error_code'] == 'AI_TIMEOUT'
+    assert not (await setup.knowledge.list()).items
+
+
+async def test_knowledge_judgment_does_not_block_original_or_next_call(review_setup):
+    """审核模型等待期间，原调用已完成且后续调用可独立完成归档。"""
+    setup = review_setup
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def complete(request, *, validate_content):
+        """挂起后台审核，验证业务调用没有等待其模型结果。"""
+        entered.set()
+        await release.wait()
+        validate_content(decision(False))
+
+    await save_call(setup)
+    task = asyncio.create_task(review_once(setup.reviews,
+        SimpleNamespace(complete=AsyncMock(side_effect=complete)), setup.config))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        await asyncio.wait_for(save_call(setup, id='c'), 5)
+        calls = (await setup.records.list_calls()).items
+        assert {row.request_id for row in calls} == {'a', 'c'}
+        assert all(row.status == 'completed' for row in calls)
+        assert not task.done()
+        release.set()
+        assert await asyncio.wait_for(task, 5)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize('field', ['chat_auto_decision_knowledge_enabled',
+                                   'chat_active_actions_paused'])
+async def test_disabled_or_paused_before_and_during_review_prevents_write(review_setup, field):
+    """开始前不调用模型，在途关闭授权也在同一数据库事务中阻止新增。"""
+    setup = review_setup
+    await save_call(setup)
+    value = field == 'chat_active_actions_paused'
+    disabled = setup.config.model_copy(update={field: value})
+    ai = SimpleNamespace(complete=AsyncMock())
+    assert not await review_once(setup.reviews, ai, disabled)
+    ai.complete.assert_not_awaited()
+
+    def disable():
+        """模拟管理员在模型响应之前热更新授权。"""
+        current = setup.settings.load()
+        setup.settings.save(current.config.model_copy(update={field: value}),
+                            expected_revision=current.revision)
+
+    await review_once(setup.reviews, fake_model(setup, decision(), before_validate=disable),
+                      setup.config)
+    assert not (await setup.knowledge.list()).items
+    row = next(row for row in (await setup.records.list_calls()).items if row.request_id == 'a')
+    assert (await setup.records.get_call(row.id)).data['knowledge_review'][
+        'error_code'] == 'KNOWLEDGE_REVIEW_DISABLED'
+
+
+async def test_pending_claim_is_owned_and_cancellation_records_interruption(review_setup):
+    """并行宿主只领取一次；取消在途判断必须归还客户端并记录中断。"""
+    setup = review_setup
+    await save_call(setup)
+    claims = await asyncio.gather(setup.reviews.claim(30), setup.reviews.claim(30))
+    assert sum(claim is not None for claim in claims) == 1
+    await setup.reviews.finish(next(claim for claim in claims if claim), error_code='TEST_STOP')
+    await save_call(setup, id='c')
+    ai = SimpleNamespace(complete=AsyncMock(side_effect=asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        await review_once(setup.reviews, ai, setup.config)
+    assert await setup.reviews.claim(30) is None
+
+
+async def test_only_opted_in_terminal_calls_enqueue_and_agent_finishes_enqueue(review_setup, store):
+    """默认关闭、取消和决策调用不入队；Agent成功终态与普通调用一样授权判断。"""
+    setup = review_setup
+    setup.sessions.knowledge_review_enabled = False
+    await save_call(setup)
+    setup.sessions.knowledge_review_enabled = True
+    await save_call(setup, id='c', status='cancelled')
+    async with automatic_decision_scope('execute_task'):
+        await save_call(setup, id='d')
+    assert await setup.reviews.claim(30) is None
+    runs = AgentRunStore(store.params, connect=store.connect, knowledge_review_enabled=True)
+    await runs.begin(RunStart(execution_id='e' * 32, session_id='s', request_id='r',
+                             entry='admin', model='m', prompt='说明事务',
+                             created_at=datetime.now()))
+    assert await setup.reviews.claim(30) is None
+    await runs.finish(RunFinish(execution_id='e' * 32, status='completed', content='结果'))
+    claim = await setup.reviews.claim(30)
+    assert claim['input'] == '说明事务' and claim['output'] == '结果'
+
+
+async def test_evolution_queues_actual_changes_without_affecting_traits(review_setup, store, clock):
+    """三次真实反馈产生一档变化和一个待判断来源，未变化的观察不花模型调用。"""
+    evolution = EvolutionStore(store.params, connect=store.connect, clock=lambda: clock[0],
+                               knowledge_review_enabled=True)
+    for index in range(3):
+        result = await evolution.observe(None, subject_key='human', source_key=f'feedback-{index}',
+                                         text='以后请简洁一点', observed_at=clock[0])
+    assert any(result['traits'].values())
+    claim = await review_setup.reviews.claim(30)
+    assert claim['source'] == 'python:agent_bot_evolution_record'
+    assert '以后请简洁一点' in claim['input']
+    await review_setup.reviews.finish(claim, error_code='TEST_STOP')
+    assert await review_setup.reviews.claim(30) is None
+
+
+def test_knowledge_review_requires_model_but_does_not_enable_action_decisions():
+    """知识判断可独立开启，但不能缺少显式配置的自主决策模型。"""
+    secrets = {'onebot_v11_access_token': 'o' * 32, 'chat_session_secret': 's' * 32}
+    with pytest.raises(ValidationError):
+        RuntimeConfig(**secrets, chat_auto_decision_knowledge_enabled=True)
+    config = RuntimeConfig(**secrets, chat_auto_decision_knowledge_enabled=True,
+                           chat_auto_decision_model='model:1')
+    assert not config.chat_auto_decision_enabled
+
+
+async def test_autonomy_worker_owns_and_cancels_review_background(review_setup, store, monkeypatch):
+    """无人对话时也启动知识后台，宿主退出必须结束判断后再释放连接池。"""
+    from agent_bot.autonomy import worker
+
+    entered, stopped = asyncio.Event(), asyncio.Event()
+
+    async def reviews(*args, **kwargs):
+        """模拟空闲常驻判断任务，取消应由所属智能体负责。"""
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(worker, 'serve_reviews', reviews)
+    monkeypatch.setattr(worker, 'load_bootstrap_config', lambda: object())
+    monkeypatch.setattr(worker, 'database_params', lambda _: store.params)
+    monkeypatch.setattr(worker, 'load_startup_settings', lambda _: review_setup.settings.load())
+    task = asyncio.create_task(worker.serve())
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert stopped.is_set()
+
+
+async def test_learning_records_count_rejections_and_errors_without_exposing_content(review_setup):
+    """真实判断独立分页；无收录也展示拒绝、错误及待办，不向列表复制私聊正文。"""
+    from agent_bot.knowledge.review import Admission
+
+    setup = review_setup
+    for id in ('a', 'c', 'd'):
+        await save_call(setup, id=id)
+    claim = await setup.reviews.claim(30)
+    reviewing = await setup.reviews.records()
+    assert any(row['review']['status'] == 'reviewing' for row in reviewing['items'])
+    assert all('token' not in row['review'] for row in reviewing['items'])
+    await setup.reviews.finish(claim, error_code='AI_TIMEOUT')
+    claim = await setup.reviews.claim(30)
+    await setup.reviews.finish(claim, admission=Admission(allow=False, reason='无通用知识'))
+    first, second = await asyncio.gather(setup.reviews.records(limit=2),
+                                        setup.reviews.records(page=2, limit=2))
+    assert first['total'] == second['total'] == 3
+    assert first['summary'] == {'failed': 1, 'rejected': 1, 'pending': 1}
+    assert len(first['items']) == 2 and len(second['items']) == 1
+    assert not ({item['id'] for item in first['items']} & {item['id'] for item in second['items']})
+    assert second['items'][0]['review']['error_code'] == 'AI_TIMEOUT'
+    assert 'input' not in first['items'][0] and 'content' not in first['items'][0]
+    assert not (await setup.knowledge.list()).items
+
+
+async def test_failed_identity_does_not_starve_other_profiles(review_setup, store, monkeypatch):
+    """常驻轮询隔离单个身份错误，后续身份同轮仍有机会收集演进证据。"""
+    from agent_bot.autonomy import worker
+    from agent_bot.autonomy.contracts import Identity, LocalOwner, Policy, ProfileCreate
+
+    for name in ('first', 'second'):
+        await store.create_profile(ProfileCreate(
+            owner=LocalOwner(agent_key=name, participant_id='human', session_id=name),
+            identity=Identity(name=name), policy=Policy(paused=False, allowed_actions=()),
+        ))
+    expected = [profile['id'] for profile in await store.profiles()]
+    visits, reached = [], asyncio.Event()
+
+    async def run_once(service, id):
+        """首个身份产生真实业务错误码，后一个身份通知测试完成本轮观察。"""
+        visits.append(id)
+        if id == expected[0]:
+            raise AiError('MODEL_PRICE_OR_SELECTION_REQUIRED')
+        reached.set()
+
+    async def wait_reviews(*args, **kwargs):
+        """独立知识判断休眠，不允许测试请求外部模型。"""
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker, 'serve_reviews', wait_reviews)
+    monkeypatch.setattr(worker.AutonomyService, 'run_once', run_once)
+    monkeypatch.setattr(worker, 'load_bootstrap_config', lambda: object())
+    monkeypatch.setattr(worker, 'database_params', lambda _: store.params)
+    monkeypatch.setattr(worker, 'load_startup_settings', lambda _: review_setup.settings.load())
+    # 与测试已创建身份保持相同命名空间，生产配置密钥不参与隔离用例。
+    real_store = worker.AutonomyStore
+    monkeypatch.setattr(worker, 'AutonomyStore', lambda params, **kwargs: real_store(
+        params, **{**kwargs, 'secret': 'offline-autonomy-secret'}))
+    task = asyncio.create_task(worker.serve())
+    try:
+        await asyncio.wait_for(reached.wait(), 5)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert visits == expected

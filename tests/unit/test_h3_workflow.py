@@ -73,6 +73,64 @@ def test_h3_import_and_bind_actual_prompt_noise_and_image():
     assert "seed" not in prompt["11"]["inputs"]
 
 
+def test_h3_turbo_lora_fast_refine_reuses_quantized_base():
+    """量化底座先应用 4 步 Turbo LoRA，四步主采样和一步快速细化复用同一模型输出。"""
+    definition = WorkflowCatalogImporter().parse_json("h3-api.json", json.dumps(h3_api()))
+    api = json.loads(definition.api_json)
+
+    assert api["2"]["inputs"]["unet_name"] == "minimax_h3_ref2va_dit_16g.safetensors"
+    assert api["2"]["inputs"]["weight_dtype"] == "fp8_e4m3fn"
+    assert api["36"]["class_type"] == "LoraLoaderModelOnly"
+    assert api["36"]["inputs"] == {
+        "model": ["2", 0],
+        "lora_name": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+        "strength_model": 1.0,
+    }
+    assert api["7"]["inputs"]["model"] == ["36", 0]
+    assert api["10"]["inputs"]["model"] == ["36", 0]
+    assert api["33"]["inputs"]["model"] == ["36", 0]
+    assert api["34"]["inputs"]["model"] == ["36", 0]
+    assert api["10"]["inputs"]["steps"] == 4
+    assert api["34"]["inputs"]["steps"] == 1
+    assert api["34"]["inputs"]["denoise"] == 0.25
+
+
+@pytest.mark.parametrize(("duration_seconds", "frame_count"), [(5, 124), (8, 192), (15, 362)])
+def test_h3_duration_updates_both_refinement_encoders(duration_seconds, frame_count):
+    """请求时长应对齐 H3 帧网格，并同步主采样与高清细化条件。"""
+
+    definition = WorkflowCatalogImporter().parse_json("h3-api.json", json.dumps(h3_api()))
+    image = WorkflowInputImage(
+        filename="a" * 64 + ".png",
+        subfolder="chat-i2i/" + "b" * 32,
+        media_type="image/png",
+        size_bytes=100,
+        sha256="a" * 64,
+    )
+
+    prompt = prepare_workflow_prompt(
+        definition,
+        positive_prompt="镜头缓慢推近",
+        negative_prompt="",
+        seed=42,
+        input_image=image,
+        duration_seconds=duration_seconds,
+    )
+
+    assert prompt["6"]["inputs"]["length"] == frame_count
+    assert prompt["31"]["inputs"]["length"] == frame_count
+
+
+@pytest.mark.parametrize("duration_seconds", [4, 16, True])
+def test_h3_duration_rejects_values_outside_trained_range(duration_seconds):
+    """未经验证或非整数秒数不得静默送入 H3 模型。"""
+
+    from agent_bot.services.video_workflows import h3_frame_count
+
+    with pytest.raises(WorkflowValidationError):
+        h3_frame_count(duration_seconds)
+
+
 def test_current_flat_canvas_matches_portable_api():
     """同步时读取真实平铺画布，转换出的执行输入与发布 API 一致。"""
     raw = Path("workflows/minimax-h3/minimax_h3_r2v_upscale2x.json").read_text("utf-8")
@@ -184,8 +242,10 @@ async def test_video_preparation_snapshot_and_wrong_tool_never_submit():
         negative_prompt="",
         image_urls=("https://example.invalid/original.png",),
         request_scope="b" * 32,
+        duration_seconds=10,
     )
     assert prepared.output_kind == "video"
+    assert prepared.duration_seconds == 10
     assert prepared.workflow_sha256 == definition.execution_sha256
     with pytest.raises(WorkflowExecutionError, match="类型一致"):
         await service.generate(
@@ -205,6 +265,102 @@ async def test_video_preparation_snapshot_and_wrong_tool_never_submit():
         )
     client.generate.assert_not_awaited()
     client.generate_video.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration_seconds", [4, 16])
+async def test_invalid_video_duration_fails_before_image_upload(duration_seconds):
+    """服务端边界不得为非法时长下载或上传用户原图。"""
+
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent_bot.services.workflow_execution import (
+        WorkflowExecutionError,
+        WorkflowExecutionService,
+    )
+
+    definition = WorkflowCatalogImporter().parse_json("h3.json", json.dumps(h3_api()))
+    client = SimpleNamespace(upload_input_image=AsyncMock())
+    service = WorkflowExecutionService(
+        store=SimpleNamespace(get_executable=lambda _: definition), client=client
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="5—15"):
+        await service.prepare_request(
+            workflow_key="h3",
+            positive_prompt="推镜",
+            negative_prompt="",
+            image_urls=("https://example.invalid/original.png",),
+            request_scope="b" * 32,
+            duration_seconds=duration_seconds,
+        )
+
+    client.upload_input_image.assert_not_awaited()
+
+
+def test_video_request_persists_selected_duration_without_breaking_legacy_jobs():
+    """新任务保存时长，缺少该字段的旧视频任务仍可按原模板恢复。"""
+
+    from agent_bot.services.workflow_execution import WorkflowImageRequest
+
+    image = WorkflowInputImage(
+        filename="a" * 64 + ".png",
+        subfolder="chat-i2i/" + "b" * 32,
+        media_type="image/png",
+        size_bytes=100,
+        sha256="a" * 64,
+    )
+    common = {
+        "workflow_key": "h3",
+        "positive_prompt": "推镜",
+        "input_image": image,
+        "workflow_sha256": "a" * 64,
+        "output_kind": "video",
+    }
+
+    legacy = WorkflowImageRequest(**common)
+    selected = WorkflowImageRequest(**common, duration_seconds=12)
+
+    assert "duration_seconds" not in legacy.model_dump()
+    assert selected.model_dump()["duration_seconds"] == 12
+
+
+@pytest.mark.asyncio
+async def test_video_generation_applies_prepared_duration_before_submission():
+    """后台执行只提交一次，并让两个 H3 条件节点共享用户选择的帧数。"""
+
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent_bot.services.workflow_execution import WorkflowExecutionService
+
+    definition = WorkflowCatalogImporter().parse_json("h3.json", json.dumps(h3_api()))
+    image = WorkflowInputImage(
+        filename="a" * 64 + ".png",
+        subfolder="chat-i2i/" + "b" * 32,
+        media_type="image/png",
+        size_bytes=100,
+        sha256="a" * 64,
+    )
+    client = SimpleNamespace(generate_video=AsyncMock(return_value=object()))
+    service = WorkflowExecutionService(
+        store=SimpleNamespace(get_executable=lambda _: definition), client=client
+    )
+
+    await service.generate_video(
+        workflow_key="h3",
+        positive_prompt="推镜",
+        negative_prompt="",
+        input_image=image,
+        workflow_sha256=definition.execution_sha256,
+        duration_seconds=5,
+    )
+
+    workflow = client.generate_video.await_args.args[0]
+    assert workflow["6"]["inputs"]["length"] == 124
+    assert workflow["31"]["inputs"]["length"] == 124
+    client.generate_video.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -260,13 +416,19 @@ async def test_video_tool_queues_once_and_recovers_persistent_receipt():
                     "workflow_key": "h3",
                     "positive_prompt": "推镜",
                     "start_reply": "开始制作",
+                    "duration_seconds": 6,
                 },
                 context,
             )
             assert not result.is_error, result.content
             assert collector.queued_task_id == "image-" + "b" * 32
+            receipt = json.loads(result.content)
+            assert receipt["requested_duration_seconds"] == 6
+            assert receipt["actual_duration_seconds"] == 6.583
+            assert receipt["frames"] == 158
         submitted.assert_awaited_once()
         assert submitted.await_args.args[0].output_kind == "video"
+        assert submitted.await_args.args[0].duration_seconds == 6
         client.upload_input_image.assert_awaited_once()
         client.generate_video.assert_not_awaited()
     finally:

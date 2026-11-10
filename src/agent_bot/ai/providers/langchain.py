@@ -11,6 +11,7 @@ from langchain_openai import ChatOpenAI
 from langsmith import tracing_context
 
 from agent_bot.agent.contracts import AgentModelCall, ModelEvent, ModelTurn, TurnMessage
+from agent_bot.ai.call_origin import automatic_decision_action
 from agent_bot.ai.contracts import ProviderCall, ProviderDelta, ProviderProtocol, ProviderResult
 from agent_bot.ai.errors import AiError
 from agent_bot.ai.providers.langchain_http import (
@@ -140,7 +141,10 @@ class LangChainProvider:
                     # 全局配置独立传递，不从已组合的角色、技能或工具消息反推。
                     invoke_options.update(
                         store=False, include=["reasoning.encrypted_content"],
-                        instructions=self.system_prompt,
+                        # 统一决策只接收独立规则，不能混入 Responses 的聊天人设。
+                        instructions=(
+                            "" if automatic_decision_action.get() else self.system_prompt
+                        ),
                     )
                 if call.final_only:
                     invoke_options["tool_choice"] = "none"

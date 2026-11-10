@@ -14,8 +14,63 @@ import { RecordPagination } from '../components/RecordPagination';
 import { RecordJson } from '../components/RecordJson';
 
 const types = {ordinary: '普通调用', agent: 'Agent 调用', auto_speak: '自动发言决策', unknown: '历史未知类型'};
-const systemTypes = {auto_speak: '自动发言决策', command: '指令调用'};
+const systemTypes = {auto_speak: '自动发言决策', command: '指令与自主任务'};
 const statuses: Record<string, string> = {running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '未知'};
+
+/** 详情使用持久来源标记识别自主任务，也兼容超长归档的扩展结构。 */
+function autonomyRecord(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const value = data as Record<string, unknown>;
+  return value.call_origin === 'autonomy'
+    || (value.original_data != null && autonomyRecord(value.original_data));
+}
+
+/** 总决策沿用系统调用归档，详情用动作标记说明正在判断哪一类行为。 */
+function automaticDecisionAction(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const value = data as Record<string, unknown>;
+  const names: Record<string, string> = {
+    auto_reply: '自动回复', auto_speak: '主动发言', execute_task: '执行任务',
+    discover_task: '发现任务', summarize_memory: '归纳记忆', apply_memory: '写入记忆',
+    self_reflection: '自我反思', learn_experience: '吸取教训', evolve_personality: '演化习惯',
+    knowledge_admission: '知识收录判断',
+  };
+  if (value.call_origin === 'automatic_decision' && typeof value.decision_action === 'string') {
+    return names[value.decision_action] ?? value.decision_action;
+  }
+  return automaticDecisionAction(value.original_data);
+}
+
+/** 原调用失败与后续说明成功是两个结果，不能用说明的成功状态覆盖原错误。 */
+function failureCode(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const value = data as Record<string, unknown>;
+  return typeof value.error_code === 'string' ? value.error_code : failureCode(value.original_data);
+}
+
+/** 子调用有明确持久标记；不从正文语气推断它是否是失败说明。 */
+function failureExplanation(data: unknown): boolean {
+  return Boolean(data && typeof data === 'object'
+    && (data as Record<string, unknown>).call_origin === 'failure_explanation');
+}
+
+/** 后台知识判断独立于原调用状态，直接展示收录结果及可追溯的知识编号。 */
+function knowledgeReviewResult(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const value = (data as Record<string, unknown>).knowledge_review;
+  if (!value || typeof value !== 'object') return undefined;
+  const review = value as Record<string, unknown>;
+  const statuses: Record<string, string> = {
+    pending: '等待判断', reviewing: '正在判断', accepted: '已收录',
+    rejected: '不收录', failed: '判断失败',
+  };
+  const status = typeof review.status === 'string' ? statuses[review.status] : undefined;
+  if (!status) return undefined;
+  const id = typeof review.knowledge_id === 'number' ? ` · 知识 #${review.knowledge_id}` : '';
+  const reason = typeof review.reason === 'string' ? ` · ${review.reason}` : '';
+  const error = typeof review.error_code === 'string' ? ` · ${review.error_code}` : '';
+  return `${status}${id}${reason}${error}`;
+}
 
 /** 用量缺失显示未知，明确零值仍显示 0，数字不做缩写以便核对账单。 */
 function tokenCount(value: number | null | undefined): string {
@@ -112,7 +167,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
     finally { if (!controller.signal.aborted) setDetailLoading(false); }
   }
   return <div className="page-content call-records">
-    <div className="page-heading"><div><p className="eyebrow">{system ? 'SYSTEM CALLS' : 'CALL HISTORY'}</p><h1>{system ? '系统调用' : '调用记录'}</h1><p>{system ? '查看自动发言决策和机器人显式指令触发的调用。' : '查看普通对话、Agent 对话和迁入的历史记录。'}</p></div><Button loading={busy} onClick={() => { setPageNumber(1); setRefresh(value => value + 1); }}>刷新记录</Button></div>
+    <div className="page-heading"><div><p className="eyebrow">{system ? 'SYSTEM CALLS' : 'CALL HISTORY'}</p><h1>{system ? '系统调用' : '调用记录'}</h1><p>{system ? '查看统一自动决策、自动发言决策、机器人指令和持续智能体后台任务触发的调用。' : '查看普通对话、Agent 对话和迁入的历史记录。'}</p></div><Button loading={busy} onClick={() => { setPageNumber(1); setRefresh(value => value + 1); }}>刷新记录</Button></div>
     {error && <Alert className="notice" type="error" message={error} />}
     {countError && <Alert className="notice" type="warning" message={`总条数统计失败：${countError}`} />}
     <form className="record-filter" onSubmit={e => { e.preventDefault(); setPageNumber(1); setFilters({...draft}); }}>
@@ -131,14 +186,35 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
     {selected !== undefined && <DetailDialog title={`调用详情 #${selected}`} loading={detailLoading} error={detailError} onClose={close}>
       {detail && <>
       <p>类型：{detail.system_kind ? systemTypes[detail.system_kind] : types[detail.type]} · 状态：{statuses[detail.status] ?? detail.status}</p>
+      {autonomyRecord(detail.data) && <p>调用来源：持续智能体自主任务</p>}
+      {automaticDecisionAction(detail.data) && <p>调用来源：统一自动决策 · {automaticDecisionAction(detail.data)}</p>}
+      {knowledgeReviewResult(detail.data) && <p>知识收录判断：{knowledgeReviewResult(detail.data)}</p>}
       <p>请求 ID：{detail.request_id ?? '—'} · 用户凭据摘要：{detail.user_certificate ?? '未记录'}</p>
       <p>来源：{detail.source} · 原始 ID：{detail.source_id}</p>
+      {failureCode(detail.data) && <Alert type="error" message={`原调用失败：${failureCode(detail.data)}`} />}
       <h3>Token 用量</h3><CallTokenUsage usage={detail.usage} />
       <h3>用户输入</h3><pre>{detail.content ?? '未记录'}</pre><h3>模型回复</h3><MarkdownRenderer content={detail.replay_context || '没有回复正文。'} />
       <RecordJson key={`context-${detail.id}`} title="请求上下文" value={detail.request_context} empty="历史记录未保存请求上下文。" />
       <RecordJson key={`data-${detail.id}`} title="响应数据" value={detail.data} empty="未记录" />
       {detail.type === 'agent' && <><h3>工具调用</h3><AgentToolSteps steps={detail.tool_steps ?? []} /></>}
       {detail.type === 'agent' && detail.execution_id && <Button onClick={() => setSteps(detail.execution_id!)}>查看执行步骤与附件</Button>}
+      {Boolean(detail.related_records?.length) && <section aria-label="原调用与失败记录">
+        <h3>原调用与失败记录</h3>
+        <p>各次调用独立保留输入、输出、错误与用量。失败说明生成成功不表示原任务成功。</p>
+        {detail.related_records!.map(record => <article key={record.id}>
+          <h4>{failureExplanation(record.data) ? '失败说明' : '关联原调用'} #{record.id}</h4>
+          <p>状态：{statuses[record.status] ?? record.status} · 模型：{record.model ?? '未调用模型'}</p>
+          <p>请求 ID：{record.request_id ?? '—'}</p>
+          {failureCode(record.data) && <Alert type="error" message={`失败原因：${failureCode(record.data)}`} />}
+          <CallTokenUsage usage={record.usage} />
+          <h4>输入</h4><pre>{record.content ?? '未记录'}</pre>
+          <h4>输出</h4><MarkdownRenderer content={record.replay_context || '没有回复正文。'} />
+          <RecordJson title="关联请求上下文" value={record.request_context} empty="未记录" />
+          <RecordJson title="关联响应数据" value={record.data} empty="未记录" />
+          {record.type === 'agent' && <AgentToolSteps steps={record.tool_steps ?? []} />}
+          {record.execution_id && record.type === 'agent' && <Button onClick={() => setSteps(record.execution_id!)}>查看关联执行步骤与附件</Button>}
+        </article>)}
+      </section>}
       </>}
     </DetailDialog>}
     {steps && <AgentRunDetail api={agent} id={steps} onClose={() => setSteps(undefined)} />}

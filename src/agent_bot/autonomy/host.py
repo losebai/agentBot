@@ -6,7 +6,7 @@ from importlib.metadata import distribution
 from types import SimpleNamespace
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, Header
+from fastapi import APIRouter, Depends, FastAPI, Header, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,19 +29,23 @@ from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
 from agent_bot.settings import SettingsRevisionConflictError, SettingsStore
 
 
-def create_host() -> FastAPI:
-    """启动前完成迁移；应用关闭取消循环并等待在途事务和连接池释放。"""
+def create_host(*, local_only: bool = True) -> FastAPI:
+    """独立入口默认本地身份；桌面统一托管可接管全部身份，退出回收所属循环。"""
     @asynccontextmanager
     async def lifespan(app):
         """使用统一配置权威和数据库，独立循环的退出由宿主统一回收。"""
         params = database_params(load_bootstrap_config())
         stored = await finish_database_write(load_startup_settings)
         pool = create_database_pool(params)
-        runtime = SimpleNamespace(config=stored.config, revision=stored.revision, local_only=True)
+        runtime = SimpleNamespace(
+            config=stored.config, revision=stored.revision, local_only=local_only,
+        )
 
         @asynccontextmanager
         async def lease(*, read_only=False):
-            """独立宿主没有机器人热切换，生命周期内共享连接池。"""
+            """独立宿主共享连接池，请求前读取权威配置以应用知识授权等热更新。"""
+            current = await finish_database_write(store.load)
+            runtime.config, runtime.revision = current.config, current.revision
             yield runtime
 
         runtime.lease = lease
@@ -55,7 +59,7 @@ def create_host() -> FastAPI:
         runtime.agent_catalog = AgentCatalog(params, connect=pool.connect)
         ready = asyncio.Event()
         task = asyncio.create_task(
-            serve(ready=ready, local_only=True), name='independent-agent-loop')
+            serve(ready=ready, local_only=local_only), name='independent-agent-loop')
         app.state.worker = task
         waiting = asyncio.create_task(ready.wait())
         try:
@@ -129,6 +133,19 @@ def create_host() -> FastAPI:
     async def agents(cursor: str | None = None, limit: int = 50):
         """独立宿主只读角色目录用于绑定，不提供配置编辑或工具执行入口。"""
         return await app.state.runtime.agent_catalog.list_agents(limit=limit, cursor=cursor)
+
+    @router.get('/evolution/learning')
+    async def learning_records(page: int = Query(1, ge=1), limit: int = Query(10, ge=1, le=100)):
+        """机器人停机后仍可观察共享知识学习结果，只读且沿用管理员认证。"""
+        from agent_bot.knowledge.review import KnowledgeReviewStore
+
+        runtime = app.state.runtime
+        async with runtime.lease(read_only=True):
+            memories = runtime.tagged_memory_store
+            store = KnowledgeReviewStore(memories._params, connect=memories._connect)
+            return {**await store.records(page=page, limit=limit),
+                    'enabled': runtime.config.chat_auto_decision_knowledge_enabled,
+                    'paused': runtime.config.chat_active_actions_paused}
 
     class RuntimeProxy:
         """路由注册时尚未启动，通过请求时属性转交当前独立运行时。"""

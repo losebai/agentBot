@@ -106,4 +106,6 @@ async def test_commit_finishes_only_after_success_and_silent_reply_also_finishes
         finish.assert_not_awaited()
     else:
         await processor.commit(job, result)
-        finish.assert_awaited_once_with("s", "request")
+        finish.assert_awaited_once_with(
+            "s", "request", **({"no_reply_reason": "正文模型选择不回复"} if silent else {}),
+        )

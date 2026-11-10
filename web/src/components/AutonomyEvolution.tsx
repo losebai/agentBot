@@ -1,14 +1,21 @@
 import { Alert, Button, Empty, Table } from 'antd';
 import { useRef, useEffect, useState } from 'react';
 import type { AutonomyApi } from '../autonomy-api';
-import type { EvolutionResearch } from '../evolution-api';
+import type { EvolutionCheck, EvolutionResearch } from '../evolution-api';
 import { errorMessage } from '../api';
 
 const labels = { verbosity: '详略', warmth: '亲切', humor: '幽默', initiative: '主动' };
+const checkLabels: Record<EvolutionCheck['status'], string> = {
+  no_evidence: '已检查，尚无可识别的本人表达反馈或有效偏好',
+  collecting: '已收集反馈，净支持尚未形成新的档位变化',
+  changed: '本轮已形成习惯变化', scope_paused: '长期互动演化范围已暂停',
+  decision_denied: '自主决策未允许本批证据推动习惯变化', failed: '演进检查失败',
+};
 
 /** 独立主体的研究与应用入口；未预览或证据冲突时不允许直接写习惯。 */
 export function AutonomyEvolution({ api, id }: { api: AutonomyApi; id: string }) {
   const [status, setStatus] = useState<EvolutionResearch | null>();
+  const [check, setCheck] = useState<EvolutionCheck | null>();
   const [statusError, setStatusError] = useState('');
   const [research, setResearch] = useState<EvolutionResearch | null>();
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -23,11 +30,11 @@ export function AutonomyEvolution({ api, id }: { api: AutonomyApi; id: string })
       reading = true;
       try {
         const result = await api.evolutionStatus(id, controller.signal);
-        if (active) { setStatus(result.research); setStatusError(''); }
+        if (active) { setStatus(result.research); setCheck(result.check); setStatusError(''); }
       } catch (failure) { if (active) setStatusError(errorMessage(failure)); }
       finally { reading = false; }
     }
-    setStatus(undefined); setResearch(undefined);
+    setStatus(undefined); setCheck(undefined); setResearch(undefined);
     void refresh();
     const interval = window.setInterval(() => void refresh(), 10000);
     return () => { active = false; controller.abort(); pending.current?.abort(); window.clearInterval(interval); };
@@ -52,6 +59,8 @@ export function AutonomyEvolution({ api, id }: { api: AutonomyApi; id: string })
     <p>后台循环会自动读取本人对话和有效偏好记忆，满足三次独立净支持后自动演进，无需点击按钮或等待模型回复。</p>
     <p>需要持续智能体 worker 运行、身份已启用、主动行动总暂停关闭且长期互动演化开启。没有新证据时不调用模型，循环检查后休眠。预览和手动演进用于核对及补充操作。</p>
     {statusError && <Alert type="error" message={statusError} />}
+    {check && <p>最近后台检查：{check.checked_at} · {checkLabels[check.status]}{check.error_code ? ` · ${check.error_code}` : ''}</p>}
+    {status === null && !check && <p>尚无后台检查结果；请确认身份已启用、主动行动总暂停关闭，并且智能体服务正在运行。</p>}
     {status && <Table caption="后台已保存的当前习惯（每10秒刷新）" pagination={false} rowKey="dimension" dataSource={Object.entries(status.before).map(([dimension, value]) => ({ dimension, value }))} columns={[
       { title: '习惯', dataIndex: 'dimension', render: (value: keyof typeof labels) => labels[value] },
       { title: '当前档位', dataIndex: 'value' },

@@ -41,3 +41,14 @@ it('打开页签自动读取后台当前习惯且不会触发研究或手动应�
   view.unmount();
   expect(signal?.aborted).toBe(true);
 });
+
+it('没有画像时也区分最近研究失败和从未运行，不伪造演进成功', async () => {
+  const api = new AutonomyApi('offline');
+  vi.spyOn(api, 'evolutionStatus').mockResolvedValue({ research: null,
+    check: { status: 'failed', checked_at: '2026-11-10T08:00:00+00:00',
+      error_code: 'MEMORY_UNAVAILABLE' },
+  });
+  render(<AutonomyEvolution api={api} id="alice" />);
+  expect(await screen.findByText(/最近后台检查：.*演进检查失败.*MEMORY_UNAVAILABLE/)).toBeVisible();
+  expect(screen.queryByText(/尚无后台检查结果/)).not.toBeInTheDocument();
+});

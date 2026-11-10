@@ -11,7 +11,7 @@ const settings = { database_revision: 7, fields: [
 ] };
 
 /** 持久身份页面始终使用离线响应，测试不启动后台执行器或连接真实机器人。 */
-function mockApi() {
+function mockApi(total = 1) {
   const writes: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (input, init) => {
     const url = String(input);
@@ -24,8 +24,12 @@ function mockApi() {
     if (url.includes('/ai/models')) return Response.json({ items: [], next_cursor: null });
     if (url.endsWith('/settings')) return Response.json(settings);
     if (url.includes('/autonomy/profiles?')) return Response.json([profile]);
-    if (url.includes('/tasks?')) return Response.json([{ id: 'task-one', revision: 8, status: 'approval',
-      goal: '整理资料后汇报', steps: [{ action: 'report' }], cursor: 0, outputs: [], error_code: 'REPORT_APPROVAL_REQUIRED' }]);
+    if (url.includes('/tasks?')) {
+      const page = new URL(url, 'http://offline').searchParams.get('page');
+      return Response.json({ items: [{ id: page === '2' ? 'task-two' : 'task-one', revision: 8, status: 'approval',
+        created_at: '2026-11-10T02:03:04+00:00', completed_at: null,
+        goal: page === '2' ? '第二页任务' : '整理资料后汇报', steps: [{ action: 'report' }], cursor: 0, outputs: [], error_code: 'REPORT_APPROVAL_REQUIRED' }], total });
+    }
     if (url.includes('/conversations?')) return Response.json({ items: [], next_before: null });
     if (url.includes('/audit?')) return Response.json({ items: [], next_before: null });
     if (url.includes('/proposals?')) return Response.json([]);
@@ -53,6 +57,9 @@ it('计划审核提交所见任务版本，状态与身份设定分开呈现', a
   fireEvent.click(screen.getByRole('tab', { name: '当前状态' }));
   expect(screen.getByText('休眠')).toBeVisible();
   fireEvent.click(await screen.findByRole('tab', { name: '任务 (1)' }));
+  expect(screen.getByRole('columnheader', { name: '创建时间（北京时间）' })).toBeVisible();
+  expect(screen.getByRole('columnheader', { name: '完成时间（北京时间）' })).toBeVisible();
+  expect(screen.getByText('2026/11/10 10:03:04')).toBeVisible();
   fireEvent.click(await screen.findByRole('button', { name: '批准当前计划' }));
   await waitFor(() => expect(writes[0]).toEqual({
     url: '/api/v1/autonomy/profiles/profile-one/tasks/task-one/decision',
@@ -90,4 +97,21 @@ it('绑定 Agent 后无需重复填写身份名称且保留独立参与者', asy
     body: { owner: { channel: 'local', participant_id: 'owner' },
       policy: { agent_code: 'helper' } },
   }));
+}, 20000);
+
+it('任务按服务端总数分页，翻页替换任务且不重新读取身份目录', async () => {
+  mockApi(21);
+  render(<Autonomy token="offline" />);
+  fireEvent.click(await screen.findByRole('tab', { name: '任务 (21)' }));
+  expect(await screen.findByRole('button', { name: '整理资料后汇报' })).toBeVisible();
+  const fetcher = vi.mocked(fetch);
+  const directoryCalls = fetcher.mock.calls.filter(([url]) => String(url).includes('/agents?')).length;
+  fireEvent.click(screen.getByTitle('2'));
+  expect(await screen.findByRole('button', { name: '第二页任务' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: '整理资料后汇报' })).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/tasks?page=2&limit=10'))).toBe(true);
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes('/agents?'))).toHaveLength(directoryCalls);
+  expect(screen.queryByRole('button', { name: '更多任务' })).toBeNull();
+  fireEvent.click(screen.getByTitle('1'));
+  expect(await screen.findByRole('button', { name: '整理资料后汇报' })).toBeVisible();
 }, 20000);

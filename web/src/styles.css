@@ -107,6 +107,10 @@ h1 { font-size: 26px; line-height: 1.4; letter-spacing: -.4px; margin: 0 0 7px; 
 .version-strip .ant-tag { white-space: normal; }
 .settings-search { max-width: 380px; margin-bottom: 8px; }
 .settings-card { padding: 4px 24px; }
+/* 快速设置的分组可折叠；复用普通表单行，移动端沿用相同的自适应布局。 */
+.quick-settings { background: var(--surface); border-color: var(--border); }
+.quick-settings .ant-collapse-header-text { font-weight: 600; }
+.quick-settings-description { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
 /* 配置页内部按用途导航，独立于应用主侧栏；内容与草稿由同一页面维护。 */
 .settings-layout { display: grid; grid-template-columns: 152px minmax(0, 1fr); gap: 26px; }
 .settings-navigation { display: flex; flex-direction: column; gap: 4px; border-right: 1px solid var(--border); padding-right: 16px; align-self: start; }

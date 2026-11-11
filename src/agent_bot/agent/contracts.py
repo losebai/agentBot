@@ -12,7 +12,7 @@ from agent_bot.agent.persona import MAX_SYSTEM_PROMPT_LENGTH, compose_system_pro
 from agent_bot.agent.portraits import PortraitUpload
 from agent_bot.ai.contracts import AiModel, ResolvedModel, TokenUsage
 from agent_bot.credential_values import CredentialSnapshot, CredentialValue
-from agent_bot.media.contracts import MediaAssetView, ModelImage
+from agent_bot.media.contracts import MediaAssetView, ModelImage, ValidatedImage
 from agent_bot.models import ChatMessage, LlmRequestOptions
 from agent_bot.multimodal import DEFAULT_IMAGE_PROMPT
 
@@ -251,12 +251,13 @@ class AgentSnapshot(AiModel):
 
 
 class ToolDefinition(AiModel):
-    """工具来源决定可信参数校验，不由模型自行选择。"""
+    """来源决定参数校验，并发标记仅供宿主调度，不进入模型协议或调用参数。"""
 
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=16000)
     input_schema: dict[str, object]
     source: Literal["chat", "builtin", "mcp", "media"]
+    parallel_safe: bool = Field(default=False, exclude=True)
 
 
 class ToolCall(AiModel):
@@ -273,7 +274,7 @@ class ToolCall(AiModel):
 
 
 class ToolResult(AiModel):
-    """正文由执行图的上下文预算限制，界面附件独立交付，图片字节不参与序列化。"""
+    """模型观察图与可登记素材的原图独立保留，原图不自动发送或参与序列化。"""
 
     call_id: str
     name: str
@@ -281,6 +282,9 @@ class ToolResult(AiModel):
     is_error: bool = False
     attachments: tuple[MediaAssetView, ...] = Field(default=(), exclude=True)
     images: tuple[ModelImage, ...] = Field(default=(), max_length=8, exclude=True, repr=False)
+    image_outputs: tuple[ValidatedImage, ...] = Field(
+        default=(), max_length=8, exclude=True, repr=False,
+    )
 
 
 class TurnMessage(AiModel):

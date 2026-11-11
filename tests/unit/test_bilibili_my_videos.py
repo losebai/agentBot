@@ -121,8 +121,8 @@ async def test_qq_bilibili_schema_reaches_model_binding_and_executes_my_videos()
         'bilibili_get_my_videos', 'bilibili_login_status',
     )).chat_tools
     service = SimpleNamespace(my_videos=AsyncMock(return_value={'videos': [], 'total': 0}))
-    context = SimpleNamespace(user_id='100', allowed_tools=frozenset(names),
-                              ensure_active=lambda: None)
+    context = SimpleNamespace(user_id='100', session_id='qq-offline',
+                              allowed_tools=frozenset(names), ensure_active=lambda: None)
     bridge = SimpleNamespace(context=AsyncMock(return_value=context))
     tools = BilibiliTools(lambda: service, lambda: {'100'})
     runtime = ToolRuntime(NoRemoteTools(), chat_bridge=bridge, bilibili_tools=tools)

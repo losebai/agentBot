@@ -40,7 +40,8 @@ async def test_write_tool_rechecks_real_qq_sender_before_side_effect():
     """模型无法把普通群成员提升为超级用户。"""
     service = SimpleNamespace(write=AsyncMock())
     bridge = SimpleNamespace(context=AsyncMock(return_value=SimpleNamespace(
-        user_id='200', allowed_tools=frozenset({'bilibili_reply_comment'}),
+        user_id='200', session_id='qq-session',
+        allowed_tools=frozenset({'bilibili_reply_comment'}),
         ensure_active=lambda: None)))
     tools = BilibiliTools(lambda: service, lambda: {'100'})
     session = tools.bind(

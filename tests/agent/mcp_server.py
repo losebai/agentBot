@@ -14,15 +14,32 @@ from starlette.routing import Route
 @asynccontextmanager
 async def peer(*, foreign=False, repeating=False, status=200, call_wait=None,
                tool_name="lookup", tool_schema=None, tool_result=None, tool_names=None,
-               response_sse=False, initialize_wait=None, session_id=False, delete_wait=None):
-    """支持真实 SSE、初始化屏障和完整工具调用，验证并发与取消而不连接公网。"""
+               response_sse=False, initialize_wait=None, session_id=False, delete_wait=None,
+               tool_annotations=None, sse_async_calls=False):
+    """支持真实 SSE、调用屏障和只读标记，验证并发与取消而不连接公网。"""
     queue = asyncio.Queue()
+    responses = set()
     state = {
         "calls": [], "active": 0, "entered": asyncio.Event(),
         "tool_requests": [], "authorization": [],
+        "calls_entered": asyncio.Queue(),
         "initializing": asyncio.Event(),
         "terminating": asyncio.Event(),
     }
+
+    def tool_payload(params):
+        """固定或按参数生成结果，正常工具与 SSE 后台响应复用相同契约。"""
+        result = tool_result(params) if callable(tool_result) else tool_result
+        return result if result is not None else {
+            "content": [{"type": "text", "text": "local result"}], "isError": False,
+        }
+
+    async def sse_tool_response(data):
+        """标准 SSE POST 立即确认接收，工具结果随后经事件流交付，允许多个在途 RPC。"""
+        if call_wait is not None:
+            await call_wait.wait()
+        await queue.put({"jsonrpc": "2.0", "id": data["id"],
+                         "result": tool_payload(data["params"])})
 
     async def endpoint(request):
         """使用真实 HTTP 收发初始化、发现及调用消息，不连接公网。"""
@@ -53,6 +70,8 @@ async def peer(*, foreign=False, repeating=False, status=200, call_wait=None,
                     {
                         "name": name,
                         "description": "test",
+                        **({"annotations": tool_annotations}
+                           if tool_annotations is not None else {}),
                         "inputSchema": tool_schema or {
                             "type": "object",
                             "properties": {},
@@ -65,13 +84,17 @@ async def peer(*, foreign=False, repeating=False, status=200, call_wait=None,
                 result["nextCursor"] = "again"
         elif method == "tools/call":
             state["tool_requests"].append(data["params"])
+            state["calls_entered"].put_nowait(data["params"])
             state["authorization"].append(request.headers.get("Authorization"))
             state["entered"].set()
+            if sse_async_calls and request.url.path == "/message":
+                task = asyncio.create_task(sse_tool_response(data))
+                responses.add(task)
+                task.add_done_callback(responses.discard)
+                return Response(status_code=202)
             if call_wait is not None:
                 await call_wait.wait()
-            result = tool_result if tool_result is not None else {
-                "content": [{"type": "text", "text": "local result"}], "isError": False,
-            }
+            result = tool_payload(data["params"])
         else:
             result = {}
         message = {"jsonrpc": "2.0", "id": data["id"], "result": result}
@@ -119,6 +142,9 @@ async def peer(*, foreign=False, repeating=False, status=200, call_wait=None,
         assert server.started
         yield f"http://127.0.0.1:{sock.getsockname()[1]}", state
     finally:
+        for response in responses:
+            response.cancel()
+        await asyncio.gather(*responses, return_exceptions=True)
         server.should_exit = True
         await asyncio.wait_for(task, 5)
         sock.close()

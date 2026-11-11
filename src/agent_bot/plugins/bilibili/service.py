@@ -11,7 +11,9 @@ from typing import Any
 
 from agent_bot.agent.errors import AgentError
 from agent_bot.database_pool import finish_database_write
+from agent_bot.materials.store import MaterialStore
 from agent_bot.media.contracts import MediaOwner
+from agent_bot.media.errors import MediaError
 from agent_bot.media.store import MediaStore
 from agent_bot.plugins.bilibili.client import BilibiliClient
 from agent_bot.plugins.bilibili.contracts import (
@@ -113,12 +115,19 @@ class BilibiliService:
     async def write(self, tool: str,
                     args: PublishArguments | ReplyArguments | DynamicPublishArguments, *,
                     owner: MediaOwner, request_id: str,
-                    media_store: MediaStore | None = None) -> dict:
-        """先返回既有防重结果，新请求验证全部媒体后才占位并开始外部写入。"""
+                    media_store: MediaStore | None = None,
+                    material_store: MaterialStore | None = None) -> dict:
+        """先返回既有结果，按显式来源校验整批图片后才占位并开始外部写入。"""
         async with self._write_lock:
             account = await self.require_account()
+            arguments = args.model_dump()
+            if isinstance(args, DynamicPublishArguments):
+                # 新增来源不能改变旧资产请求的防重键，避免升级后重入成功请求再次发布。
+                unused_source = ('image_asset_ids' if args.image_material_ids
+                                 else 'image_material_ids')
+                arguments.pop(unused_source)
             signature = json.dumps([account.uid, owner.model_dump(), request_id, tool,
-                                    args.model_dump()], sort_keys=True, ensure_ascii=False)
+                                    arguments], sort_keys=True, ensure_ascii=False)
             key = hashlib.sha256(signature.encode()).hexdigest()
             cached = await self.store.cached_result(key)
             if cached is not None:
@@ -134,11 +143,18 @@ class BilibiliService:
                     raise AgentError('BILIBILI_INVALID_MEDIA', status_code=422)
             dynamic_images = ()
             if tool == 'bilibili_publish_dynamic' and isinstance(args, DynamicPublishArguments):
-                if media_store is None:
-                    raise AgentError('MEDIA_NOT_INITIALIZED', status_code=503)
-                dynamic_images = await prepare_dynamic_images(
-                    media_store, args.image_asset_ids, owner,
-                )
+                if args.image_material_ids:
+                    if material_store is None:
+                        raise MediaError('MATERIAL_NOT_INITIALIZED', status_code=503)
+                    dynamic_images = await prepare_dynamic_images(
+                        material_store, args.image_material_ids, owner,
+                    )
+                else:
+                    if media_store is None:
+                        raise AgentError('MEDIA_NOT_INITIALIZED', status_code=503)
+                    dynamic_images = await prepare_dynamic_images(
+                        media_store, args.image_asset_ids, owner,
+                    )
             cached = await self.store.begin(key, account.uid, tool)
             if cached is not None:
                 return cached

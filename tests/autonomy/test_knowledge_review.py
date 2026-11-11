@@ -273,29 +273,42 @@ async def test_autonomy_worker_owns_and_cancels_review_background(review_setup, 
     assert stopped.is_set()
 
 
-async def test_learning_records_count_rejections_and_errors_without_exposing_content(review_setup):
-    """真实判断独立分页；无收录也展示拒绝、错误及待办，不向列表复制私聊正文。"""
+async def test_learning_records_only_paginate_accepted_sources_without_exposing_content(
+    review_setup,
+):
+    """混合判断先过滤再统计与分页，未收录状态和私人正文不能进入成功学习列表。"""
     from agent_bot.knowledge.review import Admission
 
     setup = review_setup
-    for id in ('a', 'c', 'd'):
+    for id in ('a', 'c', 'd', 'e', 'f'):
         await save_call(setup, id=id)
     claim = await setup.reviews.claim(30)
     reviewing = await setup.reviews.records()
-    assert any(row['review']['status'] == 'reviewing' for row in reviewing['items'])
-    assert all('token' not in row['review'] for row in reviewing['items'])
+    assert reviewing == {'items': [], 'total': 0, 'summary': {'accepted': 0}}
     await setup.reviews.finish(claim, error_code='AI_TIMEOUT')
     claim = await setup.reviews.claim(30)
     await setup.reviews.finish(claim, admission=Admission(allow=False, reason='无通用知识'))
-    first, second = await asyncio.gather(setup.reviews.records(limit=2),
-                                        setup.reviews.records(page=2, limit=2))
-    assert first['total'] == second['total'] == 3
-    assert first['summary'] == {'failed': 1, 'rejected': 1, 'pending': 1}
-    assert len(first['items']) == 2 and len(second['items']) == 1
+    for reason in ('来源包含通用方法', '来源佐证通用方法'):
+        claim = await setup.reviews.claim(30)
+        await setup.reviews.finish(claim, admission=Admission.model_validate_json(
+            decision(reason=reason)))
+    first, second = await asyncio.gather(setup.reviews.records(limit=1),
+                                        setup.reviews.records(page=2, limit=1))
+    assert first['total'] == second['total'] == 2
+    assert first['summary'] == second['summary'] == {'accepted': 2}
+    assert len(first['items']) == len(second['items']) == 1
     assert not ({item['id'] for item in first['items']} & {item['id'] for item in second['items']})
-    assert second['items'][0]['review']['error_code'] == 'AI_TIMEOUT'
+    assert first['items'][0]['id'] > second['items'][0]['id']
+    assert first['items'][0]['review']['reason'] == '来源佐证通用方法'
+    assert second['items'][0]['review']['reason'] == '来源包含通用方法'
+    knowledge = (await setup.knowledge.list()).items
+    assert len(knowledge) == 1
+    for item in first['items'] + second['items']:
+        assert item['review']['status'] == 'accepted'
+        assert item['review']['knowledge_id'] == knowledge[0].id
+        assert set(item['review']) == {'status', 'reason', 'knowledge_id'}
     assert 'input' not in first['items'][0] and 'content' not in first['items'][0]
-    assert not (await setup.knowledge.list()).items
+    assert (await setup.reviews.records(page=3, limit=1))['items'] == []
 
 
 async def test_failed_identity_does_not_starve_other_profiles(review_setup, store, monkeypatch):

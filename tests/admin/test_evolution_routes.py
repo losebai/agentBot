@@ -16,7 +16,7 @@ EVOLUTION_SQL = (Path('sql/agent-evolution.sqlite.sql').read_text('utf-8')
 async def test_learning_status_is_authenticated_paginated_and_independent_of_habit_profiles(
     agent_api, agent_database, agent_params,  # noqa: F811
 ):
-    """没有习惯画像也可读取知识判断状态；认证、分页校验与运行开关仍有效。"""
+    """已收录记录独立于习惯画像；未收录不占页数，认证与运行开关仍有效。"""
     import json
 
     from agent_bot.ai.call_records import insert_record
@@ -24,20 +24,28 @@ async def test_learning_status_is_authenticated_paginated_and_independent_of_hab
     api, _, runtime = agent_api
     store = EvolutionStore(agent_params, connect=agent_database.connect)
     runtime.agent_service.evolution = EvolutionService(store, secret='offline')
-    await store.run(lambda connection: insert_record(connection, {
-        'type': 'ordinary', 'source': 'offline', 'source_id': 'source', 'status': 'completed',
-        'content': '不应进入学习列表的私人正文',
-        'data': {'knowledge_review': {'status': 'rejected', 'reason': '缺乏可复用知识'}},
-    }), write=True)
+    for index, status in enumerate(('accepted', 'accepted', 'pending', 'reviewing',
+                                     'rejected', 'failed')):
+        await store.run(lambda connection, index=index, status=status: insert_record(connection, {
+            'type': 'ordinary', 'source': 'offline', 'source_id': str(index),
+            'status': 'completed', 'content': '不应进入学习列表的私人正文',
+            'data': {'knowledge_review': {'status': status, 'reason': '已提炼可复用知识',
+                                          'knowledge_id': index + 1}},
+        }), write=True)
     path = '/api/v1/evolution/learning'
     assert (await api.get(path)).status_code == 401
     assert (await api.get(path + '?page=0', headers=HEADERS)).status_code == 422
     result = (await api.get(path + '?page=1&limit=1', headers=HEADERS)).json()
-    assert result['total'] == 1 and result['summary'] == {'rejected': 1}
+    assert result['total'] == 2 and result['summary'] == {'accepted': 2}
     assert result['enabled'] is False
-    assert result['items'][0]['review']['reason'] == '缺乏可复用知识'
+    assert len(result['items']) == 1
+    assert result['items'][0]['review'] == {
+        'status': 'accepted', 'reason': '已提炼可复用知识', 'knowledge_id': 2,
+    }
     assert '私人正文' not in json.dumps(result, ensure_ascii=False)
-    assert (await api.get(path + '?page=2&limit=1', headers=HEADERS)).json()['items'] == []
+    second = (await api.get(path + '?page=2&limit=1', headers=HEADERS)).json()
+    assert second['items'][0]['review']['knowledge_id'] == 1 and second['total'] == 2
+    assert (await api.get(path + '?page=3&limit=1', headers=HEADERS)).json()['items'] == []
 
 
 async def test_evolution_admin_control_requires_authentication_and_revision(

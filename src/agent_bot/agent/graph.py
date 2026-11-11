@@ -346,7 +346,13 @@ def build_agent_graph(
                 try:
                     result = await tools.call(call)
                 except ToolResultRejectedError as error:
-                    error.call_id = call.call_id
+                    # 已收到但被拒绝的响应独立归档，其他在途调用不能因此冒领失败结论。
+                    await emit(
+                        "tool_result", turn, tool=call.name, call_id=call.call_id,
+                        code=error.code, message="工具返回校验失败", arguments=call.arguments,
+                        duration_ms=int((time.monotonic() - started) * 1000),
+                        result={"error_code": error.code, "outcome": "result_rejected"},
+                    )
                     raise
                 code = "AGENT_TOOL_FAILED" if result.is_error else None
                 message = "工具执行失败" if result.is_error else "工具执行完成"

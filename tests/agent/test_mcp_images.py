@@ -46,7 +46,9 @@ async def test_screenshot_response_reaches_model_without_exposing_image_bytes(re
             result = await conn.call(ToolCall(call_id="shot-1", name="lookup", arguments={}))
     assert result.content == "截图观察结果" and len(result.images) == 1
     assert result.images[0].source_size_bytes > 262144
+    assert result.image_outputs[0].data == base64.b64decode(payload["content"][1]["data"])
     assert "images" not in result.model_dump()
+    assert "image_outputs" not in result.model_dump()
     assert payload["content"][1]["data"] not in result.model_dump_json()
     messages = to_langchain_messages((TurnMessage(role="tool", tool_result=result),))
     assert messages[0].type == "tool" and messages[0].tool_call_id == "shot-1"

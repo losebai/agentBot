@@ -74,10 +74,12 @@ class McpWorker:
         self.write_stream = None
         self.http_client = None
         self.failure = None
+        self.pending = set()
+        self.calls = {}
+        self._closing_task = None
 
     async def _serve(self):
-        """在同一任务进入和退出 SDK，转换结果时不丢弃决策的结构化契约。"""
-        current = None
+        """同一任务拥有 SDK，独立 RPC 由受管子任务执行，退出前全部取消并等待。"""
         stage = "connect"
         try:
 
@@ -86,8 +88,9 @@ class McpWorker:
                 self.failure = error
                 if not self.ready.done():
                     self.ready.set_result(error)
-                if current is not None and not current.done():
-                    current.set_result(error)
+                for future in tuple(self.pending):
+                    if not future.done():
+                        future.set_result(error)
 
             factory = client_factory(
                 self.server,
@@ -127,25 +130,54 @@ class McpWorker:
                     session, self.server, self.remaining, catalog=self.catalog,
                 )
                 self.ready.set_result(None)
-                while True:
-                    stage = "idle"
-                    call, current = await self.queue.get()
-                    stage = "call"
-                    definition = next((t for t in self.tools if t.name == call.name), None)
-                    if definition is None:
-                        raise AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)
-                    ToolSchema.validate_arguments(definition, call.arguments)
-                    result = await session.call_tool(
-                        call.name,
-                        call.arguments,
-                        read_timeout_seconds=min(self.server.timeout_seconds, self.remaining()),
-                    )
-                    value = self.result_converter(call, result)
-                    if not current.done():
-                        current.set_result(value)
-                    current = None
-                    # 空闲连接只保留目录和认证快照，不长期引用上一请求的工具正文。
-                    call = definition = result = value = None
+
+                async def invoke(call, future):
+                    """共享已初始化会话按 RPC ID 匹配结果，单项失败不重放其他工具。"""
+                    try:
+                        definition = next((t for t in self.tools if t.name == call.name), None)
+                        if definition is None:
+                            raise AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)
+                        ToolSchema.validate_arguments(definition, call.arguments)
+                        result = await session.call_tool(
+                            call.name,
+                            call.arguments,
+                            read_timeout_seconds=min(self.server.timeout_seconds, self.remaining()),
+                        )
+                        value = self.result_converter(call, result)
+                        if not future.done():
+                            future.set_result(value)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        failure = self.failure or classify(error)
+                        self.failure = failure
+                        logger.warning(
+                            "MCP 交互失败：service=%s stage=call code=%s causes=%s",
+                            self.server.code, failure.code,
+                            ",".join(dict.fromkeys(
+                                type(leaf).__name__ for leaf in _error_leaves(error)
+                            )),
+                        )
+                        if not future.done():
+                            future.set_result(failure)
+                    finally:
+                        self.calls.pop(future, None)
+
+                try:
+                    while True:
+                        stage = "idle"
+                        call, future = await self.queue.get()
+                        if not future.done():
+                            self.calls[future] = asyncio.create_task(invoke(call, future))
+                        # 空闲连接不能保留上一请求的参数和结果。
+                        call = future = None
+                finally:
+                    # SDK 上下文必须由所有者退出；先清空 RPC，防止关闭会话后仍有调用访问。
+                    tasks = tuple(self.calls.values())
+                    for task in tasks:
+                        task.cancel()
+                    with anyio.CancelScope(shield=True):
+                        await asyncio.gather(*tasks, return_exceptions=True)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -157,14 +189,17 @@ class McpWorker:
             )
             if not self.ready.done():
                 self.ready.set_result(failure)
-            if current is not None and not current.done():
-                current.set_result(failure)
+            self.failure = failure
+            for future in tuple(self.pending):
+                if not future.done():
+                    future.set_result(failure)
         finally:
             failure = AgentError("AGENT_MCP_UNAVAILABLE", status_code=503)
             if not self.ready.done():
                 self.ready.set_result(failure)
-            if current is not None and not current.done():
-                current.set_result(failure)
+            for future in tuple(self.pending):
+                if not future.done():
+                    future.set_result(self.failure or failure)
 
     async def start(self):
         try:
@@ -175,16 +210,42 @@ class McpWorker:
             raise result
 
     async def call(self, call):
-        if self.task.done():
+        """调用方取消时撤销并等待自己的 RPC，其他结果始终由独立 future 接收。"""
+        if self.task.done() or self.failure is not None:
             raise AgentError("AGENT_MCP_UNAVAILABLE", status_code=503)
         future = asyncio.get_running_loop().create_future()
-        await self.queue.put((call, future))
-        result = await asyncio.wait_for(future, min(self.server.timeout_seconds, self.remaining()))
-        if isinstance(result, AgentError):
-            raise result
-        return result
+        self.pending.add(future)
+        try:
+            # 入队等待也受原总期限约束；排队期间取消的项目由所有者跳过。
+            async def wait_result():
+                """共享一次有界预算完成交接和等待，不重置单个工具的超时。"""
+                await self.queue.put((call, future))
+                return await future
+
+            result = await asyncio.wait_for(
+                wait_result(), min(self.server.timeout_seconds, self.remaining()),
+            )
+            if isinstance(result, AgentError):
+                raise result
+            return result
+        finally:
+            future.cancel()
+            self.pending.discard(future)
+            task = self.calls.get(future)
+            if task is not None:
+                # SSE 写通道可能仍等待原 POST；先关闭所属连接，避免取消通知反向堵塞清理。
+                self.failure = self.failure or AgentError("AGENT_MCP_UNAVAILABLE", status_code=503)
+                with anyio.CancelScope(shield=True):
+                    await self.close()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def close(self):
+        """同批 RPC 可同时取消，所有调用方等待同一个关闭任务，避免重复取消 SDK 所有者。"""
+        if self._closing_task is None:
+            self._closing_task = asyncio.create_task(self._close())
+        await asyncio.shield(self._closing_task)
+
+    async def _close(self):
         """先收紧退出请求预算，再取消并等待 SDK；不能遗留受屏蔽的会话 DELETE。"""
         if self.http_client is not None:
             # 长事件流的空闲 read=None 不适用于退出时的 DELETE/取消通知。

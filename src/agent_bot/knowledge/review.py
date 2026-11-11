@@ -65,20 +65,17 @@ class KnowledgeReviewStore(AiDatabase):
     """行锁领取既有调用中的待判断标记；判断与知识新增在同一事务收尾。"""
 
     async def records(self, *, page: int = 1, limit: int = 10) -> dict:
-        """分页提供实际学习状态，不要求先有表达习惯画像；列表不读取私人正文。"""
+        """只分页展示已成功收录的来源，计数使用同一条件且不读取私人正文。"""
         page_limit(limit)
         if type(page) is not int or page < 1:
             raise AiError('AI_INVALID_PAGE', status_code=422)
 
         def read(connection):
-            """状态投影和统计共用同一筛选，拒绝及失败保留可见原因。"""
-            condition = "JSON_EXTRACT(data,'$.knowledge_review.status') IS NOT NULL"
-            counts = query(connection,
-                "SELECT JSON_EXTRACT(data,'$.knowledge_review.status') AS status,"
-                'COUNT(*) AS total FROM agent_bot_call_record WHERE ' + condition
-                + " GROUP BY JSON_EXTRACT(data,'$.knowledge_review.status')")
-            summary = {json_value(row['status']) if row['status'].startswith('"')
-                       else row['status']: row['total'] for row in counts}
+            """先过滤已收录再分页，避免未收录来源挤占页数或计入成功总数。"""
+            condition = "JSON_EXTRACT(data,'$.knowledge_review.status') = 'accepted'"
+            total = query(connection,
+                'SELECT COUNT(*) AS total FROM agent_bot_call_record WHERE ' + condition,
+                one=True)['total']
             rows = query(connection,
                 'SELECT id,create_time,type,source,status AS call_status,'
                 "JSON_EXTRACT(data,'$.knowledge_review') AS review "
@@ -88,7 +85,7 @@ class KnowledgeReviewStore(AiDatabase):
                         key: value for key, value in json_value(row['review']).items()
                         if key in {'status', 'reason', 'error_code', 'knowledge_id'}
                     }} for row in rows],
-                    'total': sum(summary.values()), 'summary': summary}
+                    'total': total, 'summary': {'accepted': total}}
         return await self.run(read)
 
     @staticmethod

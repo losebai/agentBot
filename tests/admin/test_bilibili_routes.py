@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 from agent_bot.admin.agent_chat import AgentChatProbe, AgentProbeRequest
@@ -43,13 +44,14 @@ async def test_bilibili_routes_require_auth_and_running_plugin(admin_store, admi
         assert 'qrcode_key' not in response.json()
 
 
+@pytest.mark.parametrize('source', ['image_asset_ids', 'image_material_ids'])
 async def test_dynamic_http_route_requires_auth_runtime_and_scoped_assets(
-    admin_store, admin_runtime,
+    admin_store, admin_runtime, source,
 ):
-    """HTTP 发布继承管理认证，显式请求 ID 与上传会话用于防重和媒体授权。"""
+    """两种图片来源继承管理认证，显式请求号与会话用于防重和媒体授权。"""
     app = FastAPI()
     install_admin(app, admin_store, admin_runtime, AdminConfig(token='offline-admin'))
-    body = {'text': '今天的照片', 'image_asset_ids': ['a' * 32],
+    body = {'text': '今天的照片', source: ['a' * 32],
             'session_id': 'dynamic-test', 'request_id': 'stable-dynamic-request'}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url='http://offline.test') as client:
@@ -64,18 +66,19 @@ async def test_dynamic_http_route_requires_auth_runtime_and_scoped_assets(
             service=service))
         media_store = object()
         admin_runtime.media_resources = SimpleNamespace(
-            store=media_store, require_ready=lambda: None,
+            store=media_store, materials=object(), require_ready=lambda: None,
         )
         response = await client.post(path, json=body, headers=headers)
         assert response.status_code == 201, response.text
         assert response.headers['cache-control'] == 'no-store'
         args, kwargs = service.write.call_args
         assert args[0] == 'bilibili_publish_dynamic'
-        assert args[1].image_asset_ids == ['a' * 32]
+        assert getattr(args[1], source) == ['a' * 32]
         assert kwargs['owner'].entry == 'admin'
         assert kwargs['owner'].session_id == 'admin_dynamic-test'
         assert kwargs['request_id'] == 'stable-dynamic-request'
         assert kwargs['media_store'] is media_store
+        assert kwargs['material_store'] is admin_runtime.media_resources.materials
         service.write.reset_mock()
         invalid = await client.post(path, json={**body, 'uid': '999'}, headers=headers)
         assert invalid.status_code == 422

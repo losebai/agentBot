@@ -19,7 +19,7 @@ MAX_MCP_CATALOG_TOOLS = 256
 
 
 async def discover(session, server, remaining, *, catalog=False):
-    """执行按白名单校验结构；管理只读目录展示全部定义，超限均明确拒绝。"""
+    """按白名单校验结构，仅已配置搜索入口或声明只读的工具允许并发调度。"""
     maximum = MAX_MCP_CATALOG_TOOLS if catalog else MAX_MCP_TOOLS
     cursor, seen, tools = None, set(), []
     for _ in range(10):
@@ -39,6 +39,10 @@ async def discover(session, server, remaining, *, catalog=False):
                 description=item.description or "",
                 input_schema=item.input_schema,
                 source="mcp",
+                parallel_safe=(
+                    item.name == server.search_tool
+                    or (item.annotations is not None and item.annotations.read_only_hint is True)
+                ),
             )
             if catalog:
                 # 管理员需能看到尚不兼容的工具才能将其关闭；展示不能触发 schema 引用解析。
@@ -65,7 +69,7 @@ async def discover(session, server, remaining, *, catalog=False):
 
 
 def convert_result(call, result):
-    """远端错误保留有限诊断；成功正文大小交给执行图的可配置上下文预算。"""
+    """图片原件与模型副本独立保留；错误仅留有限诊断，正文受执行图总预算限制。"""
     if not isinstance(result, types.CallToolResult):
         raise ToolResultRejectedError("AGENT_MCP_RESULT_UNSUPPORTED")
     if result.is_error:
@@ -95,7 +99,7 @@ def convert_result(call, result):
         if total > MAX_TOTAL_IMAGE_BYTES:
             raise ToolResultRejectedError("MEDIA_TOO_LARGE", status_code=413)
         try:
-            images.append(ImagePreparer().prepare(data, item.mime_type).model_image)
+            images.append(ImagePreparer().prepare(data, item.mime_type))
         except MediaError as error:
             raise ToolResultRejectedError(error.code, status_code=error.status_code) from error
     try:
@@ -108,4 +112,7 @@ def convert_result(call, result):
         )
     except AgentError as error:
         raise ToolResultRejectedError(error.code, status_code=error.status_code) from error
-    return ToolResult(call_id=call.call_id, name=call.name, content=content, images=tuple(images))
+    return ToolResult(
+        call_id=call.call_id, name=call.name, content=content,
+        images=tuple(image.model_image for image in images), image_outputs=tuple(images),
+    )

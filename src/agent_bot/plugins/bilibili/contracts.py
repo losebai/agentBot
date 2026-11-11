@@ -58,20 +58,32 @@ class ReplyArguments(VideoArguments):
 
 
 class DynamicPublishArguments(Arguments):
-    """图文动态只接受本会话的 PNG/JPEG 资产，图片顺序与传入顺序一致。"""
+    """显式区分临时资产与持久素材，整批只选一种来源并保持图片顺序。"""
 
     text: str = Field(min_length=1, max_length=2000, description='动态正文，最多 2000 字')
     image_asset_ids: list[Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')]] = Field(
-        min_length=1, max_length=9, description='按发布顺序排列的图片资产 ID，最多 9 张',
+        default_factory=list, max_length=9,
+        description='本会话上传或生成的临时图片资产 ID，最多 9 张；不能填历史素材 ID',
+    )
+    image_material_ids: list[Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')]] = Field(
+        default_factory=list, max_length=9,
+        description='本会话持久图片素材 ID，来自历史素材标记或 material_search，最多 9 张',
     )
 
-    @field_validator('image_asset_ids')
+    @field_validator('image_asset_ids', 'image_material_ids')
     @classmethod
     def unique_images(cls, value: list[str]) -> list[str]:
-        """拒绝重复资产，防止同一图片被意外多次插入动态。"""
+        """拒绝重复图片，防止同一原件被意外多次插入动态。"""
         if len(set(value)) != len(value):
             raise ValueError('duplicate image assets')
         return value
+
+    @model_validator(mode='after')
+    def require_image_source(self) -> 'DynamicPublishArguments':
+        """来源必须且只能选择一种，避免空图文和隐式切换素材存储。"""
+        if bool(self.image_asset_ids) == bool(self.image_material_ids):
+            raise ValueError('choose either image_asset_ids or image_material_ids')
+        return self
 
 
 class PublishArguments(Arguments):

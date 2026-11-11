@@ -20,6 +20,7 @@ from agent_bot.plugins.bilibili.contracts import BILIBILI_TOOLS, TOOL_MODELS, WR
 
 if TYPE_CHECKING:
     from agent_bot.agent.tools.chat import ChatToolBridge
+    from agent_bot.materials.store import MaterialStore
     from agent_bot.media.store import MediaStore
     from agent_bot.plugins.bilibili.service import BilibiliService
 
@@ -35,9 +36,13 @@ DESCRIPTIONS = {
     'bilibili_publish_video': '投稿当前会话的 MP4 视频和封面图片资产，必须提供 asset_id，'
                               '不可传文件路径或 URL。返回已提交审核，不表示已公开。'
                               '转载 copyright=2 时必须提供 source。',
-    'bilibili_publish_dynamic': '发布B站图文动态：提供正文 text 和按顺序排列的 image_asset_ids。'
-                                '只接受当前会话的 PNG/JPEG 图片资产，1到9张、正文最多2000字；'
-                                '可使用本次上传或工具生成的图片ID，不接受路径或远程URL。'
+    'bilibili_publish_dynamic': '发布B站图文动态：提供正文 text 和一组按发布顺序排列的图片ID。'
+                                '本次上传或工具生成的临时资产使用 image_asset_ids；'
+                                '历史中[图片 素材ID=…]或 material_search 返回的持久素材，'
+                                '必须使用 image_material_ids，不能填入 image_asset_ids。'
+                                '两个图片来源只选一种，均限当前会话 PNG/JPEG，1到9张、'
+                                '正文最多2000字；发布素材不需要先调用 material_get 向QQ重发。'
+                                '不接受路径或远程URL。'
                                 '仅管理员或QQ超级用户可用，返回已提交不保证立即公开。',
 }
 
@@ -58,9 +63,11 @@ class BilibiliTools:
 
     def bind(self, request: AgentRequest, authority: ExecutionAuthority,
              media_scope: MediaScope | None, media_store: MediaStore | None,
-             chat_bridge: ChatToolBridge | None) -> BilibiliToolSession:
+             chat_bridge: ChatToolBridge | None, *,
+             material_store: MaterialStore | None = None) -> BilibiliToolSession:
         """每个调用会重新校验身份，绑定时不能永久授予写权限。"""
-        return BilibiliToolSession(self, request, authority, media_scope, media_store, chat_bridge)
+        return BilibiliToolSession(self, request, authority, media_scope, media_store, chat_bridge,
+                                   material_store=material_store)
 
 
 class BilibiliToolSession:
@@ -68,12 +75,14 @@ class BilibiliToolSession:
 
     def __init__(self, tools: BilibiliTools, request: AgentRequest,
                  authority: ExecutionAuthority, scope: MediaScope | None,
-                 media_store: MediaStore | None, bridge: ChatToolBridge | None) -> None:
-        """定义仍须由 ToolPolicy 与入口和 Agent 白名单求交集。"""
+                 media_store: MediaStore | None, bridge: ChatToolBridge | None, *,
+                 material_store: MaterialStore | None = None) -> None:
+        """存储和会话归属由宿主绑定，定义仍须与入口和 Agent 白名单求交集。"""
         self.tools, self.request, self.authority = tools, request, authority
         self.owner = scope.owner if scope else MediaOwner(
             entry=authority.entry, session_id=request.session_id)
         self.media_store, self.bridge = media_store, bridge
+        self.material_store = material_store
         self.definitions = tuple(ToolDefinition(
             name=name, source='builtin', description=DESCRIPTIONS[name] + (
                 '\n本次上传的图片资产 ID：' + ', '.join(request.attachment_ids)
@@ -94,7 +103,8 @@ class BilibiliToolSession:
                 raise AgentError('AGENT_TOOL_UNAUTHORIZED', status_code=403)
             context = await self.bridge.context(self.authority)
             context.ensure_active()
-            if (call.name not in context.allowed_tools or (
+            if (context.session_id != self.owner.session_id
+                or call.name not in context.allowed_tools or (
                 call.name in WRITE_TOOLS
                 and context.user_id not in self.tools.superusers_provider()
             )):
@@ -111,7 +121,8 @@ class BilibiliToolSession:
         else:
             value = await service.write(call.name, args, owner=self.owner,
                                         request_id=self.request.request_id,
-                                        media_store=self.media_store)
+                                        media_store=self.media_store,
+                                        material_store=self.material_store)
         content = json.dumps(value, ensure_ascii=False)
         if len(content) > 32000:
             raise AgentError('AGENT_TOOL_RESULT_TOO_LARGE', status_code=422)

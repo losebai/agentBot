@@ -7,6 +7,7 @@ from agent_bot.agent.tools.host_contracts import HOST_TOOLS
 from agent_bot.agent.tools.knowledge import KnowledgeSearchTool
 from agent_bot.agent.tools.local_media import validate_local_call
 from agent_bot.agent.tools.materials import MaterialGetTool, MaterialSearchTool
+from agent_bot.agent.tools.mcp_images import McpImageMaterials
 from agent_bot.agent.tools.policy import ADMIN_MEDIA_TOOLS, CHAT_TOOLS, ToolPolicy
 from agent_bot.agent.tools.public_http import PublicPageReader
 from agent_bot.agent.tools.read_url import ReadUrlTool
@@ -114,6 +115,7 @@ class ToolRuntime:
             if self.bilibili_tools is not None:
                 session = self.bilibili_tools.bind(
                     request, authority, media_scope, self.media_store, self.chat_bridge,
+                    material_store=self.material_store,
                 )
                 for definition in session.definitions:
                     if definition.name in handlers:
@@ -204,4 +206,30 @@ class ToolRuntime:
                 authority=auth,
                 available=tuple(definitions),
             )
+            if (authority.entry == "qq" and media_scope is not None
+                    and any(tool.name == "material_get" and tool.source == "builtin"
+                            for tool in selected)):
+
+                async def ensure_image_material_access() -> None:
+                    """登记前重新解析真实令牌，禁止跨入口、跨会话或过期请求留下截图。"""
+                    if (media_scope.owner.entry != "qq" or self.chat_bridge is None
+                            or authority.chat_token is None):
+                        raise AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)
+                    context = await self.chat_bridge.context(authority)
+                    context.ensure_active()
+                    if context.session_id != media_scope.owner.session_id:
+                        raise AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)
+
+                image_materials = McpImageMaterials(
+                    self.material_store, media_scope, ensure_access=ensure_image_material_access,
+                )
+
+                async def invoke_remote_with_materials(call):
+                    """RPC 完成后在调用请求内登记，不在复用的 MCP 工作任务中捕获投递上下文。"""
+                    result = await remote.call(call)
+                    return await image_materials.register(result)
+
+                for tool in selected:
+                    if tool.source == "mcp":
+                        handlers[tool.name] = invoke_remote_with_materials
             yield BoundTools(selected, handlers, remote.warnings)

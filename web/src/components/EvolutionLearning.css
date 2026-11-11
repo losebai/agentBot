@@ -1,0 +1,18 @@
+/* 面板及网格项允许收缩，表格只在自身容器内滚动，避免长原因撑开页面。 */
+.evolution-learning { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; max-width: 100%; margin-top: 20px; padding: 20px; }
+.evolution-learning-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
+.evolution-learning-header > div { flex: 1 1 240px; min-width: 0; }
+.evolution-learning h3 { margin: 0 0 6px; }
+.evolution-learning p { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.evolution-learning > .table-scroll { min-width: 0; max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+.evolution-learning-table { table-layout: fixed; min-width: 480px; }
+.evolution-learning-table th:first-child { width: 28%; }
+.evolution-learning-table th:last-child { width: 110px; }
+.evolution-learning-table td { vertical-align: top; white-space: pre-wrap; }
+.evolution-learning-empty { padding: 20px 0; text-align: center; }
+.evolution-learning > .record-pagination { margin: 0; min-width: 0; }
+/* Ant 分页的页码、条数与跳页可分行，窄屏仍能操作完整分页控件。 */
+.evolution-learning .ant-pagination { display: flex; flex-wrap: wrap; gap: 8px 0; min-width: 0; max-width: 100%; }
+@media (max-width: 700px) {
+  .evolution-learning { padding: 16px; }
+}

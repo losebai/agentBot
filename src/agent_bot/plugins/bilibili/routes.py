@@ -74,4 +74,5 @@ def install_bilibili_routes(router: APIRouter, runtime: Any) -> None:
                 'bilibili_publish_dynamic', args,
                 owner=MediaOwner(entry='admin', session_id='admin_' + body.session_id),
                 request_id=body.request_id, media_store=resources.store,
+                material_store=resources.materials,
             )

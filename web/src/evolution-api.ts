@@ -45,7 +45,7 @@ export interface EvolutionResearch {
 
 /** 管理控制只能研究既有证据并按版本应用，不能伪造原话、身份或任意档位。 */
 export class EvolutionApi extends ApiClient {
-  /** 知识判断独立分页，不因表达习惯尚未建档而丢掉判断与失败记录。 */
+  /** 仅读取已成功收录的来源，页码和总数均不包含未收录的判断。 */
   learning(signal: AbortSignal, page = 1, limit = 10) {
     return this.request<EvolutionLearningPage>(`evolution/learning?page=${page}&limit=${limit}`,
       'GET', undefined, signal);

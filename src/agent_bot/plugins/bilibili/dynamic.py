@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from agent_bot.agent.errors import AgentError
 from agent_bot.database_pool import finish_database_write
+from agent_bot.materials.store import MaterialStore
 from agent_bot.media.config import MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES
 from agent_bot.media.contracts import MediaOwner
 from agent_bot.media.errors import MediaError
@@ -23,10 +24,10 @@ class DynamicImage:
 
 
 async def prepare_dynamic_images(
-    media_store: MediaStore, ids: list[str], owner: MediaOwner,
+    image_store: MediaStore | MaterialStore, ids: list[str], owner: MediaOwner,
 ) -> tuple[DynamicImage, ...]:
-    """先授权整批元数据再校验所有内容，任何坏图都不能导致部分上传。"""
-    records = [await media_store.describe(id, owner=owner) for id in ids]
+    """按显式选择的存储校验本会话整批原件，任何坏图都不能导致部分上传。"""
+    records = [await image_store.describe(id, owner=owner) for id in ids]
     if any(record.mime_type not in {'image/png', 'image/jpeg'} for record in records):
         raise AgentError('BILIBILI_INVALID_DYNAMIC_IMAGE', status_code=422)
     if (any(record.size_bytes > MAX_IMAGE_BYTES for record in records)
@@ -34,7 +35,7 @@ async def prepare_dynamic_images(
         raise MediaError('MEDIA_TOO_LARGE', status_code=413)
     images = []
     for record in records:
-        async with media_store.open_content(record.id, owner=owner) as stream:
+        async with image_store.open_content(record.id, owner=owner) as stream:
             # 等待文件读取及解码线程结束后才能归还文件租约，避免取消时关闭仍在读取的句柄。
             raw = await finish_database_write(stream.read)
             await ImagePreparer().prepare_async(raw, record.mime_type)

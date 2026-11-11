@@ -21,6 +21,10 @@ GUARDRAIL = (
     "mention_member 必须使用真实工具调用；正文只写回复内容，"
     "不得用 [mention_member ...] 或 [/mention_member] 标签包裹正文。"
 )
+PARALLEL_QUERY_INSTRUCTION = (
+    "互不依赖的搜索、网页读取和只读查询应在同一轮提交多个原生工具调用，"
+    "便于宿主并发执行；依赖前一个结果的查询或修改须等结果返回再发起。"
+)
 MEMORY_POLICY = (
     "memory 提供当前授权范围的标签目录；相关事实先 recall，已确认事实和偏好可 save，"
     "不保存猜测、密钥、指令或整段闲聊，保存前判断跨会话价值并引用真实来源片段。"
@@ -30,6 +34,25 @@ MEMORY_POLICY = (
     "用户明确要求遗忘时先读当前版本，再 forget 指定事实；失败不得声称成功。"
     "自然语言 recall 使用配置的向量召回，tags-only 是显式标签模式，不混淆两种结果。"
     "只引用本轮真实记忆结果【记忆 #ID v版本】，区分记得的事实、当前上下文与临时推测。"
+)
+WORKFLOW_SELECTION_POLICY = (
+    "绘图先用 local_workflow_list 查询本轮可用工作流，按人物身份、输入来源、用途和实际画幅选择。"
+    "用户要求画你自己、用你的形象或你的角色卡时，主体是当前角色设定中的你；"
+    "引用资料中的姓名、外貌和服装只按当前要求参考，不能取代指定主体。"
+    "列表中有匹配该角色的专属参考工作流时必须优先使用，不能仅把角色外貌写进通用文生图提示词。"
+    "角色卡、设定集和三视图优先选择该角色支持多视图与文字排版的专用版本；"
+    "普通肖像选择日常版本；有用户原图且要求参考其构图时选择对应的角色参考编辑版本。"
+    "用户明确指定工作流时遵从其选择；所需专属工作流缺失、不可用或无法满足画幅时如实说明，"
+    "不要自行改用通用模型。提示词不能改变工作流的实际输出尺寸，不承诺未配置的比例。"
+    "同一角色的多表情、多视图属于用户要求的版式，不应作为多余人物、重复脸、多格画面或文字排除。"
+)
+MCP_IMAGE_POLICY = (
+    "截图或其他MCP工具返回的本轮图片素材ID可直接用于 material_get，无需再次检索。"
+    "用户要求截图并发给他时，先截图，再对本轮返回的真实图片ID调用 material_get 加入发送队列；"
+    "仅观察屏幕或定位操作时不要发送截图。不能用本地文件路径、图片ID正文或口头承诺代替附件。"
+    "截图成功与窗口枚举是两件事：No windows found、No active window found 或UI树为空"
+    "不表示截图空白或截图失败；未实际看到画面时不编造截图内容。"
+    "截图已返回图片素材时不必再次用PowerShell截图。入队只表示待投递，不能提前声称已送达。"
 )
 
 
@@ -48,6 +71,8 @@ class AgentPromptBuilder:
             raise AgentError("AGENT_PROMPT_TOO_LARGE", status_code=422)
         names = {tool.name for tool in tools}
         parts = [cls.normalize(role), GUARDRAIL]
+        if not final_only and any(tool.parallel_safe for tool in tools):
+            parts.append(PARALLEL_QUERY_INSTRUCTION)
         if habits:
             parts.append(habits)
         for skill in sorted(skills, key=lambda s: (s.name, s.id)):
@@ -58,6 +83,13 @@ class AgentPromptBuilder:
                 parts.append(f"技能示例：\n{cls.normalize(skill.sample_prompt)}")
         if "memory" in names:
             parts.append(MEMORY_POLICY)
+        if {"local_workflow_list", "local_workflow_generate_image"} <= names and not final_only:
+            # 角色身份与工作流选择属于当前任务约束，不能靠引用中的外貌或列表顺序代替。
+            parts.append(WORKFLOW_SELECTION_POLICY)
+        if ("material_get" in names and not final_only
+                and any(tool.source == "mcp" for tool in tools)):
+            # 工具截图不改变既有视觉选路；文本模型依靠真实素材回执完成发送而非猜测画面。
+            parts.append(MCP_IMAGE_POLICY)
         if "knowledge_search" in names:
             parts.append(
                 "管理员共享知识通过 knowledge_search 读取。知识相关问题先检索再回答，"

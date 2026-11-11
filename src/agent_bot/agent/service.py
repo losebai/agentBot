@@ -18,7 +18,7 @@ from agent_bot.agent.contracts import (
     TurnMessage,
 )
 from agent_bot.agent.engine import AgentEngine, PreparedRun
-from agent_bot.agent.errors import PARTIAL_REPLY_ERRORS, AgentError, ToolResultRejectedError
+from agent_bot.agent.errors import PARTIAL_REPLY_ERRORS, AgentError
 from agent_bot.agent.model_routing import AgentModelRouter
 from agent_bot.agent.persona import compose_system_prompt
 from agent_bot.agent.tools.policy import LEGACY_TOOLS
@@ -220,7 +220,6 @@ class AgentService:
         execution_id, started = uuid.uuid4().hex, time.monotonic()
         sequence, text, saved, prepared = 0, "", True, None
         pending_tools: dict[str, tuple[AgentEvent, float]] = {}
-        rejected_call_id = None
         begun, final, error_code, status = False, None, None, "failed"
         inputs = AsyncExitStack()
         artifacts = []
@@ -389,9 +388,6 @@ class AgentService:
                     yield event("error", code=error_code, message="Agent 执行超时", status_code=504)
                 except AiError as error:
                     error_code = error.code
-                    rejected_call_id = (
-                        error.call_id if isinstance(error, ToolResultRejectedError) else None
-                    )
                     yield event(
                         "error",
                         code=error.code,
@@ -427,8 +423,7 @@ class AgentService:
                         if begun:
                             for pending_tool, pending_started in pending_tools.values():
                                 sequence += 1
-                                result_rejected = pending_tool.call_id == rejected_call_id
-                                # 收到响应后的校验失败已知，取消或连接中断仍不能断言远端结果。
+                                # 已收到的校验失败由图逐项归档，其余在途调用只能标为结果未知。
                                 await save(
                                     self.records.append_step,
                                     StepWrite(
@@ -438,16 +433,14 @@ class AgentService:
                                         kind="tool_result",
                                         tool=pending_tool.tool,
                                         call_id=pending_tool.call_id,
-                                        status="failed" if result_rejected else "unknown",
-                                        summary=error_code if result_rejected
-                                        else "AGENT_TOOL_OUTCOME_UNKNOWN",
+                                        status="unknown",
+                                        summary="AGENT_TOOL_OUTCOME_UNKNOWN",
                                         arguments=pending_tool.arguments,
                                         result={
                                             "error_code": (
                                                 error_code or "AGENT_TOOL_OUTCOME_UNKNOWN"
                                             ),
-                                            "outcome": "result_rejected" if result_rejected
-                                            else "unknown",
+                                            "outcome": "unknown",
                                         },
                                         duration_ms=int(
                                             (time.monotonic() - pending_started) * 1000

@@ -27,6 +27,20 @@ export interface AutonomousTask {
   next_run_at?: string;
   created_at?: string; completed_at?: string | null;
   steps: { action: Action; text: string; tags: string[] }[]; outputs: unknown[]; error_code: string | null; kind?: string;
+  reflection_context?: ReflectionContext;
+  reflection_setup?: { identity: PersistentIdentity; agent_role: string; agent_personality: string; habits: string };
+  reflection_result?: { outcome: 'sleep' | 'task_created' | 'intent_disabled' | 'decision_denied' | 'awaiting_user'; task_id: string | null; next_wake_at: string };
+}
+/** 历史详情只展示实际送入模型的资料，不以当前查询结果补造当时上下文。 */
+export interface ReflectionContext {
+  observed_at: string;
+  state?: { latest_reflection: string; reflection_focus: string; next_intent: string; recent_errors: string[] };
+  experience_sources?: { task_id: string; goal: string; status: string; evidence: string; attempted_steps: { action: Action; text: string }[] }[];
+  recent_events?: { id: string; text: string; source: string; occurred_at: string; truncated?: boolean }[];
+  recent_memory?: { id: number; content: string; kind: string; topic: string; tags: string[] }[];
+  conversation?: { role: string; content: string }[];
+  open_intents?: { id: string; goal: string; status: string; cursor: number; steps: number; error_code: string | null }[];
+  recent_results?: { task_id: string; goal: string; status: string; evidence: string }[];
 }
 export interface MemoryProposal {
   id: string; revision: number; status: string; episode_id: string;

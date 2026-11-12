@@ -13,6 +13,7 @@ import { AutonomyEvolution } from '../components/AutonomyEvolution';
 import { EvolutionLearning } from '../components/EvolutionLearning';
 import { AutonomyExperiences } from '../components/AutonomyExperiences';
 import { AutonomyConversation } from '../components/AutonomyConversation';
+import { AutonomyTaskDetail, ReadableRecord } from '../components/AutonomyTaskDetail';
 import { RecordPagination } from '../components/RecordPagination';
 import './Autonomy.css';
 
@@ -56,6 +57,7 @@ export function Autonomy({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<'create' | 'identity' | 'policy' | 'state' | 'task' | 'event' | null>(null);
   const [details, setDetails] = useState<unknown>(null);
+  const [taskDetails, setTaskDetails] = useState<AutonomousTask | null>(null);
   const [hostPaused, setHostPaused] = useState(false);
   const [capture, setCapture] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -66,6 +68,9 @@ export function Autonomy({ token }: { token: string }) {
   const profile = profiles.find(item => item.id === selected);
   const inheritedAgent = agents.find(agent => agent.code === (modal === 'create' ? selectedAgent : profile?.policy.agent_code));
   const source = Form.useWatch('source', form);
+
+  // 身份切换时关闭旧任务快照，避免把上一个身份的详情留在当前界面。
+  useEffect(() => { setTaskDetails(null); }, [selected]);
 
   /** 切换身份或离开页面时取消旧读取，避免后返回的审计覆盖当前身份。 */
   const load = useCallback(async (refreshTasks = true) => {
@@ -225,8 +230,15 @@ export function Autonomy({ token }: { token: string }) {
       { key: 'tasks', label: taskTotal === null ? '任务' : `任务 (${taskTotal})`, children: <><Button icon={<PlusOutlined />} onClick={() => open('task')}>新建目标</Button>
         {taskError && <Alert type="error" message={taskError} action={<Button onClick={() => setTaskRefresh(value => value + 1)}>重试</Button>} />}
         <Table rowKey="id" dataSource={tasks} loading={taskLoading} scroll={{ x: 1160 }} pagination={false} columns={[
-          { title: '目标', dataIndex: 'goal', width: 260, render: (value: string, row: AutonomousTask) => <Button type="link" onClick={() => setDetails(row)}>{value}</Button> },
+          { title: '目标', dataIndex: 'goal', width: 260, render: (value: string, row: AutonomousTask) => <Button type="link" onClick={() => setTaskDetails(row)}>{value}</Button> },
           { title: '状态', dataIndex: 'status', render: (value: string) => <Tag>{names[value] || value}</Tag> },
+          { title: '结果 / 结论', width: 260, render: (_, row: AutonomousTask) => {
+            // 已结束不等于有结论；只展示保存的文字，不从任务目标推算成功结果。
+            const output = row.outputs.at(-1);
+            return <span className="autonomy-task-summary">{typeof output === 'string' ? output
+              : output && typeof output === 'object' && 'reflection' in output ? String(output.reflection)
+                : row.error_code || (row.status === 'succeeded' ? '查看步骤结果' : '尚无结果')}</span>;
+          } },
           { title: '步骤', render: (_, row: AutonomousTask) => `${row.cursor}/${row.steps.length}` },
           { title: '创建时间（北京时间）', dataIndex: 'created_at', width: 190, render: taskTime },
           { title: '完成时间（北京时间）', dataIndex: 'completed_at', width: 190, render: taskTime },
@@ -285,6 +297,10 @@ export function Autonomy({ token }: { token: string }) {
           <Form.Item name="task_requested" label="请求执行任务" valuePropName="checked"><Switch disabled={source === 'third_party'} /></Form.Item></>}
       </Form>
     </Modal>
-    <Modal title="记录详情" open={details !== null} footer={null} onCancel={() => setDetails(null)} width={760}><pre className="autonomy-detail">{JSON.stringify(details, null, 2)}</pre></Modal>
+    <Modal title="记录详情" open={details !== null} footer={null} onCancel={() => setDetails(null)} width={760}><ReadableRecord value={details} /></Modal>
+    <Modal title="任务详情" open={taskDetails !== null} footer={null} onCancel={() => setTaskDetails(null)} width={900}
+      styles={{ body: { maxHeight: '75dvh', overflowY: 'auto' } }}>
+      {taskDetails && <AutonomyTaskDetail task={taskDetails} />}
+    </Modal>
   </div>;
 }

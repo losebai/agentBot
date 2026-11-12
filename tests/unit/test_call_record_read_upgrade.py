@@ -22,9 +22,10 @@ def old_resource(name):
 
 
 def test_read_indexes_upgrade_existing_063_preserves_records(legacy_database):  # noqa: F811
-    """同版本部署补齐索引，历史正文不变，生成值与新库一致，第二次启动零变更。"""
+    """显式建立0.6.3基线后补齐索引，历史正文不变且第二次启动零变更。"""
     old_steps = tuple(item for item in MIGRATIONS if item.name != "call-record-read-indexes-v1")
-    upgrade_database(legacy_database, migrations=old_steps, read_resource=old_resource)
+    upgrade_database(legacy_database, target_version="0.6.3", migrations=old_steps,
+                     read_resource=old_resource)
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
         connection.execute(
             "INSERT INTO agent_bot_call_record(type,source,source_id,status,content,data) "

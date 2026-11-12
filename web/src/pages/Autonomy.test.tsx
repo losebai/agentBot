@@ -60,6 +60,14 @@ it('计划审核提交所见任务版本，状态与身份设定分开呈现', a
   expect(screen.getByRole('columnheader', { name: '创建时间（北京时间）' })).toBeVisible();
   expect(screen.getByRole('columnheader', { name: '完成时间（北京时间）' })).toBeVisible();
   expect(screen.getByText('2026/11/10 10:03:04')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '整理资料后汇报' }));
+  // 弹窗进入动画期间已挂载但尚不可见，等动画结束后再检查真实展示。
+  const dialog = await screen.findByRole('dialog', { name: '任务详情' });
+  await waitFor(() => expect(dialog).toBeVisible());
+  expect(screen.getByRole('heading', { name: '步骤 1 · 汇报' })).toBeVisible();
+  expect(screen.queryByText(/原始记录|JSON|调试/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(dialog).not.toBeVisible());
   fireEvent.click(await screen.findByRole('button', { name: '批准当前计划' }));
   await waitFor(() => expect(writes[0]).toEqual({
     url: '/api/v1/autonomy/profiles/profile-one/tasks/task-one/decision',

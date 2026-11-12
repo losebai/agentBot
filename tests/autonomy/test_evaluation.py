@@ -1,7 +1,8 @@
 """固定验收集在真实临时库执行，机制评分与生产记忆准确率明确分开。"""
 
+from tests.autonomy.conftest import ROOT, profile_body
+
 from agent_bot.autonomy.evaluation import evaluate_profile
-from conftest import ROOT, profile_body
 
 
 async def test_fixed_suite_passes_and_report_is_persisted_without_changing_identity(store):

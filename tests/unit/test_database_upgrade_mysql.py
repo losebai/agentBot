@@ -514,7 +514,7 @@ def test_mysql_autonomy_partial_ddl_resumes_before_version_advance(legacy_databa
     result = upgrade_database(params, connect=connect, read_resource=resource)
     assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1',
                               'call-record-read-indexes-v1', 'job-recurring-v1')
-    assert result.current_version == '0.6.3'
+    assert result.current_version == __version__
     assert upgrade_database(params, connect=connect, read_resource=resource).applied == ()
 
 

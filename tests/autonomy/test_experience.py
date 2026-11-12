@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from tests.autonomy.conftest import profile_body
 
 from agent_bot.ai.errors import AiError
 from agent_bot.autonomy.contracts import (
@@ -18,7 +19,6 @@ from agent_bot.autonomy.contracts import (
 )
 from agent_bot.autonomy.service import AutonomyService
 from agent_bot.autonomy.store import AutonomyStore
-from conftest import profile_body
 
 
 async def setup_learning(store, memories, *, automatic=False):

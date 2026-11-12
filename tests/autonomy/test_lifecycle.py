@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from tests.autonomy.conftest import profile_body
 
 from agent_bot.ai.errors import AiError
 from agent_bot.autonomy.contracts import (
@@ -22,7 +23,6 @@ from agent_bot.autonomy.store import AutonomyStore
 from agent_bot.jobs.contracts import JobOwner
 from agent_bot.jobs.store import JobStore
 from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity
-from conftest import profile_body
 
 
 async def test_identity_survives_restart_with_revision_history_and_namespace_boundary(store):
@@ -445,8 +445,9 @@ async def test_late_opt_in_revisits_existing_events_without_duplicate_tasks(stor
 
 async def test_daily_review_runs_fixed_suite_once_and_persists_observations(store, memories, clock):
     """每天只创建一份复盘，固定机制得分和本身份的真实任务统计分别归档。"""
+    from tests.autonomy.conftest import ROOT
+
     from agent_bot.autonomy.evaluation import run_fixed_suite
-    from conftest import ROOT
 
     profile = await store.create_profile(profile_body(paused=False, allowed_actions=("review",)))
     service = AutonomyService(

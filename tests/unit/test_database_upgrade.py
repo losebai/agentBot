@@ -421,7 +421,7 @@ def test_applied_autonomy_is_revalidated_before_every_startup(legacy_database):
 
 
 def test_portrait_supplement_upgrades_existing_063_and_matches_fresh(legacy_database, tmp_path):
-    """已是0.6.3但尚无人像迁移的库仍升级，原角色不变且重启不重复DDL。"""
+    """显式建立缺少人像迁移的0.6.3基线，再升级当前版并核对重启不重复DDL。"""
     from agent_bot.database_upgrade import MIGRATIONS
 
     old_steps = tuple(item for item in MIGRATIONS
@@ -437,7 +437,8 @@ def test_portrait_supplement_upgrades_existing_063_and_matches_fresh(legacy_data
                                if "agent_bot_agent_portrait" not in statement) + ";"
         return script
 
-    upgrade_database(legacy_database, migrations=old_steps, read_resource=old_resource)
+    upgrade_database(legacy_database, target_version="0.6.3", migrations=old_steps,
+                     read_resource=old_resource)
     result = upgrade_database(legacy_database, read_resource=resource)
     assert result.previous_version == "0.6.3"
     assert result.applied == ("agent-portrait-v1", "job-agent-execution-v1")
@@ -482,7 +483,8 @@ def job_legacy_063(params):
     with sqlite3.connect(params.sqlite_path) as connection:
         connection.execute("ALTER TABLE agent_bot_job DROP COLUMN agent_code")
         connection.execute("ALTER TABLE agent_bot_job DROP COLUMN execution_context")
-    upgrade_database(params, migrations=previous, read_resource=old_resource)
+    upgrade_database(params, target_version="0.6.3", migrations=previous,
+                     read_resource=old_resource)
 
 
 def test_job_execution_upgrades_existing_063_without_rewriting_old_task(legacy_database):

@@ -10,12 +10,12 @@
 
 ## 一键安装
 
-当前发布版本为 **0.6.3**，命令始终读取下载站 `latest.json` 中的可用版本。
+当前发布版本为 **0.6.4**，命令始终读取下载站 `latest.json` 中的可用版本。
 
-0.6.3 发布名称统一为 taobot，新增四阶段持续智能体与角色人物图持久保存。
-从 0.6.2 更新前须备份数据库，首次启动按登记清单自动迁移并核验，失败停止启动。
-[本版升级说明](https://public.loserbai.cn/agentbot/UPGRADE-0.6.3.md) 与
-[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.3-sql.zip) 提供完整升级信息。
+0.6.4 支持定时 Agent 与周期任务，优化调用记录查询，并提供桌面更新能力。
+从 0.6.3 更新前须备份数据库，首次启动按登记清单自动迁移并核验，失败停止启动。
+[本版升级说明](https://public.loserbai.cn/agentbot/UPGRADE-0.6.4.md) 与
+[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.4-sql.zip) 提供完整升级信息。
 
 0.5.5 增加长期记忆版本、来源、冲突与遗忘管理，并统一模型身份与选择界面。
 从 0.5.4 升级前须停服备份，按

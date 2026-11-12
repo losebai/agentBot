@@ -12,6 +12,16 @@
 .autonomy-search { width: 460px; max-width: 100%; }
 .autonomy-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .autonomy-detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 65vh; overflow: auto; font-size: 13px; }
+/* 判断、执行回执与证据分区，长正文在弹窗内换行，不展示原始调试数据。 */
+.autonomy-task-detail, .autonomy-reflection-report { min-width: 0; overflow-wrap: anywhere; }
+.autonomy-task-detail > section, .autonomy-reflection-report > section { padding: 12px 0; border-bottom: 1px solid #e5e7eb; }
+.autonomy-reflection-report h3 { margin: 0 0 10px; font-size: 16px; }
+.autonomy-reflection-report h4 { margin: 16px 0 8px; }
+.autonomy-reflection-report p { white-space: pre-wrap; margin: 8px 0; }
+.autonomy-reflection-report article { padding: 8px 12px; margin-bottom: 8px; border-left: 3px solid #d8e1ed; }
+.autonomy-reflection-report small { color: #667085; }
+.autonomy-readable-record { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 65vh; overflow: auto; }
+.autonomy-task-summary { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .autonomy-conversations { min-width: 0; }
 .autonomy-conversation-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
 .autonomy-conversation-toolbar h2 { margin: 0; font-size: 18px; }

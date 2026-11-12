@@ -5,6 +5,7 @@ import type { AutonomyApi, ConversationEntry, Profile } from '../autonomy-api';
 import { participant } from '../autonomy-api';
 import { errorMessage } from '../api';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { AutonomyReflection, AutonomyResult } from './AutonomyTaskDetail';
 
 const actionNames: Record<string, string> = { reflect: '自我演讲', plan: '生成计划', recall: '长期检索', draft: '文字整理', consolidate: '记忆整理', review: '复盘', report: '汇报' };
 const statusNames: Record<string, string> = { pending: '待执行', running: '执行中', retry: '等待重试', blocked: '策略等待', approval: '待审批', succeeded: '已完成', failed: '失败', cancelled: '已取消' };
@@ -12,31 +13,6 @@ const statusNames: Record<string, string> = { pending: '待执行', running: '�
 /** 显式格式化UTC时间，来源发生时间与任务创建时间分别显示。 */
 function time(value: string) {
   return new Date(value).toLocaleString('zh-CN', { hour12: false });
-}
-
-/** 结果只作安全文本或Markdown渲染，汇报回执保持入队与实际投递的区别。 */
-function Result({ value }: { value: unknown }) {
-  if (typeof value === 'string') return <MarkdownRenderer content={value} />;
-  if (value === null || value === undefined) return <span>步骤已完成</span>;
-  if (typeof value === 'object') {
-    const result = value as Record<string, unknown>;
-    if (result.suppressed) return <Tag>重复汇报已抑制</Tag>;
-    if (typeof result.reflection === 'string') return <>
-      <Tag color="blue">自我演讲</Tag><MarkdownRenderer content={result.reflection} />
-      {typeof result.focus === 'string' && result.focus && <p>当前关注：{result.focus}</p>}
-      {Array.isArray(result.uncertainties) && result.uncertainties.length > 0 && <p>不确定性：{result.uncertainties.map(String).join('；')}</p>}
-    </>;
-    if (typeof result.text === 'string') return <>
-      {'queued' in result && <Tag color={result.delivery === 'delivered' ? 'green' : 'default'}>{result.delivery === 'delivered' ? '已投递' : result.queued ? '待投递' : '本地汇报'}</Tag>}
-      <MarkdownRenderer content={result.text} />
-    </>;
-    if (typeof result.summary === 'string') return <MarkdownRenderer content={result.summary} />;
-    if (Array.isArray(result.records)) return result.records.length ? <ul className="autonomy-recalled">
-      {result.records.map((record, index) => <li key={index}>{String((record as Record<string, unknown>).content || '')}</li>)}
-    </ul> : <span>未检索到记忆</span>;
-    if (typeof result.open_tasks === 'number') return <p>未完成任务：{result.open_tasks} · 已完成任务：{String(result.completed_tasks ?? 0)}</p>;
-  }
-  return <details><summary>结果详情</summary><pre className="autonomy-result">{JSON.stringify(value, null, 2)}</pre></details>;
 }
 
 /** 循环对话只读持久结果；切换身份取消旧请求，定时刷新不执行任务或调用模型。 */
@@ -124,7 +100,8 @@ export function AutonomyConversation({ api, profile, active }: { api: AutonomyAp
             <div className="autonomy-message-author">{profile.identity.name}<Tag>{actionNames[step.action]}</Tag><span>步骤 {index + 1}</span>
               <Tag>{index < entry.task!.outputs.length ? '已完成' : index === entry.task!.cursor ? statusNames[entry.task!.status] || entry.task!.status : '未执行'}</Tag></div>
             {step.text && <p>{step.text}</p>}
-            {index < entry.task!.outputs.length && <Result value={entry.task!.outputs[index]} />}
+            {step.action === 'reflect' ? <AutonomyReflection task={entry.task!} value={entry.task!.outputs[index]} />
+              : index < entry.task!.outputs.length && <AutonomyResult value={entry.task!.outputs[index]} />}
           </article>)}
           {entry.task.error_code && <Alert type={entry.task.status === 'failed' ? 'error' : 'warning'} showIcon message={entry.task.error_code} />}
         </>}

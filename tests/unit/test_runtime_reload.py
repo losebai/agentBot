@@ -498,7 +498,9 @@ async def test_runtime_state_hot_reloads_memory_limits_safely(
         )
         chat_plugin._publish_runtime_state(limit_replacement)
         assert limit_replacement.conversation_store.policy.memory_enabled is memory_enabled
-        assert limit_replacement.conversation_store.policy.compression_enabled is compression_enabled
+        assert (
+            limit_replacement.conversation_store.policy.compression_enabled is compression_enabled
+        )
         assert limit_replacement.conversation_store.policy.max_memory_chars == 2048
         assert limit_replacement.conversation_store.policy.max_context_chars == 64_000
         assert limit_replacement.conversation_store.policy.compression_threshold_percent == 65.5

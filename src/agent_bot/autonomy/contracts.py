@@ -232,20 +232,26 @@ class SelfReflection(Contract):
     """自我循环的结构化内在演讲；内容只记录判断，不直接授予工具或消息权限。"""
 
     reflection: str = Field(min_length=1, max_length=4000)
+    reason: str = Field(default="", max_length=1200)
     focus: str = Field(default="", max_length=1000)
     uncertainties: tuple[str, ...] = Field(default=(), max_length=8)
     decision: Literal["sleep", "create_task", "ask_user"] = "sleep"
     intent: str | None = Field(default=None, max_length=2000)
+    question: str | None = Field(default=None, max_length=1000)
     wake_after_seconds: int = Field(default=3600, ge=300, le=604800)
     experience: ExperienceProposal | None = None
 
     @model_validator(mode="after")
     def intent_required(self):
-        """只有明确形成下一步意图时才允许创建任务，避免模型空泛地产生任务。"""
-        if self.decision == "create_task" and not self.intent:
+        """结论和任务意图不能为空白；非当前决策的字段不作为下一步展示。"""
+        if not self.reflection.strip():
+            raise ValueError("reflection is required")
+        if self.decision == "create_task" and (not self.intent or not self.intent.strip()):
             raise ValueError("intent is required")
         if self.decision != "create_task" and self.intent is not None:
             self.intent = None
+        if self.decision != "ask_user":
+            self.question = None
         return self
 
 

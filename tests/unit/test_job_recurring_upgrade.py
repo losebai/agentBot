@@ -24,9 +24,10 @@ def old_resource(name):
 def test_existing_063_recurring_upgrade_preserves_oneshot_and_matches_new_database(
     legacy_database,  # noqa: F811
 ):
-    """同版本部署补齐周期结构，旧任务保持一次性，重启零变更。"""
+    """显式建立0.6.3基线后补齐周期结构，旧任务保持一次性，重启零变更。"""
     old_steps = tuple(item for item in MIGRATIONS if item.name != 'job-recurring-v1')
-    upgrade_database(legacy_database, migrations=old_steps, read_resource=old_resource)
+    upgrade_database(legacy_database, target_version='0.6.3', migrations=old_steps,
+                     read_resource=old_resource)
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
         connection.execute("INSERT INTO agent_bot_job_owner VALUES ('owner')")
         connection.execute(

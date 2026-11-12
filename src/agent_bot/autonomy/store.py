@@ -883,13 +883,14 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
                         except AiError as error:
                             row["status"], code = "blocked", error.code
                 usage = self._usage(profile["document"])
-                # 输入按UTF8字节上界及固定协议余量估算token，输出硬限制512token。
+                # 反思需同时输出结论、依据和下一步，预算与请求的输出上限保持一致。
                 # 绑定角色的文字步骤至多一次工具和一次收尾；两次模型都预留预算。
                 model_turns = (2 if policy.agent_code and policy.allowed_tools
                                and step.action == "draft" else 1)
                 reserve = model_turns * (
                     34000 * (policy.input_cost_per_million or 0)
-                    + 512 * (policy.output_cost_per_million or 0)
+                    + (1200 if step.action == "reflect" else 512)
+                    * (policy.output_cost_per_million or 0)
                 ) / 1_000_000
                 if (
                     code is None
@@ -1029,6 +1030,7 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
         error: str | None = None,
         plan: list[dict] | None = None,
         learn_experience: bool = True,
+        reflection_action_allowed: bool = True,
     ) -> bool:
         """只接受当前未过期令牌；每步结果与进度一起提交，完成步骤不会重放。"""
 
@@ -1066,7 +1068,8 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
                 row["status"] = "succeeded" if doc["cursor"] == len(doc["steps"]) else "pending"
                 row["attempts"] = 0
                 next_run = self.now()
-                if doc["steps"][0]["action"] == "reflect" and isinstance(output, dict):
+                if (doc["steps"][doc["cursor"] - 1]["action"] == "reflect"
+                        and isinstance(output, dict)):
                     reflection = SelfReflection.model_validate(output)
                     if learn_experience:
                         self._learn_experience(connection, profile, row, reflection.experience)
@@ -1081,9 +1084,10 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
                         emotion="uncertain" if reflection.uncertainties else "neutral",
                     )
                     policy = Policy.model_validate(profile["document"]["policy"])
+                    intent_task = None
                     if (reflection.decision == "create_task" and reflection.intent
-                            and policy.self_intent_discovery):
-                        self._create_task(
+                            and policy.self_intent_discovery and reflection_action_allowed):
+                        intent_task = self._create_task(
                             connection, profile,
                             TaskCreate(
                                 request_id="intent:" + row["id"],
@@ -1095,12 +1099,28 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
                     profile["next_wake_at"] = self.now() + timedelta(
                         seconds=reflection.wake_after_seconds
                     )
+                    # 模型判断不等于宿主已执行；结果与后续任务在同一事务落库。
+                    outcome = reflection.decision
+                    if reflection.decision == "create_task":
+                        outcome = ("decision_denied" if not reflection_action_allowed else
+                                   "task_created" if intent_task else "intent_disabled")
+                        if not intent_task:
+                            state["next_intent"] = ""
+                    elif reflection.decision == "ask_user":
+                        state["next_intent"] = reflection.question or "等待用户补充信息"
+                        outcome = "awaiting_user"
+                    doc["reflection_result"] = {
+                        "outcome": outcome,
+                        "task_id": intent_task["id"] if intent_task else None,
+                        "next_wake_at": profile["next_wake_at"].replace(
+                            tzinfo=timezone.utc).isoformat(),
+                    }
                     self._save_profile(connection, profile)
                     self._audit(
                         connection, id, "self_reflection",
                         {"reflection": reflection.model_dump(mode="json"),
-                         "intent_created": reflection.decision == "create_task"
-                         and bool(reflection.intent) and policy.self_intent_discovery},
+                         "intent_created": intent_task is not None,
+                         "result": doc["reflection_result"]},
                         task_id,
                     )
             if row["status"] in TERMINAL:
@@ -1271,38 +1291,75 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
 
         return await self.run(read)
 
-    async def reflection_context(self, id: str) -> dict:
-        """返回自我演讲所需的近期事件、未完成意图和当前状态，正文受限。"""
+    async def save_reflection_context(
+        self, claim: dict, context: dict, *, setup: dict | None = None,
+    ) -> None:
+        """保存实际资料及身份提示的可读快照，重试替换本轮输入，旧租约不可写入。"""
+        def write(connection):
+            """仅保存角色与习惯，不保存协议提示、模型连接或凭据，写入不释放租约。"""
+            self._profile(connection, claim["profile_id"], lock=True)
+            row = self._task(connection, claim["profile_id"], claim["id"])
+            if (row["status"] != "running" or row["lease_token"] != claim["lease_token"]
+                    or time_value(row["lease_expires_at"]) <= self.now()):
+                raise AiError("AUTONOMY_CONFLICT", status_code=409)
+            row["document"]["reflection_context"] = context
+            if setup is not None:
+                row["document"]["reflection_setup"] = setup
+            self._save_task(connection, row, token=row["lease_token"],
+                            expires=row["lease_expires_at"])
+        await self.run(write, write=True)
+
+    async def reflection_context(self, id: str, *, exclude_task_id: str = "") -> dict:
+        """提供有界事件、真实任务结果与未完成事项，排除本轮反思避免自我引用。"""
         def read(connection):
             """上下文只读当前身份数据，不把租约令牌或系统提示暴露给模型。"""
             profile = self._profile(connection, id)
             episodes = query(
                 connection,
                 "SELECT id,document_json FROM agent_bot_autonomy_episode "
-                "WHERE profile_id=%s AND expires_at>%s ORDER BY created_at DESC LIMIT 8",
+                "WHERE profile_id=%s AND expires_at>%s ORDER BY created_at DESC,id DESC LIMIT 8",
                 (id, self.now()),
             )
             tasks = query(
                 connection,
                 "SELECT * FROM agent_bot_autonomy_task WHERE profile_id=%s "
                 "AND status NOT IN ('succeeded','failed','cancelled') "
+                "AND id<>%s "
                 "ORDER BY next_run_at,id LIMIT 8",
-                (id,),
+                (id, exclude_task_id),
             )
+            finished = query(connection,
+                "SELECT * FROM agent_bot_autonomy_task WHERE profile_id=%s "
+                "AND status IN ('succeeded','failed') "
+                "AND JSON_EXTRACT(document_json,'$.steps[0].action')<>'reflect' "
+                "ORDER BY updated_at DESC,id DESC LIMIT 8", (id,))
+            results = [source for row in finished if (source := self._experience_source(
+                connection, {**row, "document": json.loads(row["document_json"])},
+            ))][:3]
+            state = profile["document"]["state"]
             return {
-                "state": profile["document"]["state"],
+                "observed_at": self.now().replace(tzinfo=timezone.utc).isoformat(),
+                "state": {
+                    "latest_reflection": state.get("latest_reflection", "")[:600],
+                    "reflection_focus": state.get("reflection_focus", "")[:200],
+                    "next_intent": state.get("next_intent", "")[:300],
+                    "recent_errors": state.get("recent_errors", [])[:3],
+                },
                 "recent_events": [
-                    {"id": row["id"], **{
-                        key: value for key, value in json.loads(row["document_json"]).items()
-                        if key in {"text", "summary", "source", "occurred_at", "task_requested"}
-                    }}
+                    {"id": row["id"], "text": event["text"][:600],
+                     "truncated": len(event["text"]) > 600,
+                     "source": event["source"], "occurred_at": event["occurred_at"]}
                     for row in episodes
+                    if not (event := json.loads(row["document_json"])).get("forgotten")
                 ],
                 "open_intents": [
-                    {"id": row["id"], "goal": json.loads(row["document_json"])["goal"],
-                     "status": row["status"], "cursor": json.loads(row["document_json"])["cursor"]}
+                    {"id": row["id"], "goal": document["goal"][:400],
+                     "status": row["status"], "cursor": document["cursor"],
+                     "steps": len(document["steps"]), "error_code": document.get("error_code")}
                     for row in tasks
+                    if (document := json.loads(row["document_json"])).get("kind") != "self_cycle"
                 ],
+                "recent_results": results,
             }
         return await self.run(read)
 

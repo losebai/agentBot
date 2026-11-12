@@ -88,7 +88,9 @@ async def test_reflection_cannot_learn_or_create_intent_after_denial(store, memo
     tasks = await store.tasks(profile['id'])
     assert len(tasks) == 1 and tasks[0]['status'] == 'succeeded'
     assert tasks[0]['outputs'][0]['experience'] is None
-    assert tasks[0]['outputs'][0]['decision'] == 'sleep'
+    assert tasks[0]['outputs'][0]['decision'] == 'create_task'
+    assert tasks[0]['reflection_result']['outcome'] == 'decision_denied'
+    assert tasks[0]['reflection_result']['task_id'] is None
     assert not await store.experiences(profile['id'])
     assert [call.args[0] for call in gate.allows.await_args_list] == [
         'self_reflection', 'learn_experience', 'discover_task']

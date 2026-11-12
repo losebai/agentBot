@@ -20,7 +20,7 @@
 - `npm --prefix web test -- --run`：运行一次前端测试。
 - `npm --prefix web run build`：生成 `src/static/`；不要手动修改生成资源。
 - `uv build`：前端构建完成后生成 wheel 和源码包。
-- `uv run python tools/check_package.py dist/taobot-0.6.3-py3-none-any.whl`：检查 wheel；版本变化时调整文件名。
+- `uv run python tools/check_package.py dist/taobot-0.6.4-py3-none-any.whl`：检查 wheel；版本变化时调整文件名。
 
 ## 编码风格与命名规范
 

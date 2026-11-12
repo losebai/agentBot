@@ -198,18 +198,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/release_windows.ps1
 ```
 
 脚本读取项目版本，完成测试、安装器与 SQL 包构建、上传校验及公网验证。
-也可加 `-Version 0.6.3` 自动同步项目版本及固定版本断言；先准备 `sql/UPGRADE-0.6.3.md`。
+也可加 `-Version 0.6.4` 自动同步项目版本及固定版本断言；先准备 `sql/UPGRADE-0.6.4.md`。
 参数与环境要求见 [发布说明](deploy/README.md#一键构建并发布)。
 
-当前 Windows 发布版本：**0.6.3**。后续安装与更新以下载站的
+当前 Windows 发布版本：**0.6.4**。后续安装与更新以下载站的
 [`latest.json`](https://public.loserbai.cn/agentbot/latest.json) 为准。
 
-0.6.3 更新：发布名称统一为 taobot，新增四阶段持续智能体与角色人物图持久保存。
-[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.3-sql.zip) 同时提供 MySQL、SQLite 完整初始化与适用增量。
+0.6.4 更新：支持定时 Agent 与周期任务，优化调用记录查询，并提供桌面更新能力。
+[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.4-sql.zip) 同时提供 MySQL、SQLite 完整初始化与适用增量。
 
-本版包含 `persistent-agent-v1` 和 `agent-portrait-v1`
-自动迁移。更新后首次启动必须迁移、核验成功才会提供服务，失败返回非零并停止启动；
-安装器完成文件替换不代表数据库已升级。详见 [0.6.3 升级说明](sql/UPGRADE-0.6.3.md)。
+本版补齐 `job-agent-execution-v1`、`call-record-read-indexes-v1` 和
+`job-recurring-v1` 自动迁移。更新后首次启动必须迁移、核验成功才会提供服务，失败返回非零并停止启动；
+安装器完成文件替换不代表数据库已升级。详见 [0.6.4 升级说明](sql/UPGRADE-0.6.4.md)。
 
 适用于 Windows 10/11 x64，无需安装 Python、uv 或 Node.js。
 
@@ -695,7 +695,7 @@ Windows 独立桌面版可执行 `powershell -ExecutionPolicy Bypass -File tools
 ```powershell
 npm --prefix web run build
 uv build
-uv run python tools/check_package.py dist/taobot-0.6.3-py3-none-any.whl
+uv run python tools/check_package.py dist/taobot-0.6.4-py3-none-any.whl
 ```
 
 wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行模块、静态界面和 SQL 资源，并排除凭据、缓存、日志及媒体文件。
@@ -704,7 +704,7 @@ wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行�
 
 ```powershell
 uv venv --python 3.12
-uv pip install "D:\packages\taobot-0.6.3-py3-none-any.whl"
+uv pip install "D:\packages\taobot-0.6.4-py3-none-any.whl"
 .venv\Scripts\taobot.exe --help
 ```
 

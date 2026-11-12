@@ -101,8 +101,9 @@ class AutonomyService:
         profile = await evolution.observe(
             None, subject_key=self.store.evolution_subject(claim['profile_id']),
             source_key='', text=None, observed_at=self.store.clock(), auto_advance=False)
-        if profile:
-            system += '\n' + evolution_prompt(profile['traits'])
+        habits_prompt = evolution_prompt(profile['traits']) if profile else ""
+        if habits_prompt:
+            system += '\n' + habits_prompt
         # 自主调用显式带入当前身份可见的长期记忆；不复用其他会话或管理员作用域。
         if claim["step"]["action"] in {"draft", "reflect", "plan", "consolidate"}:
             memories = await finish_database_write(
@@ -145,6 +146,12 @@ class AutonomyService:
                 data["conversation"] = data["conversation"][2:]
             elif data.get("recent_memory"):
                 data["recent_memory"].pop()
+            elif len(data.get("recent_events", [])) > 1:
+                data["recent_events"].pop()
+            elif data.get("recent_results"):
+                data["recent_results"].pop()
+            elif len(data.get("open_intents", [])) > 1:
+                data["open_intents"].pop()
             elif data.get("conversation"):
                 data["conversation"] = []
             else:
@@ -152,6 +159,16 @@ class AutonomyService:
             user = dumps(data)
         if len(system) + len(user) > 8000:
             raise AiError("AUTONOMY_CONTEXT_LIMIT", status_code=422)
+        if claim["step"]["action"] == "reflect" and claim.get("lease_token"):
+            # 保存裁剪后的真实输入；失败也保留观察范围，不用刷新时的数据补写历史。
+            await self.store.save_reflection_context(claim, data, setup={
+                "identity": claim["identity"],
+                "agent_role": agent_snapshot.agent.system_prompt if agent_snapshot else "",
+                "agent_personality": (
+                    agent_snapshot.agent.personality_prompt if agent_snapshot else ""
+                ),
+                "habits": habits_prompt,
+            })
         request = TextRequest(
             model=(agent_snapshot.resolved.model.reference if agent_snapshot else
                    claim["policy"]["model"]),
@@ -165,7 +182,7 @@ class AutonomyService:
             options=LlmRequestOptions(**{
                 **(agent_snapshot.agent.options.model_dump(exclude_none=True)
                    if agent_snapshot else {}),
-                "max_tokens": 512,
+                "max_tokens": 1200 if claim["step"]["action"] == "reflect" else 512,
             }),
             timeout_seconds=60,
         )
@@ -345,6 +362,7 @@ class AutonomyService:
                 )
             plan = None
             learning_allowed = False
+            reflection_action_allowed = True
             if step.action == "plan":
                 policy = Policy.model_validate(claim["policy"])
                 allowed = [
@@ -385,7 +403,9 @@ class AutonomyService:
                 output = await self._consolidate(claim)
             elif step.action == "reflect":
                 # 自我演讲只读取持久上下文并返回结构化判断，不能直接执行工具或发送消息。
-                context = await self.store.reflection_context(claim["profile_id"])
+                context = await self.store.reflection_context(
+                    claim["profile_id"], exclude_task_id=claim["id"],
+                )
                 learning_instruction = ""
                 if claim["policy"].get("experience_learning"):
                     context["experience_sources"] = await self.store.experience_sources(claim)
@@ -401,17 +421,24 @@ class AutonomyService:
                         '"evidence_excerpt":"逐字引用evidence中的片段"}。'
                         "没有值得保留的方法返回null。不得编造成功原因或把模型答复当作验证结果。"
                         "至多4条方法，每条160字，证据160字，适用条件与限制各200字。"
-                        "本轮反思与经验的自然语言内容合计控制在200字以内，优先保留关键方法。"
+                        "经验简洁表达，不得挤掉本轮结论、依据和下一步。"
                     )
                 text = await self._model(
                     claim,
                     "进行一轮自我观察和反思。只返回JSON："
-                    '{"reflection":"我现在的判断","focus":"当前关注点",'
+                    '{"reflection":"本轮观察的明确结论","reason":"结论与下一步的简短依据",'
+                    '"focus":"当前关注点",'
                     '"uncertainties":["不确定性"],'
                     '"decision":"sleep|create_task|ask_user",'
                     '"intent":"下一步意图或null",'
+                    '"question":"需要用户补充的具体问题或null",'
                     '"wake_after_seconds":3600}。'
                     "必须区分已知事实、推测和不确定性；没有充分依据时选择sleep。"
+                    "结合recent_events、recent_memory、conversation、open_intents及recent_results，"
+                    "说明本轮发现了什么、哪些事项已有结果、为什么行动或暂不行动。"
+                    "不得把本轮反思本身当成未完成事项，不得重复创建已有任务。"
+                    "资料为空时明确说明缺少什么，不要泛泛宣称正在观察或已经解决问题。"
+                    "ask_user必须填写具体question；这只记录待确认问题，不代表已经发送。"
                     "当前不具备主动发言能力，decision只能是sleep、create_task或ask_user。"
                     + learning_instruction,
                     context,
@@ -425,7 +452,8 @@ class AutonomyService:
                     "discover_task", context=dumps(output),
                     session_id=claim["owner"]["session_id"],
                 ):
-                    output.update(decision="sleep", intent=None)
+                    # 保留模型建议，执行许可另记，避免将被拦截的行动误写成主动休眠。
+                    reflection_action_allowed = False
             else:
                 # 报告仅引用持久结果或明确目标，状态与事实分开，未经审批不进入QQ队列。
                 text = step.text or (
@@ -435,6 +463,7 @@ class AutonomyService:
             return await self.store.finish(
                 id, claim["id"], claim["lease_token"], output=output, plan=plan,
                 learn_experience=learning_allowed,
+                reflection_action_allowed=reflection_action_allowed,
             )
         except asyncio.CancelledError:
             await self.store.finish(

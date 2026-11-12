@@ -55,7 +55,7 @@ const workflow = {
 const draftWorkflow = { ...workflow, workflow_key: 'draft', display_name: '未适配草稿',
   enabled: false, executable: false, source_format: 'ui', revision: 'draft-revision' };
 const catalog = { items: [draftWorkflow, workflow], default_key: 'sunrise',
-  settings_revision: 1, directory_configured: true, next_cursor: null };
+  settings_revision: 1, directory_configured: true, next_cursor: null, total: 2 };
 const detail = { ...workflow, ui_json: '{"nodes":[]}', api_json: '{"1":{"inputs":{"text":"sun"}}}' };
 
 /** 进入按需加载的工作流子页，测试真实设置页面的状态保留边界。 */
@@ -89,25 +89,24 @@ describe('Comfy 工作流管理', () => {
     expect(screen.getByText('晨光画图')).toBeInTheDocument();
   });
 
-  it('加载更多工作流追加下一页并去重，筛选范围明确为已加载项', async () => {
+  it('工作流按页替换列表，筛选范围明确为当前页', async () => {
     const requests: string[] = [];
     const later = { ...workflow, workflow_key: 'twilight', display_name: '晚霞画图' };
     vi.stubGlobal('fetch', vi.fn(async url => {
       const path = String(url); requests.push(path);
       return Response.json(path.endsWith('/settings') ? settings
-        : path.includes('?after=') ? { ...catalog, items: [workflow, later] }
-          : { ...catalog, next_cursor: 'sunrise' });
+        : path.includes('?page=2') ? { ...catalog, items: [later], total: 11 }
+          : { ...catalog, next_cursor: 'sunrise', total: 11 });
     }));
     render(<Settings token="offline-token" />);
     await openWorkflows();
-    expect(screen.getByText('已加载 2 个工作流')).toBeInTheDocument();
-    expect(screen.getByText('筛选已加载工作流')).toBeInTheDocument();
-    fireEvent.click(getVisibleButton('加载更多'));
+    expect(screen.getByText('共 11 个工作流')).toBeInTheDocument();
+    expect(screen.getByText('筛选当前页工作流')).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle('2'));
     expect(await screen.findByText('晚霞画图')).toBeInTheDocument();
-    expect(screen.getAllByText('晨光画图')).toHaveLength(1);
-    expect(requests).toContain('/api/v1/workflows?after=sunrise');
-    expect(screen.getByText('已加载 3 个工作流')).toBeInTheDocument();
-    expect(getVisibleButton('加载更多')).toBeDisabled();
+    expect(screen.queryByText('晨光画图')).not.toBeInTheDocument();
+    expect(requests).toContain('/api/v1/workflows?page=2&limit=10');
+    expect(screen.getByTitle('2')).toHaveClass('ant-pagination-item-active');
     fireEvent.change(screen.getByLabelText('筛选工作流'), { target: { value: '晚霞' } });
     expect(screen.queryByText('晨光画图')).not.toBeInTheDocument();
     expect(screen.getByText('晚霞画图')).toBeInTheDocument();
@@ -123,7 +122,7 @@ describe('Comfy 工作流管理', () => {
         return Response.json({ imported: 1 });
       }
       // 设置基础页还会读取队列状态，只统计工作流目录请求。
-      if (String(url).endsWith('/workflows')) catalogLoads += 1;
+      if (String(url).includes('/workflows?')) catalogLoads += 1;
       return Response.json(catalog);
     }));
     render(<Settings token="offline-token" />);
@@ -173,7 +172,7 @@ describe('Comfy 工作流管理', () => {
       }
       if (String(url).endsWith('/workflows/sunrise')) return Response.json(latest);
       // 其他设置面板请求不属于工作流刷新次数。
-      if (String(url).endsWith('/workflows')) loads += 1;
+      if (String(url).includes('/workflows?')) loads += 1;
       return Response.json(catalog);
     }));
     render(<Settings token="offline-token" />);

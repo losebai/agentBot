@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from agent_bot.ai.call_origin import failure_explanation_scope
 from agent_bot.ai.chat_errors import ChatAiRejectedError
 from agent_bot.ai.routing import RoutedModelGuard, RoutingAiClient
 from agent_bot.model_guard import ModelNotAvailableError
@@ -23,6 +24,32 @@ from agent_bot.services.replies import (
 from agent_bot.state import ConversationStore
 
 from .test_service import make_service
+
+
+@pytest.mark.parametrize("use_agent", [True, False])
+@pytest.mark.parametrize("maximum,expected", [(None, 512), (128, 128), (24080, 512)])
+async def test_failure_explanation_limits_output_without_changing_normal_chat(
+    use_agent, maximum, expected,
+):
+    """失败说明限制 Agent 和普通辅助路径输出，不扩大更小额度或污染后续聊天。"""
+    service = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content="离线回答")))
+    options = LlmRequestOptions(max_tokens=maximum, temperature=0.7)
+    router = RoutingAiClient(
+        service, agent_service=service, timeout_seconds=300,
+        default_options=options, mcp_services=(),
+    )
+    args = dict(
+        model="offline", session_id="s", prompt="原问题", request_id="r",
+        messages=(ChatMessage(role="user", content="原问题"),),
+        use_agent=use_agent, use_web_search=False, allow_tools=False,
+    )
+    async with failure_explanation_scope("original"):
+        assert await router.complete(**args) == "离线回答"
+    await router.complete(**args)
+    failure_request, ordinary_request = [call.args[0] for call in service.complete.await_args_list]
+    assert failure_request.options.max_tokens == expected
+    assert failure_request.options.temperature == 0.7
+    assert ordinary_request.options == options and router.default_options == options
 
 
 @pytest.mark.parametrize("status, expected", [

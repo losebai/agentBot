@@ -327,7 +327,7 @@ async def test_import_wire_limit_and_unauthorized_large_body(workflow_api, workf
 async def test_catalog_cursor_exposes_workflows_beyond_first_hundred(
     workflow_api, workflows, workflow_json,
 ):
-    """多次导入可累计超过单批上限，所有成功保存的记录都必须能继续管理。"""
+    """显式按最大页长读取，验证超过单批导入上限的记录仍能通过游标继续管理。"""
     records = []
     payload = json.loads(workflow_json)
     for index in range(101):
@@ -337,10 +337,13 @@ async def test_catalog_cursor_exposes_workflows_beyond_first_hundred(
         ))
     workflows.upsert(records[:100])
     workflows.upsert(records[100:])
-    first = (await workflow_api.get("/api/v1/workflows", headers=HEADERS)).json()
+    first = (await workflow_api.get(
+        "/api/v1/workflows", headers=HEADERS, params={"limit": 100},
+    )).json()
     assert len(first["items"]) == 100 and first["next_cursor"] == "portrait-099"
     second = (await workflow_api.get(
-        "/api/v1/workflows", headers=HEADERS, params={"after": first["next_cursor"]},
+        "/api/v1/workflows", headers=HEADERS,
+        params={"after": first["next_cursor"], "limit": 100},
     )).json()
     assert [row["workflow_key"] for row in second["items"]] == ["portrait-100"]
     assert second["next_cursor"] is None

@@ -124,7 +124,7 @@ def build_agent_graph(
                 and isinstance(receipt.get("task_id"), str) and bool(receipt["task_id"].strip()))
 
     async def model_node(state: AgentState, *, final_only: bool = False) -> AgentState:
-        """模型故障与伪调用纠正均保留工具授权、已有结果和本次总期限。"""
+        """模型接管和有界格式纠错仅重问当前轮，保留工具回执、授权和原总期限。"""
         turn = state.get("turn", 0) + 1
         base = state.get("messages", initial)
         prompt = AgentPromptBuilder.build(
@@ -278,6 +278,17 @@ def build_agent_graph(
                         continue
                 if router is None:
                     raise
+                if (
+                    not markup_retry and not material_retry
+                    and router.retry_invalid_response(error)
+                ):
+                    # 不重启执行图或追加失败草稿；同模型重问仍保留其已有私有延续。
+                    # 伪调用和素材占位符已各有专用纠错，不能再叠加通用格式重试。
+                    await emit(
+                        "warning", turn, code="AGENT_MODEL_RESPONSE_RETRIED",
+                        message="备用模型响应格式无效，保留当前上下文重试一次",
+                    )
+                    continue
                 message = router.forward(error)
                 # 仅在跨模型接管时清理旧延续；备用后续轮次需要自己的私有状态。
                 base = [m.model_copy(update={"continuation": ()}) for m in base]

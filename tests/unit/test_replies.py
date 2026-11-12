@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
+from agent_bot.ai.call_origin import failure_parent_request
 from agent_bot.integrations.onebot.replies import OneBotReplyGateway, OneBotReplyService
 from agent_bot.models import ChatContext
 from agent_bot.services.replies import (
@@ -18,6 +19,7 @@ from agent_bot.services.replies import (
     TaskFailedFacts,
     WorkflowStatusFacts,
 )
+from agent_bot.services.request_deadline import remaining_timeout, request_deadline
 
 
 class ChatServiceError(RuntimeError):
@@ -231,6 +233,54 @@ async def test_model_failure_explanation_cannot_infer_missing_tools_from_isolate
     assert chat.calls[0].use_agent
     assert chat.calls[0].request_id == "failed-desktop-failure"
     assert reply.request_id == "failed-desktop"
+
+
+@pytest.mark.parametrize("configured,parent,expected", [(300, 300, 15), (2, 300, 2), (300, 1, 1)])
+async def test_failure_explanation_has_short_inherited_model_budget(configured, parent, expected):
+    """说明的短期限传到模型链路，不能覆盖更短的配置或父请求期限。"""
+    budgets = []
+    chat = FakeReplyChatService()
+
+    async def observed_reply(*args, **kwargs):
+        """在真正执行通知的任务内读取预算，避免只检查外层 wait_for 的数字。"""
+        budgets.append(remaining_timeout(300))
+        assert failure_parent_request.get() == "failed"
+        return "这次回复格式有误，请稍后重试。"
+
+    chat.generate_reply_queued = observed_reply
+    composer = LlmReplyComposer(lambda: chat, timeout_seconds_provider=lambda: configured)
+    with request_deadline(parent):
+        reply = await composer.compose(ReplyIntent(
+            requestId="failed", sessionId="s", code="TASK_FAILED",
+            facts=TaskFailedFacts(operation="conversation", error_type="ChatAiProtocolError"),
+        ))
+    assert reply is not None and 0 < budgets[0] <= expected
+    assert failure_parent_request.get() is None
+    assert remaining_timeout(300) == 300
+
+
+async def test_failure_explanation_timeout_cancels_model_and_releases_slot(monkeypatch):
+    """短预算耗尽后取消模型，恢复来源标记并释放独立通知额度。"""
+    monkeypatch.setattr("agent_bot.services.replies.FAILURE_EXPLANATION_TIMEOUT_SECONDS", 0.01)
+    cancelled = asyncio.Event()
+    chat = FakeReplyChatService()
+
+    async def blocked_reply(*args, **kwargs):
+        """只等待取消，不产生网络请求或真实模型费用。"""
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    chat.generate_reply_queued = blocked_reply
+    composer = LlmReplyComposer(lambda: chat, timeout_seconds_provider=lambda: 300)
+    assert await composer.compose(ReplyIntent(
+        requestId="failed", sessionId="s", code="TASK_FAILED",
+        facts=TaskFailedFacts(operation="conversation", error_type="ChatAiProtocolError"),
+    )) is None
+    assert cancelled.is_set() and failure_parent_request.get() is None
+    chat.generate_reply_queued = AsyncMock(return_value="模型生成的用法提示")
+    assert await composer.compose(valid_usage_intent()) is not None
 
 
 @pytest.mark.parametrize("result,expected", [

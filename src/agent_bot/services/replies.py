@@ -20,8 +20,12 @@ from agent_bot.services.reply_text import (
     contains_tool_call_markup,
     contradicts_image_completion,
 )
+from agent_bot.services.request_deadline import request_deadline
 
 logger = logging.getLogger(__name__)
+
+# 错误说明不能重新占用完整聊天时限；模型、接管和准备共用这个短预算。
+FAILURE_EXPLANATION_TIMEOUT_SECONDS = 15.0
 
 ReplyIntentCode = Literal[
     "COMMAND_USAGE",
@@ -266,7 +270,7 @@ class LlmReplyComposer:
         self._semaphore = asyncio.Semaphore(4)
 
     async def compose(self, intent: ReplyIntent) -> GeneratedReply | None:
-        """成功通知只表达既定事实，不重放原请求；矛盾或无效文案不交给投递和缓存。"""
+        """通知只表达既定事实，失败说明使用短总预算且不重放原请求。"""
 
         if self._semaphore.locked():
             logger.warning(
@@ -279,49 +283,54 @@ class LlmReplyComposer:
         image_completed = (
             isinstance(intent.facts, WorkflowStatusFacts) and intent.facts.status == "completed"
         )
+        failure = isinstance(intent.facts, TaskFailedFacts)
+        timeout = self._timeout_seconds_provider()
+        if failure:
+            timeout = min(timeout, FAILURE_EXPLANATION_TIMEOUT_SECONDS)
         try:
             # asyncio 的未锁定 acquire 不会挂起；检查和占用之间没有让出执行权。
-            async with self._semaphore:
-                # 失败说明使用独立请求身份，不能伪装成原任务成功或与原执行混在一起。
-                async with (failure_explanation_scope(intent.request_id)
-                            if isinstance(intent.facts, TaskFailedFacts) else nullcontext()):
-                    text = await asyncio.wait_for(
-                        self._chat_service_provider().generate_reply_queued(
-                            intent.session_id,
-                            (
-                                "图片已生成并已发送给用户。请按人设简短表达绘图完成，"
-                                "只做成功通知，不描述失败或等待，不重新执行或判断原画图请求。"
-                                if image_completed
-                                else intent.original_prompt or "请根据已确定事实回复用户。"
+            with request_deadline(timeout):
+                async with self._semaphore:
+                    # 说明使用独立身份，不能伪装成原任务成功；短期限贯穿主备接管。
+                    async with (failure_explanation_scope(intent.request_id)
+                                if failure else nullcontext()):
+                        text = await asyncio.wait_for(
+                            self._chat_service_provider().generate_reply_queued(
+                                intent.session_id,
+                                (
+                                    "图片已生成并已发送给用户。请按人设简短表达绘图完成，"
+                                    "只做成功通知，不描述失败或等待，不重新执行或判断原画图请求。"
+                                    if image_completed
+                                    else intent.original_prompt or "请根据已确定事实回复用户。"
+                                ),
+                                request_id=(f"{intent.request_id[:120]}-failure"
+                                            if failure else intent.request_id),
+                                instruction=self._prompt_builder.build(intent),
+                                untrusted_facts=(
+                                    intent.facts.model_dump_json()
+                                    if isinstance(intent.facts, CommandResultFacts) else None
+                                ),
+                                user=intent.user,
+                                user_name=intent.user_name,
+                                chat_context=intent.chat_context,
+                                # 通知沿用显式主备配置，但关闭全部工具以免重放原任务。
+                                **({"use_agent": True} if (
+                                    isinstance(intent.facts,
+                                               (TaskFailedFacts, FeatureUnavailableFacts))
+                                    or (isinstance(intent.facts, WorkflowStatusFacts)
+                                        and intent.facts.status in {"completed", "failed"})
+                                ) else {}),
                             ),
-                            request_id=(f"{intent.request_id[:120]}-failure"
-                                        if isinstance(intent.facts, TaskFailedFacts)
-                                        else intent.request_id),
-                            instruction=self._prompt_builder.build(intent),
-                            untrusted_facts=(
-                                intent.facts.model_dump_json()
-                                if isinstance(intent.facts, CommandResultFacts) else None
-                            ),
-                            user=intent.user,
-                            user_name=intent.user_name,
-                            chat_context=intent.chat_context,
-                            # 失败说明禁用工具，避免重放原任务；模型仍沿用原主备配置。
-                            **({"use_agent": True} if (
-                                isinstance(intent.facts, (TaskFailedFacts, FeatureUnavailableFacts))
-                                or (isinstance(intent.facts, WorkflowStatusFacts)
-                                    and intent.facts.status in {"completed", "failed"})
-                            ) else {}),
-                        ),
-                        timeout=self._timeout_seconds_provider(),
-                    )
-                stage = "output_validation"
-                # 通知独立于普通聊天队列，必须在裁剪或持久化前移除模型的 JSON 包装。
-                normalized = join_reply_array(text).strip() if text is not None else ""
-                if not normalized:
-                    return None
-                if image_completed and contradicts_image_completion(normalized):
-                    raise ValueError("image completion text contradicts confirmed delivery")
-                return GeneratedReply(text=normalized, requestId=intent.request_id)
+                            timeout=timeout,
+                        )
+                    stage = "output_validation"
+                    # 通知独立于普通聊天队列，校验和持久化前移除模型的 JSON 包装。
+                    normalized = join_reply_array(text).strip() if text is not None else ""
+                    if not normalized:
+                        return None
+                    if image_completed and contradicts_image_completion(normalized):
+                        raise ValueError("image completion text contradicts confirmed delivery")
+                    return GeneratedReply(text=normalized, requestId=intent.request_id)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

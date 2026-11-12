@@ -9,6 +9,7 @@ from pydantic import SecretStr
 from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority
 from agent_bot.agent.errors import PARTIAL_REPLY_ERRORS, AgentError
 from agent_bot.agent.tools.policy import MEDIA_TOOLS
+from agent_bot.ai.call_origin import failure_parent_request
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.chat_errors import (
     ChatAiProtocolError,
@@ -30,6 +31,9 @@ from agent_bot.models import (
     LlmRequestOptions,
     MediaOutputType,
 )
+
+# 独立失败说明只表达已知事实，不能沿用普通聊天的长输出额度。
+FAILURE_EXPLANATION_MAX_TOKENS = 512
 
 
 @dataclass(frozen=True)
@@ -283,7 +287,7 @@ class RoutingAiClient:
         allow_knowledge: bool = True,
         allow_tools: bool = True,
     ) -> str:
-        """Agent 事实表达关闭全部工具，主备模型与归档仍保留在 Agent 路径。"""
+        """Agent 事实表达关闭工具，失败说明收紧输出额度且不修改普通聊天参数。"""
         route = AiRouteRequest(
             agent=use_agent,
             web=use_web_search,
@@ -297,6 +301,14 @@ class RoutingAiClient:
         decision = self.route(route)
         if tool_session_token and decision.capability == "ordinary-text":
             raise ValueError("ordinary text cannot carry tool credentials")
+        options = request_options or self.default_options
+        if failure_parent_request.get() is not None:
+            options = options.model_copy(update={
+                "max_tokens": min(
+                    options.max_tokens or FAILURE_EXPLANATION_MAX_TOKENS,
+                    FAILURE_EXPLANATION_MAX_TOKENS,
+                ),
+            })
         try:
             messages = tuple(messages) or (ChatMessage(role="user", content=prompt),)
             if decision.capability in {"ordinary-text", "media"}:
@@ -337,7 +349,7 @@ class RoutingAiClient:
                     mcp_services=services,
                     # 普通聊天与联网工具共用设置预算，不再读取旧联网轮次字段。
                     max_steps=self.agent_max_steps,
-                    options=request_options or self.default_options,
+                    options=options,
                     timeout_seconds=self.timeout_seconds,
                 )
                 authority = ExecutionAuthority(
@@ -355,7 +367,7 @@ class RoutingAiClient:
                 messages=format_qq_context(
                     messages or (ChatMessage(role="user", content=prompt),), chat_context
                 ),
-                options=request_options or self.default_options,
+                options=options,
                 timeout_seconds=self.timeout_seconds,
             )
             return (await self.python_service.complete(request)).content

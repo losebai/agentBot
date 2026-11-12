@@ -1,8 +1,10 @@
-"""Bounded HTTP transport with safe categories and no redirects or automatic retries."""
+"""有界模型 HTTP 传输，复用证书上下文但隔离连接池，不自动重试或跟随重定向。"""
 
 import json
+import ssl
 from collections.abc import Mapping
 from contextlib import aclosing
+from functools import lru_cache
 
 import httpx
 from pydantic import JsonValue
@@ -11,10 +13,20 @@ from agent_bot.ai.errors import AiError
 from agent_bot.services.request_deadline import remaining_timeout
 
 
+@lru_cache(maxsize=1)
+def _verified_ssl_context() -> ssl.SSLContext:
+    """进程内复用默认 CA 校验，忽略环境覆盖；证书包变更须重启进程。"""
+    return httpx.create_ssl_context(trust_env=False)
+
+
 class ProviderTransport:
+    """每个调用服务持有独立连接池，仅共享不含请求或凭据的 TLS 校验配置。"""
+
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
+        """显式传输继续由调用方定义；仅默认网络传输使用共享证书上下文。"""
         self.http = httpx.AsyncClient(
             transport=transport,
+            verify=_verified_ssl_context() if transport is None else True,
             follow_redirects=False,
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
             trust_env=False,
@@ -92,4 +104,5 @@ class ProviderTransport:
         )
 
     async def aclose(self):
+        """仅释放本实例连接池，不影响其他服务的在途请求。"""
         await self.http.aclose()

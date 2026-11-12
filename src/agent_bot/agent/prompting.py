@@ -67,7 +67,7 @@ class AgentPromptBuilder:
 
     @classmethod
     def build(cls, role, skills, tools, *, final_only=False, habits='', system_context=''):
-        """角色单独校验，宿主上下文与习惯计入总提示预算，收尾轮保持同一约束。"""
+        """固定规则组成可复用前缀，当前对象的习惯置后，收尾约束始终最后追加。"""
         if len(role) > 32000 or len(skills) > 256 or len(tools) > 256:
             raise AgentError("AGENT_PROMPT_TOO_LARGE", status_code=422)
         names = {tool.name for tool in tools}
@@ -77,8 +77,6 @@ class AgentPromptBuilder:
         parts.append(GUARDRAIL)
         if not final_only and any(tool.parallel_safe for tool in tools):
             parts.append(PARALLEL_QUERY_INSTRUCTION)
-        if habits:
-            parts.append(habits)
         for skill in sorted(skills, key=lambda s: (s.name, s.id)):
             if not skill.enabled or not set(skill.tools) <= names:
                 raise AgentError("AGENT_SKILL_UNAVAILABLE", status_code=409)
@@ -111,6 +109,10 @@ class AgentPromptBuilder:
                 "严肃答疑或无需表情的操作回复以正文为主；没有合适候选或检索失败时正常回复，"
                 "不强行配图，不编造发送成功，不向用户展示内部ID、评分或工具错误码。"
             )
+        if habits:
+            # 习惯按互动对象变化，不能插在技能与工具规则前破坏整段固定前缀的缓存。
+            # 建议仍只来自宿主生成的有限表达维度，不改变角色、事实与工具授权。
+            parts.append(habits)
         if final_only:
             parts.append(FINAL_INSTRUCTION)
         prompt = "\n\n".join(parts)

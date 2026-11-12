@@ -1,7 +1,8 @@
-"""请求级模型接管：显式备用只使用一次，不重新执行已完成的工具。"""
+"""请求级模型接管与备用响应纠错重试，不重新执行已完成的工具。"""
 
 from agent_bot.agent.contracts import AgentModelCall, AgentSnapshot
 from agent_bot.agent.errors import AgentError
+from agent_bot.ai.call_origin import failure_parent_request
 from agent_bot.ai.contracts import ResolvedModel
 from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.errors import AiError
@@ -30,7 +31,7 @@ FORWARDABLE_ERRORS = frozenset(
 
 
 class AgentModelRouter:
-    """持有一致性目录快照、已选模型和一次接管额度，复用整个请求总预算。"""
+    """持有一次接管及一次备用响应重试额度，所有轮次共用原请求总预算。"""
 
     def __init__(
         self,
@@ -48,6 +49,7 @@ class AgentModelRouter:
         self.resolved = snapshot.resolved
         self.credential = None
         self.forwarded = False
+        self.response_retried = False
         self.initial_warning: str | None = None
         try:
             self._bind(self.resolved)
@@ -74,6 +76,19 @@ class AgentModelRouter:
         self._bind(self.snapshot.fallback)
         target = f"{self.resolved.provider.name} / {self.resolved.model.upstream_model}"
         return f"{error.code}：{previous} 转交 {target}"
+
+    def retry_invalid_response(self, error: AiError) -> bool:
+        """备用格式错误只重问一次；失败说明、其他故障和过期请求不能新增尝试。"""
+        if (
+            not self.forwarded
+            or self.response_retried
+            or failure_parent_request.get() is not None
+            or error.code not in {"AI_RESPONSE_INVALID", "AGENT_MODEL_RESPONSE_INVALID"}
+        ):
+            return False
+        remaining_timeout(self.timeout_seconds)
+        self.response_retried = True
+        return True
 
     @property
     def provider(self) -> LangChainProvider:

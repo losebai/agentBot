@@ -5,6 +5,7 @@ import logging
 
 from agent_bot.ai.contracts import TextRequest
 from agent_bot.ai.errors import AiError
+from agent_bot.jobs.prompting import delivery_context
 from agent_bot.media.store import finish_cleanup
 from agent_bot.models import ChatMessage, LlmRequestOptions
 
@@ -72,8 +73,8 @@ class JobService:
                 logger.info("Job 结果提交：job=%s accepted=%s", job.id, accepted)
 
     async def _complete_legacy(self, job):
-        """兼容旧任务的纯文本执行，不影响新任务的 Agent 图路径。"""
-        messages = [ChatMessage(role="user", content=job.prompt)]
+        """旧任务的纯文本路径同样告知真实投递计划，不让模型猜测 @ 权限。"""
+        messages = [delivery_context(job), ChatMessage(role="user", content=job.prompt)]
         if job.system_prompt:
             messages.insert(0, ChatMessage(role="system", content=job.system_prompt))
         request = TextRequest(

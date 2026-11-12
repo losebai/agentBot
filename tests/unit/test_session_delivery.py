@@ -88,8 +88,8 @@ class ContextStore:
         self.threads.append(threading.get_ident())
         return values["content"] == "已发送"
 
-    def finish_request(self, session_id, request_id):
-        """结束原用户请求，不伪造助手正文。"""
+    def finish_request(self, session_id, request_id, *, no_reply_reason=None):
+        """接受宿主未回复状态参数，结束原请求时不伪造助手正文。"""
         self.threads.append(threading.get_ident())
         self.finished_requests.append((session_id, request_id))
         return None

@@ -684,7 +684,7 @@ class ChatService:
         laya_decision: bool = False,
         record_user_input: bool = True,
     ) -> str:
-        """自然聊天进入 Agent，保留素材专用身份令牌；专用正文生成显式关闭工具。"""
+        """自然聊天进入 Agent，身份留在服务端绑定，不向提示词注入动态主体映射。"""
 
         normalized = self._prompt_builder.normalize(prompt)
         current_prompt = (
@@ -726,26 +726,10 @@ class ChatService:
                 if persist_history
                 else None
             )
-            request_system_messages = system_messages
-            if chat_context is not None and chat_context.bot_id and self._session_secret:
-                # 模型只能用服务器HMAC映射判断摘要主体；显示昵称不授予跨成员归属。
-                subject = memory_scope_owner(
-                    chat_context.bot_id, "user", chat_context.sender_id, self._session_secret,
-                )
-                source_mapping = ChatMessage(
-                    role="system", content=(
-                        f"当前真实发言人在会话摘要中的主体ID为 {subject}。"
-                        "只将相同主体的历史资料关联到本次发言人，昵称或称谓相同不代表同一人。"
-                    ),
-                )
-                request_system_messages = (
-                    self._prompt_builder.system_messages_with(source_mapping)
-                    if system_messages is None else (*system_messages, source_mapping)
-                )
             messages = self._prompt_builder.messages(
                 current_prompt,
                 conversation_context=conversation_context,
-                system_messages=request_system_messages,
+                system_messages=system_messages,
                 persist_history=persist_history,
                 recent_group_context=recent_group_context,
                 chat_context=chat_context,

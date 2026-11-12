@@ -313,8 +313,13 @@ async def test_dynamic_write_tool_rechecks_qq_superuser_and_stays_visible_to_mod
         ExecutionAuthority(entry='qq', allowed_tools=('bilibili_publish_dynamic',)),
         None, None, bridge,
     )
-    assert 'a' * 32 in next(item.description for item in session.definitions
-                            if item.name == 'bilibili_publish_dynamic')
+    plain = BilibiliTools(lambda: service, lambda: {'100'}).bind(
+        SimpleNamespace(session_id='qq-test', request_id='r', attachment_ids=()),
+        ExecutionAuthority(entry='qq', allowed_tools=('bilibili_publish_dynamic',)),
+        None, None, bridge,
+    )
+    assert session.definitions == plain.definitions
+    assert all('a' * 32 not in item.description for item in session.definitions)
     call = ToolCall(call_id='c', name='bilibili_publish_dynamic', arguments={
         'text': '正文', 'image_asset_ids': ['a' * 32],
     })

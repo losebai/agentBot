@@ -33,6 +33,16 @@ def without_call_read_indexes(script: str) -> str:
                       and 'idx_call_session_request' not in statement) + ';'
 
 
+def without_job_recurring(script: str) -> str:
+    """模拟周期发布前的结构，旧表只移除本次新增字段及索引。"""
+    from agent_bot.sql_scripts import split_sql
+
+    script = re.sub(r'^[ \t]+(?:schedule_id TEXT NULL|repeat_interval_seconds INTEGER NULL|'
+                    r'repeat_enabled INTEGER NOT NULL DEFAULT 0),\n', '', script, flags=re.M)
+    return ';\n'.join(statement for statement in split_sql(script)
+                      if 'uk_job_schedule_run' not in statement) + ';'
+
+
 def released_resource(name: str) -> str:
     """模拟0.6.2发行包的完整结构，不要求尚未发布的持续智能体表。"""
     from agent_bot.sql_scripts import split_sql
@@ -40,6 +50,7 @@ def released_resource(name: str) -> str:
     script = resource(name)
     if name == 'agent_bot_init.sqlite.sql':
         script = without_call_read_indexes(script)
+        script = without_job_recurring(script)
         script = script.replace("    agent_code TEXT COLLATE NOCASE NULL,\n", "").replace(
             "    execution_context TEXT NULL CHECK "
             "(execution_context IS NULL OR json_valid(execution_context)),\n", "")
@@ -56,7 +67,7 @@ def legacy_database(tmp_path):
     """模拟尚无版本记录、没有 B站表的完整 0.5.5 至 0.5.7 基线。"""
     path = tmp_path / "business.sqlite3"
     with sqlite3.connect(path) as connection:
-        connection.executescript(resource("agent_bot_init.sqlite.sql"))
+        connection.executescript(without_job_recurring(resource("agent_bot_init.sqlite.sql")))
         for name in (
             "agent_bot_agent_portrait",
             "agent_bot_autonomy_audit",
@@ -101,7 +112,7 @@ def test_unversioned_database_upgrades_and_second_start_has_no_ddl(legacy_databa
         "stickers-v1", "agent-evolution-v1", "evolution-independent-v2",
         "provider-user-agent-v1", "job-recovery-v1", "call-record-classification-v1",
         "persistent-agent-v1", "agent-portrait-v1", "job-agent-execution-v1",
-        "call-record-read-indexes-v1",
+        "call-record-read-indexes-v1", "job-recurring-v1",
     )
     assert query(legacy_database, "SELECT value FROM private_business") == [("must-preserve",)]
     assert query(legacy_database, "SELECT version FROM agent_bot_schema_version") == [
@@ -109,7 +120,7 @@ def test_unversioned_database_upgrades_and_second_start_has_no_ddl(legacy_databa
     ]
     second = upgrade_database(legacy_database, read_resource=resource)
     assert second.applied == () and second.previous_version == __version__
-    assert query(legacy_database, "SELECT count(*) FROM agent_bot_schema_migration") == [(14,)]
+    assert query(legacy_database, "SELECT count(*) FROM agent_bot_schema_migration") == [(15,)]
     assert query(
         legacy_database,
         "SELECT count(*) FROM pragma_table_info('agent_bot_ai_provider') "
@@ -206,7 +217,7 @@ def test_two_startups_serialize_and_only_one_applies_migration(legacy_database):
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda _: start(), range(2)))
-    assert sorted(len(result.applied) for result in results) == [0, 14]
+    assert sorted(len(result.applied) for result in results) == [0, 15]
 
 
 def test_missing_existing_sqlite_file_is_not_created(tmp_path):
@@ -369,7 +380,8 @@ def test_autonomy_upgrade_from_released_version_matches_fresh_schema(legacy_data
     result = upgrade_database(legacy_database, read_resource=resource)
     assert result.previous_version == '0.6.2'
     assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1',
-                              'job-agent-execution-v1', 'call-record-read-indexes-v1')
+                              'job-agent-execution-v1', 'call-record-read-indexes-v1',
+                              'job-recurring-v1')
     with sqlite3.connect(legacy_database.sqlite_path) as upgraded, sqlite3.connect(
         tmp_path / 'fresh-autonomy.db'
     ) as fresh:

@@ -291,6 +291,8 @@ class TurnMessage(AiModel):
     """用户消息持有私有图片，仅供应商协议显式读取和编码。"""
 
     role: Literal["system", "user", "assistant", "tool"]
+    # 保留本轮宿主状态的位置标记，不改变 system 角色的信任级别或工具授权。
+    current_context: bool = Field(default=False, exclude_if=lambda value: not value)
     text: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
     tool_result: ToolResult | None = None

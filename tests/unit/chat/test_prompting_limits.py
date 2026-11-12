@@ -56,6 +56,33 @@ def test_custom_budget_rejects_fixed_content_without_truncating_it():
         builder.messages("当前问题")
 
 
+def test_current_identity_stays_after_history_and_counts_toward_fixed_budget():
+    """尾部状态保持系统信任级别，空人设首轮也不会占据可缓存系统前缀。"""
+    context = ChatContext(scene="group", botId="90001", groupId="20001", senderId="10001")
+    identity = ChatMessage(role="system", content="本轮主体=" + "a" * 64)
+    builder = ChatPromptBuilder(system_prompt="", max_input_chars=100)
+    history = (ChatMessage(role="user", content="旧问题"),
+               ChatMessage(role="assistant", content="旧回答"))
+    messages = format_qq_context(builder.messages(
+        "当前问题", conversation_context=ConversationContext("摘要", history),
+        current_system_messages=(identity,), chat_context=context,
+    ), context)
+    assert messages[0] == ChatMessage(role="system", content=GUARDRAIL)
+    assert tuple(messages[1:3]) == history
+    assert messages[-2].current_context and messages[-2].role == "system"
+    assert messages[-2].content == identity.content
+    first = format_qq_context(builder.messages(
+        "首轮", current_system_messages=(identity,), chat_context=context,
+    ), context)
+    assert first[0] == messages[0] and first[-2].current_context
+    fixed_chars = sum(len(message.content) for message in first)
+    smaller = ChatPromptBuilder(
+        system_prompt="", max_input_chars=100, max_context_chars=fixed_chars - 1,
+    )
+    with pytest.raises(PromptTooLongError):
+        smaller.messages("首轮", current_system_messages=(identity,), chat_context=context)
+
+
 def test_fixed_memory_group_system_and_current_are_preserved_when_history_is_removed():
     """固定背景资料保留完整包装和角色，预算不足时只移除旧历史。"""
     builder = ChatPromptBuilder(system_prompt="s" * 32000, max_input_chars=32000)
@@ -72,10 +99,60 @@ def test_fixed_memory_group_system_and_current_are_preserved_when_history_is_rem
     actual = builder.messages(current, conversation_context=context, recent_group_context=group)
 
     assert actual == fixed
-    assert len(actual) == 6
+    assert len(actual) == 4
     assert actual[0].content == "s" * 32000 and actual[-1].content == current
-    assert context.memory in actual[1].content and group in actual[-3].content
+    assert context.memory in actual[1].content and group in actual[-2].content
     assert sum(len(message.content) for message in actual) <= 120000
+
+
+def test_changing_background_and_sender_preserves_system_and_history_prefix():
+    """两轮背景与发言人变化后，已有历史仍是完全相同的模型请求前缀。"""
+    builder = ChatPromptBuilder(system_prompt="系统规则", max_input_chars=100)
+    history = (
+        ChatMessage(role="user", content="旧问题", history_request_id="old"),
+        ChatMessage(role="assistant", content="旧回答", history_request_id="old"),
+    )
+    first_qq = ChatContext(scene="group", groupId="20001", senderId="10001")
+    first = format_qq_context(builder.messages(
+        "问题一", conversation_context=ConversationContext("旧摘要", history),
+        recent_group_context="成员甲：早上好", chat_context=first_qq,
+    ), first_qq)
+    added = (
+        ChatMessage(role="user", content="问题一", history_request_id="first"),
+        ChatMessage(role="assistant", content="回答一", history_request_id="first"),
+    )
+    second_qq = ChatContext(scene="group", groupId="20001", senderId="10002")
+    second = format_qq_context(builder.messages(
+        "问题二", conversation_context=ConversationContext("新摘要", history + added),
+        recent_group_context="成员乙：晚上好", chat_context=second_qq,
+    ), second_qq)
+
+    assert first[:3] == second[:3]
+    assert second[1:5] == history + added
+    for messages, memory, group, assistant_count in (
+        (first, "旧摘要", "成员甲：早上好", 1), (second, "新摘要", "成员乙：晚上好", 2),
+    ):
+        assert memory in messages[-3].content and group in messages[-2].content
+        assert all(message.role == "user" for message in messages[-3:])
+        # 助手消息均来自已发生的历史，不为背景资料生成虚构确认。
+        assert sum(message.role == "assistant" for message in messages) == assistant_count
+        TextRequest(model="text", session_id="s", request_id="r", prompt=messages[-1].content,
+                    messages=messages)
+
+
+def test_disabling_history_omits_memory_but_keeps_group_background():
+    """单次请求关闭历史时不注入摘要，当前群背景仍作为用户资料置于当前消息前。"""
+    builder = ChatPromptBuilder(system_prompt="系统规则", max_input_chars=100)
+    messages = builder.messages(
+        "当前问题", persist_history=False,
+        conversation_context=ConversationContext("不应发送的摘要", (
+            ChatMessage(role="assistant", content="不应发送的历史"),
+        )), recent_group_context="群成员：当前背景",
+    )
+    assert [message.role for message in messages] == ["system", "user", "user"]
+    assert "群成员：当前背景" in messages[-2].content
+    assert messages[-1].content == "当前问题"
+    assert "不应发送" not in "".join(message.content for message in messages)
 
 
 def test_builder_bounds_legacy_history_messages_without_mutating_context():

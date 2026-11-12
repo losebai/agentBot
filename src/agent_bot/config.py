@@ -3,6 +3,7 @@
 import json
 import re
 import unicodedata
+from collections.abc import Mapping
 from datetime import timedelta
 from ipaddress import IPv4Address
 from typing import Literal
@@ -68,9 +69,9 @@ class PluginConfig(BaseModel):
     chat_llm_max_tokens: int | None = Field(default=None, ge=1, le=128_000)
     # 输入上下文预算独立于输出 Token 上限，修改后由运行快照热刷新生效。
     chat_llm_context_max_chars: int = Field(default=DEFAULT_CONTEXT_MAX_CHARS, gt=0)
-    # 按上下文预算的百分比提前压缩历史，数据库仍保留原字符预算以兼容既有配置。
+    # 默认接近预算上限时再批量压缩，减少历史前缀变化；显式保存的比例仍优先。
     chat_llm_context_compression_threshold_percent: float = Field(
-        default=80, gt=0, le=100, allow_inf_nan=False,
+        default=95, gt=0, le=100, allow_inf_nan=False,
     )
     chat_llm_temperature: float | None = Field(
         default=None,
@@ -279,6 +280,8 @@ class PluginConfig(BaseModel):
         ge=10,
     )
     chat_memory_enabled: bool = True
+    # 百分比触发独立于摘要生成；缺少新键的旧快照由兼容校验沿用原总开关。
+    chat_memory_compression_enabled: bool = True
     # 语义召回须显式选择数据库目录模型；留空时仍允许标签检索。
     chat_memory_embedding_model: str = Field(default="", max_length=200)
     chat_tagged_memory_enabled: bool = True
@@ -689,6 +692,18 @@ class PluginConfig(BaseModel):
             raise ValueError("invalid Naraka query identifier")
         return value
 
+    @model_validator(mode="before")
+    @classmethod
+    def inherit_legacy_memory_compression_switch(cls, value: object) -> object:
+        """旧配置缺少独立压缩开关时沿用原开关，显式保存后两者互不覆盖。"""
+        if (
+            isinstance(value, Mapping)
+            and "chat_memory_compression_enabled" not in value
+            and "chat_memory_enabled" in value
+        ):
+            return dict(value) | {"chat_memory_compression_enabled": value["chat_memory_enabled"]}
+        return value
+
     @model_validator(mode="after")
     def validate_reply_limits(self) -> "PluginConfig":
         if self.chat_chunk_chars > self.chat_max_reply_chars:
@@ -937,7 +952,8 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_group_recent_context_messages": "当前群最近文本消息条数",
     "chat_group_recent_context_max_chars": "当前群最近文本最大字符数",
     "chat_group_recent_context_ttl_seconds": "当前群最近文本存活时间 (秒)",
-    "chat_memory_enabled": "是否启用会话心智记忆与自动压缩",
+    "chat_memory_enabled": "是否启用会话心智记忆",
+    "chat_memory_compression_enabled": "是否启用会话自动压缩",
     "chat_memory_embedding_model": (
         "长期记忆 Embedding 模型 (供应商 / 模型)，留空使用本地关键词检索"
     ),
@@ -988,7 +1004,7 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_naraka_cooldown_seconds": "永劫查询冷却时间 (秒)",
     "chat_naraka_max_concurrent_requests": "永劫查询最大并发数",
     # 自动发言
-    "chat_job_enabled": "启用定时 Agent 任务、结果轮询和投递确认",
+    "chat_job_enabled": "启用一次性与周期定时 Agent 任务、结果轮询和投递确认",
     "chat_job_poll_seconds": "任务执行检查和结果轮询间隔秒数，范围 1-60",
     "chat_active_actions_paused": (
         "宿主主动行动总暂停：任务、持续智能体及群主动发言停止新执行与后续发送"

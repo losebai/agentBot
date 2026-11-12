@@ -10,6 +10,8 @@ def check(path: Path) -> None:
     with ZipFile(path) as archive:
         names = archive.namelist()
         required = {
+            'agent_bot/resources/job-recurring.sql',
+            'agent_bot/resources/job-recurring.sqlite.sql',
             "agent_bot/updates.py",
             "agent_bot/desktop_updates.py",
             "agent_bot/resources/agent-portrait.sql",

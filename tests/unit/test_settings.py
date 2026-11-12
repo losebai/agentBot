@@ -128,6 +128,7 @@ EXPECTED_RUNTIME_FIELDS = {
     "chat_group_recent_context_max_chars",
     "chat_group_recent_context_ttl_seconds",
     "chat_memory_enabled",
+    "chat_memory_compression_enabled",
     "chat_tagged_memory_enabled",
     "chat_memory_embedding_model",
     "chat_memory_max_chars",
@@ -308,6 +309,7 @@ def runtime_config() -> RuntimeConfig:
         "chat_group_recent_context_max_chars": 6789,
         "chat_group_recent_context_ttl_seconds": 421.5,
         "chat_memory_enabled": True,
+        "chat_memory_compression_enabled": False,
         "chat_tagged_memory_enabled": False,
         "chat_memory_embedding_model": "memory-embedding-offline",
         "chat_memory_max_chars": 4567,
@@ -436,22 +438,54 @@ def test_existing_snapshot_without_multi_reply_settings_keeps_feature_disabled(
     assert len(fake_mysql.table) == before
 
 
-def test_existing_snapshot_without_context_budget_uses_default_without_writes(
+@pytest.mark.parametrize("saved_threshold", [None, 80, 65.5])
+def test_existing_snapshot_uses_context_defaults_and_preserves_saved_threshold_without_writes(
     database_params: DatabaseParams, fake_mysql: FakeMySQL, runtime_config: RuntimeConfig,
+    saved_threshold: float | None,
 ) -> None:
-    """既有库缺少预算或阈值时使用默认值，读取不修改数据库或配置版本。"""
+    """缺失字段采用新默认值，显式阈值保持原值，读取不改库或配置版本。"""
     store = _make_store(database_params)
-    store.initialize(runtime_config)
+    store.initialize(runtime_config.model_copy(update={
+        "chat_llm_context_compression_threshold_percent": (
+            95 if saved_threshold is None else saved_threshold
+        ),
+    }))
+    missing_keys = {"chat_llm_context_max_chars"}
+    if saved_threshold is None:
+        missing_keys.add("chat_llm_context_compression_threshold_percent")
     fake_mysql.table[:] = [
-        row for row in fake_mysql.table if row["config_key"] not in {
-            "chat_llm_context_max_chars", "chat_llm_context_compression_threshold_percent",
-        }
+        row for row in fake_mysql.table if row["config_key"] not in missing_keys
     ]
     before = list(fake_mysql.table)
     loaded = store.load()
     assert loaded.config.chat_llm_context_max_chars == 120_000 and loaded.revision == 1
-    assert loaded.config.chat_llm_context_compression_threshold_percent == 80
+    assert loaded.config.chat_llm_context_compression_threshold_percent == (
+        95 if saved_threshold is None else saved_threshold
+    )
     assert fake_mysql.table == before
+
+
+@pytest.mark.parametrize("legacy_enabled", [False, True])
+def test_existing_snapshot_inherits_memory_switch_without_writes(
+    database_params: DatabaseParams, fake_mysql: FakeMySQL, runtime_config: RuntimeConfig,
+    legacy_enabled: bool,
+) -> None:
+    """读取旧快照继承原行为且不改版本，正常保存后两个开关分别持久化。"""
+    store = _make_store(database_params)
+    store.initialize(runtime_config.model_copy(update={"chat_memory_enabled": legacy_enabled}))
+    fake_mysql.table[:] = [
+        row for row in fake_mysql.table if row["config_key"] != "chat_memory_compression_enabled"
+    ]
+    before = list(fake_mysql.table)
+    loaded = store.load()
+    assert loaded.config.chat_memory_enabled is legacy_enabled
+    assert loaded.config.chat_memory_compression_enabled is legacy_enabled
+    assert loaded.revision == 1 and fake_mysql.table == before
+    saved = store.save(loaded.config.model_copy(update={
+        "chat_memory_compression_enabled": not legacy_enabled,
+    }), expected_revision=1)
+    assert saved.config.chat_memory_enabled is legacy_enabled
+    assert store.load().config.chat_memory_compression_enabled is not legacy_enabled
 
 
 def test_message_trigger_snapshot_accepts_unused_sub_minute_interval(

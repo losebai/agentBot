@@ -17,6 +17,30 @@ const snapshot = {
 };
 
 describe('配置编辑', () => {
+  it.each([
+    ['chat_memory_enabled', '是否启用会话心智记忆', '是否启用会话自动压缩'],
+    ['chat_memory_compression_enabled', '是否启用会话自动压缩', '是否启用会话心智记忆'],
+  ])('记忆设置独立提交 %s，不联动另一开关', async (name, label, otherLabel) => {
+    let submitted: unknown;
+    const fields = [
+      { name: 'chat_memory_enabled', description: '是否启用会话心智记忆', kind: 'boolean', value: false },
+      { name: 'chat_memory_compression_enabled', description: '是否启用会话自动压缩', kind: 'boolean', value: false },
+    ].map(field => ({ ...field, nullable: false, secret_is_set: false, restart_required: false }));
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      if (init?.method === 'PATCH') submitted = JSON.parse(init.body);
+      return Response.json({ ...snapshot, fields });
+    }));
+    render(<Settings token="offline-token" />);
+    fireEvent.click(await screen.findByRole('button', { name: '记忆设置' }));
+    fireEvent.click(await screen.findByLabelText(label));
+    expect(screen.getByLabelText(label)).toBeChecked();
+    expect(screen.getByLabelText(otherLabel)).not.toBeChecked();
+    expect(screen.getByText(/不影响自动压缩和独立的标签记忆工具/)).toBeVisible();
+    expect(screen.getByText(/关闭后仍按历史轮数和字符上限强制裁剪/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(submitted).toEqual({ expected_revision: 1, values: { [name]: true } }));
+  });
+
   it('知识收录可独立开启，保存时不顺带开启动作总决策', async () => {
     let submitted: unknown;
     const fields = [
@@ -459,6 +483,10 @@ describe('配置编辑', () => {
     for (const label of ['会话记忆', '标签记忆', '历史保留轮数', '记忆压缩 Token']) {
       expect(screen.getByLabelText(label)).toBeEnabled();
     }
+    expect(screen.getByText(/存储上限 6 轮.*目标为 6 条消息，约 3 轮/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('历史保留轮数'), { target: { value: '40' } });
+    expect(screen.getByText(/存储上限 40 轮.*目标为 40 条消息，约 20 轮/)).toBeInTheDocument();
+    expect(screen.getByText(/单次请求还受 100 条消息总上限约束/)).toBeInTheDocument();
     expect(screen.queryByLabelText('角色 选择')).not.toBeInTheDocument();
     fireEvent.click(within(navigation).getByRole('button', { name: 'QQ' }));
     for (const label of ['群成员 AT 工具', '群访问列表']) {

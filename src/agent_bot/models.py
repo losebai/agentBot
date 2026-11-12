@@ -57,7 +57,7 @@ _MAX_CONTEXT_NAME_UTF16_UNITS = 128
 
 
 class AiJobResult(BaseModel):
-    """AI 持久任务的成功结果及不可由模型指定的原始投递目标。"""
+    """AI 持久任务的成功结果、原始会话与创建时校验的群提醒目标。"""
 
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
@@ -71,17 +71,33 @@ class AiJobResult(BaseModel):
     status: Literal["SUCCEEDED"]
     result: str = Field(min_length=1, max_length=64000)
     run_at: str = Field(alias="runAt", max_length=40)
+    mention_target_id: str | None = Field(
+        default=None, alias="mentionTargetId", pattern=_QQ_CONTEXT_ID_PATTERN,
+    )
     # 旧版任务结果没有持续身份关联字段，缺省必须保持普通 QQ Job 投递兼容。
     autonomy_profile_id: str | None = Field(
         default=None, alias="autonomyProfileId", pattern=r"^[a-f0-9]{32}$",
         exclude_if=lambda value: value is None,
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_mention_target(cls, value: object) -> object:
+        """旧协议未携带目标时保持提醒创建者；显式 null 表示不附加 @。"""
+        if isinstance(value, dict) and not {'mentionTargetId', 'mention_target_id'} & value.keys():
+            value = {**value, 'mentionTargetId': (
+                value.get('senderId', value.get('sender_id'))
+                if value.get('scene') == 'group' else None
+            )}
+        return value
+
     @model_validator(mode="after")
     def validate_target(self) -> "AiJobResult":
         """禁止群聊结果缺失群号或私聊混入群目标。"""
         if (self.scene == "group") != (self.group_id is not None):
             raise ValueError("AI job result target is invalid")
+        if self.scene == 'private' and self.mention_target_id is not None:
+            raise ValueError('private job cannot contain a mention target')
         if not self.result.strip():
             raise ValueError("AI job result is empty")
         return self
@@ -100,6 +116,8 @@ class ChatMessage(BaseModel):
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
     role: Literal["system", "user", "assistant"]
+    # 服务器的本轮状态留在历史之后；Agent 不能将其合并回固定系统前缀。
+    current_context: bool = Field(default=False, exclude_if=lambda value: not value)
     history_request_id: str | None = Field(
         default=None, alias="historyRequestId", min_length=1, max_length=128,
         pattern=r"^[^\s\x00-\x1f\x7f]+$", exclude_if=lambda value: value is None,

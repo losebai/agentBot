@@ -89,6 +89,8 @@ MIGRATIONS = (
               'job-agent-execution.sqlite.sql', True),
     Migration('0.6.3', 'call-record-read-indexes-v1', 'call-record-read-indexes.sql',
               'call-record-read-indexes.sqlite.sql', True),
+    Migration('0.6.3', 'job-recurring-v1', 'job-recurring.sql',
+              'job-recurring.sqlite.sql', True),
 )
 
 
@@ -363,6 +365,58 @@ def _execute(connection: Any, script: str) -> None:
             cursor.execute(statement)
 
 
+def _ensure_job_recurring(connection: Any, backend: str, script: str | None = None) -> None:
+    """逐列恢复周期增量并核验唯一索引，避免 MySQL 中断后重复 ADD 或遗漏约束。"""
+    statements = split_sql(script) if script is not None else []
+    with connection.cursor() as cursor:
+        for statement in statements[:-1]:
+            column = re.search(r"ADD COLUMN (\w+)", statement)[1]
+            if column not in _schema(connection, backend).get('agent_bot_job', set()):
+                cursor.execute(statement)
+        if backend == 'sqlite':
+            cursor.execute('PRAGMA table_info(agent_bot_job)')
+            columns = {row['name']: (row['type'].lower(), bool(row['notnull']),
+                                    row['dflt_value']) for row in cursor.fetchall()}
+            expected = {'schedule_id': ('text', False, None),
+                        'repeat_interval_seconds': ('integer', False, None),
+                        'repeat_enabled': ('integer', True, '0')}
+            cursor.execute('PRAGMA index_list(agent_bot_job)')
+            index = next((row for row in cursor.fetchall()
+                          if row['name'] == 'uk_job_schedule_run'), None)
+            cursor.execute('PRAGMA index_info(uk_job_schedule_run)')
+            indexed = tuple(row['name'] for row in sorted(
+                cursor.fetchall(), key=lambda row: row['seqno']))
+            valid = index and index['unique'] and not index['partial']
+        else:
+            cursor.execute(
+                "SELECT COLUMN_NAME AS name,COLUMN_TYPE AS type,IS_NULLABLE AS nullable,"
+                "COLUMN_DEFAULT AS default_value FROM information_schema.columns "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='agent_bot_job'")
+            columns = {row['name']: (
+                re.sub(r'\b(int|tinyint)\(\d+\)', r'\1', row['type'].lower()),
+                row['nullable'] == 'NO',
+                str(row['default_value']) if row['default_value'] is not None else None,
+            ) for row in cursor.fetchall()}
+            expected = {'schedule_id': ('char(32)', False, None),
+                        'repeat_interval_seconds': ('int unsigned', False, None),
+                        'repeat_enabled': ('tinyint', True, '0')}
+            cursor.execute(
+                "SELECT INDEX_NAME AS index_name,NON_UNIQUE AS non_unique,"
+                "SEQ_IN_INDEX AS position,COLUMN_NAME AS column_name,SUB_PART AS sub_part "
+                "FROM information_schema.statistics "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s", ('agent_bot_job',))
+            rows = [row for row in cursor.fetchall() if row['index_name'] == 'uk_job_schedule_run']
+            indexed = tuple(row['column_name'] for row in sorted(
+                rows, key=lambda row: row['position']))
+            valid = rows and all(not row['non_unique'] and row['sub_part'] is None for row in rows)
+        if any(columns.get(name) != value for name, value in expected.items()):
+            raise UpgradeError('Job 周期字段结构不匹配，停止启动；请核对周期增量。')
+        if not indexed and statements:
+            cursor.execute(statements[-1])
+        elif not valid or indexed != ('schedule_id', 'run_at'):
+            raise UpgradeError('Job 周期唯一索引结构不匹配，停止启动；请核对周期增量。')
+
+
 def _personality_column(connection: Any, backend: str) -> tuple[str, bool, Any] | None:
     """读取人格列的类型、非空性和默认值，区分完整新库与已提交的中间状态。"""
     with connection.cursor() as cursor:
@@ -579,7 +633,8 @@ def upgrade_database(
                         - ({"system_kind", "is_failure_explanation"}
                            if name == "agent_bot_call_record" else set())
                         - (
-                            {"agent_code", "execution_context"}
+                            {"agent_code", "execution_context", "schedule_id",
+                             "repeat_interval_seconds", "repeat_enabled"}
                             if name == "agent_bot_job" else set()
                         )
                         for name, columns in expected.items()
@@ -645,6 +700,8 @@ def upgrade_database(
                         _upgrade_call_classification(connection, params.backend, script)
                     elif item.name == "call-record-read-indexes-v1":
                         _ensure_call_read_indexes(connection, params.backend, script)
+                    elif item.name == 'job-recurring-v1':
+                        _ensure_job_recurring(connection, params.backend, script)
                     elif (
                         item.name == "provider-user-agent-v1"
                         and "user_agent" in _schema(connection, params.backend).get(
@@ -692,6 +749,8 @@ def upgrade_database(
                     _ensure_call_read_indexes(connection, params.backend)
                 if any(item.name == "job-agent-execution-v1" for item in active):
                     _validate_job_execution(connection, params.backend)
+                if any(item.name == 'job-recurring-v1' for item in active):
+                    _ensure_job_recurring(connection, params.backend)
                 if any(item.name == "agent-portrait-v1" for item in active):
                     _validate_portrait(connection, params.backend)
                 if any(item.name == 'persistent-agent-v1' for item in active):

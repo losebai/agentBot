@@ -22,6 +22,100 @@ from agent_bot.media.inputs import ImagePreparer
 from media.test_inputs import picture
 
 
+async def test_qq_tool_definitions_stay_identical_with_images_and_different_memory_tags(
+    media_database, agent_params, media_model,
+):
+    """真实聊天链路换人或附图时仅尾部资料变化，名称、描述、结构和顺序均保持一致。"""
+    import json
+    from types import SimpleNamespace
+
+    from agent.test_host_tools_runtime import EmptyConnector
+    from agent_bot.agent.tools.chat import ChatToolBridge
+    from agent_bot.agent.tools.runtime import ToolRuntime
+    from agent_bot.ai.routing import RoutingAiClient
+    from agent_bot.integrations.mcp import ChatMcpServer
+    from agent_bot.model_router import ContentModelRouter
+    from agent_bot.models import ChatContext, LlmRequestOptions
+    from agent_bot.services.chat import ChatService
+    from agent_bot.services.chat_tools import ChatToolContext, build_chat_tool_registry
+    from agent_bot.services.tool_sessions import ToolSessionStore
+    from agent_bot.state import ConversationStore
+
+    service, agent, chat_model, vision_model, _ = await routed_service(
+        media_database, agent_params, media_model,
+    )
+    names = ("memory", "local_workflow_list", "local_workflow_generate_image")
+    await service.catalog.update_agent(agent.id, AgentUpdate(
+        expected_revision=agent.revision, tools=names,
+    ))
+    sessions = ToolSessionStore(ttl_seconds=30, max_sessions=5)
+    server = ChatMcpServer(
+        store=sessions, registry=build_chat_tool_registry(), allowed_hosts=["localhost:*"],
+    )
+    service.tool_runtime = ToolRuntime(EmptyConnector(), chat_bridge=ChatToolBridge(server))
+
+    class RecordingProvider(Provider):
+        """只记录请求，不调用模型、QQ、工作流或真实记忆数据库。"""
+
+        async def stream_turn(self, call):
+            """直接回答，确保比较的是每个请求进入模型时完整的工具定义。"""
+            self.calls.append(call)
+            yield ModelEvent(kind="text_delta", delta="已回答")
+            yield ModelEvent(kind="turn_end", turn=ModelTurn(content="已回答", model="actual"))
+
+    provider = RecordingProvider()
+    service.providers["openai-chat"] = provider
+    router = RoutingAiClient(
+        AsyncMock(), agent_service=service, agent_code="routed", timeout_seconds=30,
+        default_options=LlmRequestOptions(), mcp_services=(),
+    )
+    history = ConversationStore(history_turns=6, max_sessions=2, ttl_seconds=60)
+    history.commit_exchange("s", "旧问题", "旧回答", request_id="old")
+    chat = ChatService(
+        client=router, store=history, system_prompt="固定规则", max_input_chars=100,
+        cooldown_seconds=0, max_concurrent_requests=1, session_secret="offline-secret",
+        model_router=ContentModelRouter("t", "v", "i", "a"),
+    )
+    try:
+        for index, (user, images, tag) in enumerate((
+            ("10001", False, "本人主题甲"), ("10002", False, "本人主题乙"),
+            ("10001", True, "本人主题甲"), ("10002", True, "本人主题乙"),
+        )):
+            token = await sessions.create(ChatToolContext(
+                session_id="s", user_id=user, allowed_tools=frozenset(names),
+                memory_session=SimpleNamespace(
+                    catalog=AsyncMock(return_value=json.dumps({"tags": [tag]}, ensure_ascii=False)),
+                    semantic_search=None if user == "10001" else object(),
+                ),
+            ))
+            result = await chat.generate_queued(
+                "s", "当前问题", request_id=f"current-{index}", chat_tools=names,
+                tool_session_token=token,
+                chat_context=ChatContext(scene="group", botId="90001", groupId="20001",
+                                         senderId=user, senderName="同名"),
+                image_urls=("https://qpic.cn/a",) if images else (),
+            )
+            assert result == "已回答"
+            call = provider.calls[-1]
+            assert call.resolved.model.id == (vision_model.id if images else chat_model.id)
+            assert bool(call.messages[-1].images) == images
+            assert tag in call.messages[-2].text and call.messages[-2].role == "user"
+            assert all(not message.current_context for message in call.messages)
+            assert not any("当前真实发言人" in message.text for message in call.messages)
+            assert ("本人主题乙" if user == "10001" else "本人主题甲") not in (
+                "\n".join(message.text for message in call.messages)
+            )
+            assert call.tools == provider.calls[0].tools
+            assert [tool.model_dump() for tool in call.tools] == [
+                tool.model_dump() for tool in provider.calls[0].tools
+            ]
+            assert call.messages[:3] == provider.calls[0].messages[:3]
+        assert {tool.name for tool in provider.calls[0].tools} == set(names)
+    finally:
+        await chat.aclose()
+        await router.aclose()
+
+
 @pytest.mark.parametrize("backup_fails", [False, True])
 async def test_failure_explanation_backup_stays_in_agent(
     media_database, agent_params, media_model, backup_fails,

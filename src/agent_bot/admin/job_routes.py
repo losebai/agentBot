@@ -11,10 +11,10 @@ from agent_bot.jobs.store import JobStore
 
 
 class JobCancellation(BaseModel):
-    """提交所见活动状态，终态任务不能伪装成待执行任务重跑。"""
+    """提交所见状态；已完成的周期执行仍可关闭周期，不能将旧任务重跑。"""
 
     model_config = ConfigDict(extra='forbid')
-    expected_status: Literal['PENDING', 'RUNNING']
+    expected_status: Literal['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED']
 
 
 def install_job_routes(router: APIRouter, runtime):

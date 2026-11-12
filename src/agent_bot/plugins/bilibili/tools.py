@@ -77,17 +77,14 @@ class BilibiliToolSession:
                  authority: ExecutionAuthority, scope: MediaScope | None,
                  media_store: MediaStore | None, bridge: ChatToolBridge | None, *,
                  material_store: MaterialStore | None = None) -> None:
-        """存储和会话归属由宿主绑定，定义仍须与入口和 Agent 白名单求交集。"""
+        """存储归属由宿主绑定；附图引用进入当前消息，工具定义不随上传内容变化。"""
         self.tools, self.request, self.authority = tools, request, authority
         self.owner = scope.owner if scope else MediaOwner(
             entry=authority.entry, session_id=request.session_id)
         self.media_store, self.bridge = media_store, bridge
         self.material_store = material_store
         self.definitions = tuple(ToolDefinition(
-            name=name, source='builtin', description=DESCRIPTIONS[name] + (
-                '\n本次上传的图片资产 ID：' + ', '.join(request.attachment_ids)
-                if name in {'bilibili_publish_video', 'bilibili_publish_dynamic'}
-                and request.attachment_ids else ''),
+            name=name, source='builtin', description=DESCRIPTIONS[name],
             input_schema=project_local_schema(name, model.model_json_schema()),
         ) for name, model in TOOL_MODELS.items() if name in tools.allowed_tools)
 

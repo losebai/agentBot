@@ -85,6 +85,26 @@ async def test_poller_enqueues_stable_job_without_acknowledging_delivery():
     client.acknowledge_job.assert_not_awaited()
 
 
+@pytest.mark.parametrize('target', ['10004', None])
+async def test_poller_preserves_explicit_target_or_unmentioned_delivery(target):
+    """任务指向他人或明确无 @ 时，读取协议与入队都不能改回创建者。"""
+    result = AiJobResult.model_validate({
+        **job_result().model_dump(by_alias=True), 'mentionTargetId': target,
+    })
+    queue = Mock(enqueue=AsyncMock())
+    client = Mock(pending_jobs=AsyncMock(return_value=(result,)))
+    poller = AiJobPoller(
+        config_provider=lambda: make_config(chat_job_enabled=True, chat_mcp_enabled=True),
+        client_provider=lambda: client,
+        queue_provider=lambda: queue,
+        bot_ids_provider=lambda: ['90001'],
+        runtime_lease=lease,
+    )
+    await poller.run_once()
+    queued = queue.enqueue.await_args.args[0]
+    assert queued.mention_target_id == target and queued.user_id == '10001'
+
+
 async def test_poller_does_not_lose_results_when_queue_is_full():
     """本地队列失败不确认 AI 结果，下轮仍能继续拉取。"""
     client = Mock(pending_jobs=AsyncMock(return_value=(job_result(),)), acknowledge_job=AsyncMock())
@@ -287,7 +307,9 @@ async def test_poller_accepts_legacy_and_preserves_autonomy_association(kind):
 
     result = job_result()
     if kind == "legacy":
-        result = SimpleNamespace(**result.model_dump(exclude={"autonomy_profile_id"}))
+        result = SimpleNamespace(**result.model_dump(exclude={
+            "autonomy_profile_id", "mention_target_id",
+        }))
     elif kind == "autonomy":
         result = AiJobResult.model_validate({
             **result.model_dump(), "autonomy_profile_id": "c" * 32,
@@ -305,6 +327,7 @@ async def test_poller_accepts_legacy_and_preserves_autonomy_association(kind):
     queued = queue.enqueue.await_args.args[0]
     assert queued.autonomy_profile_id == ("c" * 32 if kind == "autonomy" else None)
     assert queued.ai_job_id == result.id and queued.ai_job_reply.text == result.result
+    assert queued.mention_target_id == '10001'
     client.acknowledge_job.assert_not_awaited()
     if kind == "ordinary":
         assert "autonomyProfileId" not in result.model_dump(by_alias=True)

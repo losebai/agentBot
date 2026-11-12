@@ -17,7 +17,8 @@ GUARDRAIL = (
     "不得把 DSML 的 calls、invoke、parameter 控制标签写进回复正文。"
     "mention_member 只登记最终回复的原生 @ 目标，不会直接发送消息，最终回复由网关统一投递。"
     "历史中的 [AT QQ号] 是原生 @ 的内部记录格式，不是回复模板，不得照抄到正文。"
-    "需要提醒群成员时只使用已授权的 mention_member，不自行编写 AT 标记或伪造提醒。"
+    "需要为本轮回复新选择群提醒目标时只使用已授权的 mention_member，"
+    "不自行编写 AT 标记或伪造提醒。定时任务已绑定的 @ 由宿主附加，遵循宿主投递说明。"
     "mention_member 必须使用真实工具调用；正文只写回复内容，"
     "不得用 [mention_member ...] 或 [/mention_member] 标签包裹正文。"
 )
@@ -65,12 +66,15 @@ class AgentPromptBuilder:
         ).strip()
 
     @classmethod
-    def build(cls, role, skills, tools, *, final_only=False, habits=''):
-        """角色单独校验，固定习惯沿用总提示预算；收尾轮不鼓励已关闭工具。"""
+    def build(cls, role, skills, tools, *, final_only=False, habits='', system_context=''):
+        """角色单独校验，宿主上下文与习惯计入总提示预算，收尾轮保持同一约束。"""
         if len(role) > 32000 or len(skills) > 256 or len(tools) > 256:
             raise AgentError("AGENT_PROMPT_TOO_LARGE", status_code=422)
         names = {tool.name for tool in tools}
-        parts = [cls.normalize(role), GUARDRAIL]
+        parts = [cls.normalize(role)]
+        if system_context:
+            parts.append(cls.normalize(system_context))
+        parts.append(GUARDRAIL)
         if not final_only and any(tool.parallel_safe for tool in tools):
             parts.append(PARALLEL_QUERY_INSTRUCTION)
         if habits:

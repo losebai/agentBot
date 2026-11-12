@@ -37,12 +37,18 @@ async def lease():
     yield
 
 
-async def test_sql_ack_failure_retries_without_regeneration_or_redelivery(job_store, job_clock):
-    """SQL 确认暂时失败仍保留 Redis 投递进度，重试只提交确认。"""
-    job = await job_store.create(scope(), create())
+@pytest.mark.parametrize('repeat', [None, 60])
+async def test_sql_ack_failure_retries_without_regeneration_or_redelivery(
+    job_store, job_clock, repeat,
+):
+    """SQL 确认失败只重试确认；周期为他人提醒时保留独立 @ 目标。"""
+    owner = scope(execution_context={
+        'tools': [], 'delivery': {'mention_target_id': '10004'},
+    }) if repeat is not None else scope()
+    job = await job_store.create(owner, create(repeatIntervalSeconds=repeat))
     job_clock[0] += timedelta(seconds=2)
     ai = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content="模型最终正文")))
-    jobs = JobService(job_store, ai)
+    jobs = JobService(job_store, ai, agent_executor=ai.complete)
     client = RoutingAiClient(
         ai,
         timeout_seconds=30,
@@ -105,13 +111,33 @@ async def test_sql_ack_failure_retries_without_regeneration_or_redelivery(job_st
         await poller.run_once()
         entries = await store.read_new(count=10, block_ms=1)
         assert len(entries) == 1
+        expected_target = '10004' if repeat is not None else '10002'
+        assert entries[0].job.mention_target_id == expected_target
         await queue.process_entry(entries[0])
         assert attempts == [job.id, job.id]
         gateway.send_bot_exact_part.assert_awaited_once()
+        assert gateway.send_bot_exact_part.await_args.kwargs['prefix'].data['qq'] == expected_target
         ai.complete.assert_awaited_once()
         service.generate_queued.assert_not_awaited()
         assert await client.pending_jobs("10001") == ()
         assert await redis.xlen("python-jobs:jobs") == 0
+        if repeat is not None:
+            next_job = next(row for row in await job_store.list_owned(scope())
+                            if row.status == 'PENDING')
+            assert next_job.schedule_id == job.id and next_job.id != job.id
+            job_clock[0] += timedelta(seconds=60)
+            await client.run_due_jobs()
+            poller._cursors.clear()
+            await poller.run_once()
+            next_entries = await store.read_new(count=10, block_ms=1)
+            assert len(next_entries) == 1 and next_entries[0].job.ai_job_id == next_job.id
+            assert next_entries[0].job.mention_target_id == expected_target
+            await queue.process_entry(next_entries[0])
+            assert gateway.send_bot_exact_part.await_count == 2
+            assert gateway.send_bot_exact_part.await_args.kwargs['prefix'].data['qq'] == (
+                expected_target)
+            assert ai.complete.await_count == 2
+            assert (await job_store.inspect(next_job.id))['delivered_at'] is not None
     finally:
         await queue.stop()
         await redis.aclose()

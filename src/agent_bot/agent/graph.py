@@ -61,12 +61,25 @@ def build_agent_graph(
     *,
     acknowledged: asyncio.Event | None = None,
 ) -> CompiledStateGraph:
-    """条件边推进轮次；显式备用只接管模型节点，不重放工具或图状态。"""
+    """各轮保留角色和宿主上下文，显式备用只接管模型节点，不重放工具或图状态。"""
     definitions = tools.bound.definitions
     parallel_names = {item.name for item in definitions if item.parallel_safe}
     emit_lock = asyncio.Lock()
-    role = "\n\n".join(m.text for m in prepared.call.messages if m.role == "system")
-    initial = [m for m in prepared.call.messages if m.role != "system"]
+    # 只合并固定系统前缀；尾部身份等可信状态保持原位，不能提前破坏历史缓存。
+    prefix_size = 0
+    for message in prepared.call.messages:
+        if message.role != "system" or message.current_context:
+            break
+        prefix_size += 1
+    system_messages = [m.text for m in prepared.call.messages[:prefix_size]]
+    role = system_messages[0] if system_messages else ""
+    system_context = "\n\n".join(system_messages[1:])
+    initial = list(prepared.call.messages[prefix_size:])
+    # 工具主题目录是当前授权数据而非工具定义，插入尾部身份状态之前。
+    context_index = len(initial) - 1
+    while context_index > 0 and initial[context_index - 1].current_context:
+        context_index -= 1
+    initial[context_index:context_index] = tools.bound.context_messages
 
     async def emit(kind: str, turn: int, **values) -> None:
         """并发调用串行发布事件，每项开始记录获确认后才允许执行实际工具。"""
@@ -116,7 +129,7 @@ def build_agent_graph(
         base = state.get("messages", initial)
         prompt = AgentPromptBuilder.build(
             role, prepared.snapshot.skills, definitions, final_only=final_only,
-            habits=prepared.evolution_prompt,
+            habits=prepared.evolution_prompt, system_context=system_context,
         )
         messages = [TurnMessage(role="system", text=prompt), *base]
         images = [
@@ -167,7 +180,8 @@ def build_agent_graph(
                         # 工具首次返回图片时的配置校验也纳入明确备用模型的接管边界。
                         call = router.bind_call(call)
                         selected_provider = router.provider
-                        base = [message for message in call.messages if message.role != "system"]
+                        # 仅移除本节点生成的首条系统提示，不能丢掉尾部可信身份状态。
+                        base = list(call.messages[1:])
                     async with aclosing(selected_provider.stream_turn(call)) as stream:
                         async for event in stream:
                             if completed is not None:

@@ -449,11 +449,15 @@ async def test_runtime_state_uses_only_database_configured_system_prompt(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("memory_enabled", [False, True])
+@pytest.mark.parametrize("compression_enabled", [False, True])
 async def test_runtime_state_hot_reloads_memory_limits_safely(
     chat_plugin,
     monkeypatch: pytest.MonkeyPatch,
+    memory_enabled: bool,
+    compression_enabled: bool,
 ) -> None:
-    """候选状态不改变活动策略，发布后预算、阈值与记忆长度一起热更新。"""
+    """候选状态不改变活动策略，发布后独立开关、预算与摘要长度一起热更新。"""
     current = chat_plugin._runtime_state
     token_values = runtime_config_to_plain_values(current.config)
     token_values["chat_memory_compression_max_tokens"] = 256
@@ -465,6 +469,8 @@ async def test_runtime_state_hot_reloads_memory_limits_safely(
 
     limit_values = runtime_config_to_plain_values(current.config)
     limit_values["chat_memory_max_chars"] = 2048
+    limit_values["chat_memory_enabled"] = memory_enabled
+    limit_values["chat_memory_compression_enabled"] = compression_enabled
     limit_values["chat_llm_context_max_chars"] = 64_000
     limit_values["chat_llm_context_compression_threshold_percent"] = 65.5
     limit_candidate = RuntimeConfig.model_validate(limit_values)
@@ -486,7 +492,13 @@ async def test_runtime_state_hot_reloads_memory_limits_safely(
             limit_replacement.conversation_store.policy.max_context_chars
             == current.config.chat_llm_context_max_chars
         )
+        assert (
+            limit_replacement.conversation_store.policy.compression_enabled
+            == current.config.chat_memory_compression_enabled
+        )
         chat_plugin._publish_runtime_state(limit_replacement)
+        assert limit_replacement.conversation_store.policy.memory_enabled is memory_enabled
+        assert limit_replacement.conversation_store.policy.compression_enabled is compression_enabled
         assert limit_replacement.conversation_store.policy.max_memory_chars == 2048
         assert limit_replacement.conversation_store.policy.max_context_chars == 64_000
         assert limit_replacement.conversation_store.policy.compression_threshold_percent == 65.5

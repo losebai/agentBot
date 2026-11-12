@@ -70,6 +70,9 @@ def job_database():
     database.connection.executescript(
         (Path(__file__).resolve().parents[2] / "sql/job-recovery.sqlite.sql").read_text("utf-8")
     )
+    database.connection.executescript(
+        (Path(__file__).resolve().parents[2] / "sql/job-recurring.sqlite.sql").read_text("utf-8")
+    )
     yield database
     database.close()
 

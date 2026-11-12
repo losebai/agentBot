@@ -14,6 +14,7 @@ function settingsSnapshot(tokenReadOnly = false): SettingsSnapshot {
     { name: 'nickname', description: '机器人名称', kind: 'json', value: ['桃桃'] },
     { name: 'chat_system_prompt', description: '系统提示词', kind: 'string', value: '友好回复' },
     { name: 'chat_memory_enabled', description: '会话记忆', kind: 'boolean', value: false },
+    { name: 'chat_memory_compression_enabled', description: '会话自动压缩', kind: 'boolean', value: true },
     { name: 'chat_llm_context_max_chars', description: '上下文字符数', kind: 'number', value: 120000 },
     { name: 'chat_blocked_groups', description: '群黑名单', kind: 'json', value: ['123'] },
   ].map(field => ({ ...field, nullable: false, secret_is_set: false,
@@ -43,11 +44,14 @@ describe('快速设置', () => {
     fireEvent.change(prompt, { target: { value: '简洁自然地回答' } });
     fireEvent.click(screen.getByText('常用开关'));
     fireEvent.click(screen.getByLabelText('会话记忆'));
+    expect(screen.getByLabelText('会话自动压缩')).toBeChecked();
+    fireEvent.click(screen.getByLabelText('会话自动压缩'));
     fireEvent.click(within(nav).getByRole('button', { name: 'LLM设置' }));
     expect(screen.getByLabelText('系统提示词')).toHaveValue('简洁自然地回答');
     fireEvent.change(screen.getByLabelText('LLM 上下文限制 (K)'), { target: { value: '64' } });
     fireEvent.click(within(nav).getByRole('button', { name: '记忆设置' }));
     expect(screen.getByLabelText('会话记忆')).toBeChecked();
+    expect(screen.getByLabelText('会话自动压缩')).not.toBeChecked();
     fireEvent.click(within(nav).getByRole('button', { name: '快速设置' }));
     expect(await screen.findByLabelText('OneBot Token')).toHaveValue('');
     fireEvent.change(screen.getByLabelText('OneBot Token'), { target: { value: 'new-token-for-offline-test' } });
@@ -55,6 +59,7 @@ describe('快速设置', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(update).toHaveBeenCalledExactlyOnceWith(4, {
       chat_system_prompt: '简洁自然地回答', chat_memory_enabled: true,
+      chat_memory_compression_enabled: false,
       chat_llm_context_max_chars: 64000, onebot_v11_access_token: 'new-token-for-offline-test',
       chat_blocked_groups: ['123', '456'],
     }, 'startup-one'));

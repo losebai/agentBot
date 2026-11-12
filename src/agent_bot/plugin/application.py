@@ -231,6 +231,7 @@ def _publish_runtime_state(state: _RuntimeState) -> None:
             history_turns=state.config.chat_history_turns,
             max_history_chars=state.config.chat_history_max_chars,
             memory_enabled=state.config.chat_memory_enabled,
+            compression_enabled=state.config.chat_memory_compression_enabled,
             max_memory_chars=state.config.chat_memory_max_chars,
             max_context_chars=state.config.chat_llm_context_max_chars,
             compression_threshold_percent=(

@@ -289,3 +289,34 @@ async def test_job_management_running_cancel_invalidates_attempt(autonomy_api, t
         json={'expected_status': 'RUNNING'})).status_code == 200
     assert not await store.finish(job.id, lease_token=claim.lease_token, result='迟到结果')
     assert (await autonomy_api.get(path, headers=HEADERS)).json()['job']['status'] == 'CANCELLED'
+
+
+async def test_job_management_can_stop_successful_recurring_series(autonomy_api, tmp_path):
+    """管理员可从成功历史停止整个周期，原成功结果和已投递记录保留。"""
+    from datetime import datetime, timedelta, timezone
+
+    from agent_bot.database import database_connector
+    from agent_bot.jobs.contracts import JobCommand, JobScope
+    from agent_bot.jobs.store import JobStore
+
+    params = DatabaseParams(backend='sqlite', sqlite_path=str(tmp_path / 'autonomy.db'))
+    now = [datetime.now(timezone.utc)]
+    store = JobStore(params, connect=database_connector(params), clock=lambda: now[0])
+    scope = JobScope(bot_id='10001', sender_id='10002', session_id='offline', scene='private',
+                     request_id='recurring', model='model:1')
+    job = await store.create(scope, JobCommand(
+        action='create', prompt='每天早安', delay_seconds=1, repeat_interval_seconds=86400))
+    now[0] += timedelta(seconds=1)
+    record = await store.claim_due()
+    await store.finish(job.id, lease_token=record.lease_token, result='早安')
+    await store.acknowledge('10001', job.id)
+    path = '/api/v1/jobs/' + job.id
+    detail = (await autonomy_api.get(path, headers=HEADERS)).json()
+    assert detail['job']['repeatEnabled'] and detail['job']['repeatIntervalSeconds'] == 86400
+    response = await autonomy_api.post(path + '/cancel', headers=HEADERS,
+                                       json={'expected_status': 'SUCCEEDED'})
+    assert response.status_code == 200
+    assert response.json()['status'] == 'SUCCEEDED' and not response.json()['repeatEnabled']
+    page = (await autonomy_api.get('/api/v1/jobs', headers=HEADERS)).json()
+    assert all(not row['repeat_enabled'] for row in page['items'])
+    assert {row['status'] for row in page['items']} == {'SUCCEEDED', 'CANCELLED'}

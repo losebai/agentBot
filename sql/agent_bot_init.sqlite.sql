@@ -622,12 +622,20 @@ CREATE TABLE IF NOT EXISTS agent_bot_job (
     completed_at DATETIME NULL,
     -- 消息队列确认投递完成时间，UTC
     delivered_at DATETIME NULL,
+    -- 周期首条任务标识，各次执行共享此值；一次性任务为空。
+    schedule_id TEXT NULL,
+    -- 固定间隔秒数由任务契约校验为60至31536000；一次性任务为空。
+    repeat_interval_seconds INTEGER NULL,
+    -- 取消或执行失败统一关闭周期；旧任务默认关闭。
+    repeat_enabled INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     -- 外键保护引用完整性，保留级联删除规则。
     CONSTRAINT fk_job_owner FOREIGN KEY (owner_key) REFERENCES agent_bot_job_owner(owner_key)
 );
 -- 唯一索引保护业务标识。
 CREATE UNIQUE INDEX IF NOT EXISTS uk_job_request ON agent_bot_job (deduplication_key);
+-- 同一周期同一计划时间只生成一项；周期关联由根任务锁内事务维护。
+CREATE UNIQUE INDEX IF NOT EXISTS uk_job_schedule_run ON agent_bot_job (schedule_id,run_at);
 -- 联合索引支持过滤及排序。
 CREATE INDEX IF NOT EXISTS idx_job_owner_status ON agent_bot_job (owner_key,status);
 -- 联合索引支持过滤及排序。

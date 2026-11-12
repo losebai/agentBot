@@ -1,3 +1,5 @@
+"""验证会话隔离、访问策略、历史水位与文本裁切行为。"""
+
 from agent_bot.models import ChatMessage
 from agent_bot.state import (
     AccessPolicy,
@@ -63,7 +65,8 @@ def test_access_policy_repr_does_not_expose_qq_identifiers() -> None:
     assert "private-user-id" not in repr(policy)
 
 
-def test_store_preserves_complete_turns_and_trims_oldest_turn() -> None:
+def test_store_preserves_complete_turns_and_trims_to_low_watermark() -> None:
+    """内存仓库超限后批量裁到半容量，并在再次超限前保持历史前缀不变。"""
     store = ConversationStore(history_turns=2, max_sessions=10, ttl_seconds=60)
 
     store.commit_exchange("s1", "u1", "a1")
@@ -71,11 +74,13 @@ def test_store_preserves_complete_turns_and_trims_oldest_turn() -> None:
     store.commit_exchange("s1", "u3", "a3")
 
     assert store.messages("s1") == [
-        ChatMessage(role="user", content="u2"),
-        ChatMessage(role="assistant", content="a2"),
         ChatMessage(role="user", content="u3"),
         ChatMessage(role="assistant", content="a3"),
     ]
+    prefix = store.messages("s1")
+    store.commit_exchange("s1", "u4", "a4")
+    assert store.messages("s1")[:len(prefix)] == prefix
+    assert len(store.messages("s1")) == 4
 
 
 def test_store_batches_old_turns_into_bounded_mental_memory() -> None:

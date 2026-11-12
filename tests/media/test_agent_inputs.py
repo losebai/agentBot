@@ -82,6 +82,8 @@ async def test_admin_input_binding_and_source_authority(
             request, ExecutionAuthority(entry="admin", allowed_tools=("lookup",))
         )
         assert result.content == "最终回答" and not store._leases
+        assert asset.id in service.providers["openai-chat"].calls[0].messages[-1].text
+        assert service.providers["openai-chat"].calls[0].messages[-1].images
         with pytest.raises(AgentError, match="MEDIA_INPUT_UNAUTHORIZED"):
             await service.complete(
                 request, ExecutionAuthority(entry="qq", allowed_tools=("lookup",))

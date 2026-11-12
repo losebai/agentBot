@@ -52,9 +52,13 @@ async def test_hard_authorization_precedes_paid_decision(job_store, job_clock):
     assert (await job_store.get(scope(), job.id)).error_code == "JOB_EXECUTION_UNAUTHORIZED"
 
 
-async def test_plain_model_once_and_success_waits_for_ack(job_store, job_clock):
-    """生成结果通过同一投递接口读取，读取不会自动确认。"""
-    job = await scheduled(job_store, job_clock)
+@pytest.mark.parametrize("scene", ["group", "private"])
+async def test_plain_model_once_and_success_waits_for_ack(job_store, job_clock, scene):
+    """旧任务同样携带真实群聊或私聊投递计划，读取结果不会自动确认。"""
+    job = await job_store.create(scope(
+        scene=scene, group_id="10003" if scene == "group" else None,
+    ), create())
+    job_clock[0] += timedelta(seconds=2)
     ai = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content="任务完成")))
     service = JobService(job_store, ai)
     await asyncio.gather(service.run_due(), service.run_due())
@@ -63,8 +67,15 @@ async def test_plain_model_once_and_success_waits_for_ack(job_store, job_clock):
     assert request.model == "offline-model"
     assert request.options.max_tokens == 4096
     assert request.timeout_seconds == 120
-    assert [message.role for message in request.messages] == ["system", "user"]
+    assert [message.role for message in request.messages] == ["system", "system", "user"]
     assert request.messages[0].content == "可信系统提示"
+    if scene == "group":
+        assert '原生 @ 目标 QQ 10002' in request.messages[1].content
+    else:
+        assert '原发起人的私聊会话' in request.messages[1].content
+        assert '不附加创建成功或执行状态通知' in request.messages[1].content
+        assert '原生 @ 目标 QQ' not in request.messages[1].content
+    assert '尚未实际发送' in request.messages[1].content
     assert request.request_id == f"ai-job-{job.id}"
     assert (await service.pending_jobs("10001"))[0].result == "任务完成"
     await service.acknowledge_job("10001", job.id)

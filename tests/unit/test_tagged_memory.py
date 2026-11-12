@@ -377,9 +377,13 @@ def test_memory_write_rolls_back_before_expired_request_commits(memory_store, mo
 
 @pytest.mark.asyncio
 async def test_mcp_memory_catalog_and_recall_use_the_token_identity(memory_store) -> None:
-    """跨请求保存再读取，目录只公开标签，召回结果通过 MCP 加入模型上下文。"""
+    """工具定义保持固定；尾部目录只公开本人的标签，召回仍按令牌授权。"""
     import json
 
+    from pydantic import SecretStr
+
+    from agent_bot.agent.contracts import ExecutionAuthority
+    from agent_bot.agent.tools.chat import ChatToolBridge
     from agent_bot.integrations.mcp import ChatMcpServer
     from agent_bot.services.chat_tools import ChatToolContext, build_chat_tool_registry
     from agent_bot.services.tagged_memory import MemorySession
@@ -404,6 +408,7 @@ async def test_mcp_memory_catalog_and_recall_use_the_token_identity(memory_store
             memory_session=MemorySession(memory_store, identity),
         )
     )
+    before = await server.list_tools(token)
     save = await server.call_tool(
         token,
         "memory",
@@ -420,8 +425,14 @@ async def test_mcp_memory_catalog_and_recall_use_the_token_identity(memory_store
     )
     assert not save.is_error
     catalog = await server.list_tools(token)
-    assert "饮食" in catalog.tools[0].description
+    assert catalog == before
+    assert "饮食" not in catalog.tools[0].description
     assert "爱吃甜点" not in catalog.tools[0].description
+    authority = ExecutionAuthority(entry="qq", allowed_tools=("memory",),
+                                   chat_token=SecretStr(token))
+    notes = await ChatToolBridge(server).memory_context(authority)
+    assert len(notes) == 1 and notes[0].role == "user"
+    assert "饮食" in notes[0].text and "爱吃甜点" not in notes[0].text
     recalled = await server.call_tool(
         token,
         "memory",

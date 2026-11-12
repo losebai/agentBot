@@ -14,6 +14,7 @@ from agent_bot.agent.tools.host import HostTools
 from agent_bot.ai.errors import AiError
 from agent_bot.database_pool import finish_database_write
 from agent_bot.integrations.mcp import ChatMcpServer
+from agent_bot.jobs.prompting import delivery_context
 from agent_bot.models import ChatContext
 from agent_bot.services.bot_config_tools import BotConfigTools
 from agent_bot.services.chat_tools import ChatToolContext, build_chat_tool_registry
@@ -52,7 +53,7 @@ class JobAgentExecutor:
         return stored
 
     async def __call__(self, job):
-        """恢复原身份、收紧角色授权及 MCP 绑定，再运行完整 Agent 工具循环。"""
+        """恢复原身份和投递计划，收紧角色授权及 MCP 绑定后运行 Agent 工具循环。"""
         async def authorize():
             """执行中仍复核撤权，统一许可不能替代每项工具的授权。"""
             return await self.authorize(job)
@@ -62,6 +63,7 @@ class JobAgentExecutor:
         request = AgentRequest(
             agent_code=job.agent_code, model=None if job.agent_code else job.model,
             role_snapshot=job.system_prompt, interaction=False,
+            messages=(delivery_context(job),),
             prompt=job.prompt, session_id=job.session_id, request_id=f"ai-job-{job.id}",
             timeout_seconds=120,
         )

@@ -12,7 +12,7 @@ export const quickSettingGroups = [
     'chat_blocked_groups', 'chat_blocked_users',
   ] },
   { key: 'switches', label: '常用开关', description: '调整常用能力；更多选项在对应完整分类中设置。', fields: [
-    'chat_multi_reply_enabled', 'chat_memory_enabled', 'chat_tagged_memory_enabled',
+    'chat_multi_reply_enabled', 'chat_memory_enabled', 'chat_memory_compression_enabled', 'chat_tagged_memory_enabled',
     'chat_image_recognition_enabled', 'chat_tts_enabled', 'chat_mcp_enabled',
   ] },
 ] as const;

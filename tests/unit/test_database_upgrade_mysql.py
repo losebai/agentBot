@@ -22,7 +22,7 @@ from agent_bot.sqlite_database import SqliteConnection
 
 def mysql_factory(
     params, *, lock=1, fail_once=False, fail_personality=None, fail_classification=False,
-    fail_autonomy=False, fail_job=False, fail_read_stage=None,
+    fail_autonomy=False, fail_job=False, fail_read_stage=None, fail_recurring_stage=None,
 ):
     """只翻译登记脚本的协议差异，其余读写由真实 SQLite 事务执行。"""
     # 新库的人格列沿用实际 MySQL 定义，避免替身把错误默认值或类型伪装正确。
@@ -51,6 +51,10 @@ def mysql_factory(
     job_translations = dict(zip(
         split_sql(resource('job-agent-execution.sql')),
         split_sql(resource('job-agent-execution.sqlite.sql')), strict=True,
+    ))
+    recurring_translations = dict(zip(
+        split_sql(resource('job-recurring.sql')),
+        split_sql(resource('job-recurring.sqlite.sql')), strict=True,
     ))
     classification_translations = dict(zip(
         split_sql(resource('call-record-classification.sql')),
@@ -82,7 +86,8 @@ def mysql_factory(
     state = SimpleNamespace(events=[], closed=0, fail_once=fail_once,
                             fail_personality=fail_personality,
                             fail_classification=fail_classification, fail_autonomy=fail_autonomy,
-                            fail_job=fail_job, fail_read_stage=fail_read_stage)
+                            fail_job=fail_job, fail_read_stage=fail_read_stage,
+                            fail_recurring_stage=fail_recurring_stage)
 
     class Connection:
         """每次启动独占一个连接，关闭代表会话锁释放。"""
@@ -141,6 +146,7 @@ def mysql_factory(
             sql = classification_translations.get(sql, sql)
             sql = read_index_translations.get(sql, sql)
             sql = job_translations.get(sql, sql)
+            sql = recurring_translations.get(sql, sql)
             if "GET_LOCK" in sql:
                 self.rows = [{"acquired": lock}]
                 return
@@ -148,7 +154,9 @@ def mysql_factory(
                 if "TABLE_NAME='agent_bot_job'" in sql:
                     self.rows = [
                         {"name": row[1], "type": {"agent_code": "varchar(64)",
-                         "execution_context": "json"}.get(row[1], row[2].lower()),
+                         "execution_context": "json", 'schedule_id': 'char(32)',
+                         'repeat_interval_seconds': 'int unsigned',
+                         'repeat_enabled': 'tinyint'}.get(row[1], row[2].lower()),
                          "nullable": "NO" if row[3] else "YES", "default_value": row[4]}
                         for row in self.owner.inner._db.execute("PRAGMA table_info(agent_bot_job)")
                     ]
@@ -292,9 +300,19 @@ def mysql_factory(
             if sql.startswith("ALTER TABLE agent_bot_job ADD COLUMN"):
                 self.inner.execute(sql, values)
                 self.owner.commit()
+                if state.fail_recurring_stage and state.fail_recurring_stage in sql:
+                    state.fail_recurring_stage = None
+                    raise pymysql.OperationalError(1205, 'offline committed recurring column')
                 if state.fail_job:
                     state.fail_job = False
                     raise pymysql.OperationalError(1205, "offline committed first job column")
+                return
+            if sql.startswith('CREATE UNIQUE INDEX uk_job_schedule_run'):
+                self.inner.execute(sql, values)
+                self.owner.commit()
+                if state.fail_recurring_stage == 'index':
+                    state.fail_recurring_stage = None
+                    raise pymysql.OperationalError(1205, 'offline committed recurring index')
                 return
             if sql.startswith("ALTER TABLE agent_bot_ai_provider"):
                 if "ADD COLUMN user_agent" in sql:
@@ -393,7 +411,7 @@ def test_mysql_known_idempotent_step_resumes_after_partial_ddl(legacy_database):
         "stickers-v1", "agent-evolution-v1", "evolution-independent-v2",
         "provider-user-agent-v1", "job-recovery-v1", "call-record-classification-v1",
         "persistent-agent-v1", "agent-portrait-v1", "job-agent-execution-v1",
-        "call-record-read-indexes-v1",
+        "call-record-read-indexes-v1", "job-recurring-v1",
     )
     assert state.closed == 2
     assert sum("GET_LOCK" in event for event in state.events) == 2
@@ -434,7 +452,7 @@ def test_mysql_personality_resumes_partial_ddl_without_touching_roles(
                               'evolution-independent-v2', 'provider-user-agent-v1',
                               'job-recovery-v1', 'call-record-classification-v1',
                               'persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1',
-                              'call-record-read-indexes-v1')
+                              'call-record-read-indexes-v1', 'job-recurring-v1')
     assert query(legacy_database, 'SELECT * FROM agent_bot_agent ORDER BY id') == [
         (*before[0], '保留人格'), (*before[1], ''),
     ]
@@ -475,7 +493,7 @@ def test_mysql_classification_resumes_after_column_commit(legacy_database):  # n
     result = upgrade_database(params, connect=connect, read_resource=resource)
     assert result.applied == ("call-record-classification-v1", "persistent-agent-v1",
                               "agent-portrait-v1", "job-agent-execution-v1",
-                              "call-record-read-indexes-v1")
+                              "call-record-read-indexes-v1", "job-recurring-v1")
     indexes = query(legacy_database, "PRAGMA index_info(idx_call_system_time)")
     assert [row[2] for row in indexes] == ["system_kind", "create_time", "id"]
     assert sum("ADD COLUMN system_kind" in event for event in state.events) == 1
@@ -495,7 +513,7 @@ def test_mysql_autonomy_partial_ddl_resumes_before_version_advance(legacy_databa
                  "WHERE migration_id='persistent-agent-v1'") == [('failed',)]
     result = upgrade_database(params, connect=connect, read_resource=resource)
     assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1',
-                              'call-record-read-indexes-v1')
+                              'call-record-read-indexes-v1', 'job-recurring-v1')
     assert result.current_version == '0.6.3'
     assert upgrade_database(params, connect=connect, read_resource=resource).applied == ()
 

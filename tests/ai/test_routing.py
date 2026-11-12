@@ -207,6 +207,7 @@ async def test_qq_long_history_reserves_source_budget_before_agent_request(bot_i
         assert "对其他成员说的你不指向机器人" in requests[0].messages[0].content
         assert "不代他人提交绘图或其他任务" in requests[0].messages[0].content
         assert requests[0].messages[-2].content == "旧回答-54"
+        assert not any("当前真实发言人" in message.content for message in requests[0].messages)
         assert requests[0].messages[-1].content.endswith("bai：当前问题")
         assert store.messages("s") == before
     finally:

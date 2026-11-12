@@ -85,6 +85,6 @@ async def test_runtime_wires_python_services_and_settings_metadata():
         assert fields["chat_auto_speak_mcp_code"].value == "decision"
         assert fields["chat_auto_speak_bot_id"].value is None
         assert fields["chat_job_enabled"].kind == "boolean"
-        assert "Python" in fields["chat_job_enabled"].description
+        assert "周期" in fields["chat_job_enabled"].description
     finally:
         await close_runtime_state(state)

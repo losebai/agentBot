@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 
+from agent_bot.agent.contracts import TurnMessage
 from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.host_contracts import HOST_TOOLS
 from agent_bot.agent.tools.knowledge import KnowledgeSearchTool
@@ -18,9 +19,12 @@ from agent_bot.services.request_deadline import remaining_timeout
 class BoundTools:
     """当前执行已选中的定义与处理器，调用方不能绕过预检。"""
 
-    def __init__(self, definitions, handlers, warnings=()):
-        """定义与处理器来自同一运行时快照。"""
+    def __init__(
+        self, definitions, handlers, warnings=(), *, context_messages: tuple[TurnMessage, ...] = (),
+    ):
+        """定义与处理器共用授权快照，变化的主题资料单独放到本轮上下文尾部。"""
         self.definitions, self.handlers, self.warnings = definitions, handlers, warnings
+        self.context_messages = context_messages
 
     def validate(self, call):
         """同步验证授权、通用 schema 和本地原参数，不触发网络或工具。"""
@@ -232,4 +236,11 @@ class ToolRuntime:
                 for tool in selected:
                     if tool.source == "mcp":
                         handlers[tool.name] = invoke_remote_with_materials
-            yield BoundTools(selected, handlers, remote.warnings)
+            context_messages = ()
+            if authority.entry == "qq" and any(
+                tool.name == "memory" and tool.source == "chat" for tool in selected
+            ):
+                context_messages = await self.chat_bridge.memory_context(authority)
+            yield BoundTools(
+                selected, handlers, remote.warnings, context_messages=context_messages,
+            )

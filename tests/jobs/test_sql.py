@@ -44,8 +44,11 @@ def test_incremental_jobs_schema_is_comment_complete_and_matches_initialization(
     for name, declarations in tables.items():
         expected = normalized(",".join(unified[name]))
         if name == "agent_bot_job":
-            expected = expected.replace("agent_code VARCHAR(64)NULL,", "").replace(
-                "execution_context JSON NULL,", "")
+            expected = normalized(','.join(declaration for declaration in unified[name]
+                if not any(key in declaration for key in (
+                    'agent_code', 'execution_context', 'schedule_id', 'repeat_interval_seconds',
+                    'repeat_enabled', 'uk_job_schedule_run',
+                ))))
         assert normalized(",".join(declarations)) == expected
         for declaration in declarations:
             if declaration.strip().split()[0].upper() not in {

@@ -79,7 +79,7 @@ def test_mysql_read_indexes_resume_committed_ddl(legacy_database, stage):  # noq
     assert query(legacy_database, "SELECT status FROM agent_bot_schema_migration "
                  "WHERE migration_id='call-record-read-indexes-v1'") == [("failed",)]
     result = upgrade_database(params, connect=connect, read_resource=resource)
-    assert result.applied == ("call-record-read-indexes-v1",)
+    assert result.applied == ("call-record-read-indexes-v1", "job-recurring-v1")
     assert sum("ADD COLUMN is_failure_explanation" in event for event in state.events) == 1
     for name in ("idx_call_visible_system_time", "idx_call_session_request"):
         assert sum(event.startswith(f"CREATE INDEX {name}") for event in state.events) == 1

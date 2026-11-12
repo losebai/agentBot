@@ -378,7 +378,7 @@ class MemorySession:
         })
 
     async def catalog(self) -> str:
-        """首屏标签随工具声明进入模型上下文，避免额外的标签判断请求。"""
+        """首屏标签进入本轮尾部资料，工具定义保持固定且不额外调用模型。"""
         result = await self.execute(MemoryArguments(action="tags", scope="all"))
         return result.model_dump_json(exclude_defaults=True)
 

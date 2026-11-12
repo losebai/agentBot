@@ -350,43 +350,124 @@ def test_policy_change_compacts_without_ttl_or_deleting_session(context_store):
     assert store.history_turns == 0 and store.max_history_chars == 1000
 
 
-@pytest.mark.parametrize("percent", [25, 65.5, 80, 100])
+@pytest.mark.parametrize("percent", [25, 65.5, 80, 95, 100])
+@pytest.mark.parametrize("memory_enabled", [False, True])
 def test_context_threshold_compresses_at_boundary_and_protects_active_input(
-    context_store, percent,
+    context_store, percent, memory_enabled,
 ):
     """达到配置比例即压缩旧输入，活动输入保持完整并在结束后允许压缩。"""
     from agent_bot.session_context import SessionContextPolicy
 
     store, _, _, _ = context_store
     store.update_policy(SessionContextPolicy(
-        50, 10_000, True, 4000, max_context_chars=1000,
-        compression_threshold_percent=percent,
+        50, 10_000, memory_enabled, 4000, max_context_chars=1000,
+        compression_threshold_percent=percent, compression_enabled=True,
     ))
     boundary = int(1000 * percent / 100)
     old = "旧" * (boundary - 1)
     assert store.record_received("s", old, request_id="old") is None
     assert store.finish_request("s", "old") is None
     compression = store.record_received("s", "新", request_id="active")
-    assert compression is not None
-    assert [event.content for event in compression.events] == [old]
+    assert (compression is not None) == memory_enabled
+    if memory_enabled:
+        assert [event.content for event in compression.events] == [old]
     assert contents(store) == [("user", "新")]
+    assert bool(store.context("s").memory) == memory_enabled
     assert store.record_received("s", "保护" * boundary, request_id="protected") is None
     assert ("user", "保护" * boundary) in contents(store)
-    assert store.finish_request("s", "protected") is not None
+    assert (store.finish_request("s", "protected") is not None) == memory_enabled
     assert contents(store) == [("user", "新")]
 
 
-def test_context_threshold_does_not_discard_history_when_compression_disabled(context_store):
+@pytest.mark.parametrize("memory_enabled", [False, True])
+def test_context_threshold_does_not_discard_history_when_compression_disabled(
+    context_store, memory_enabled,
+):
     """关闭自动压缩时仍保留原历史窗口，不按上下文百分比丢弃消息。"""
     from agent_bot.session_context import SessionContextPolicy
 
     store, _, _, _ = context_store
     store.update_policy(SessionContextPolicy(
-        50, 10_000, False, 4000, max_context_chars=1000,
-        compression_threshold_percent=80,
+        50, 10_000, memory_enabled, 4000, max_context_chars=1000,
+        compression_threshold_percent=80, compression_enabled=False,
     ))
     assert store.commit_exchange("s", "用" * 500, "助" * 500, request_id="r1") is None
     assert contents(store) == [("user", "用" * 500), ("assistant", "助" * 500)]
+
+
+@pytest.mark.parametrize("memory_enabled", [False, True])
+@pytest.mark.parametrize("compression_enabled", [False, True])
+@pytest.mark.parametrize("limit", ["messages", "characters"])
+def test_history_watermarks_preserve_prefix_across_restart_and_growth(
+    context_store, memory_enabled, compression_enabled, limit,
+):
+    """两个开关不改变历史硬上限；强制裁剪仅由记忆开关决定是否生成摘要。"""
+    from agent_bot.session_context import SessionContextPolicy, SessionContextStore
+
+    store, params, _, now = context_store
+    policy = SessionContextPolicy(
+        4 if limit == "messages" else 50,
+        40 if limit == "characters" else 1000,
+        memory_enabled, 4000, compression_enabled=compression_enabled,
+    )
+    store.update_policy(policy)
+
+    def append(index):
+        """每轮十个字符，使条数与字符上限都在第五轮首次超限。"""
+        return store.commit_exchange(
+            "s", f"输入{index}".ljust(5), f"回答{index}".ljust(5), request_id=f"r{index}",
+        )
+
+    for index in range(4):
+        assert append(index) is None
+    assert len(store.context("s").messages) == 8
+    assert (append(4) is not None) == memory_enabled
+    snapshot = store.context("s")
+    assert [message.content.strip() for message in snapshot.messages] == [
+        "输入3", "回答3", "输入4", "回答4",
+    ]
+    assert bool(snapshot.memory) == memory_enabled
+    store = SessionContextStore(params, policy=policy, clock=lambda: now[0])
+    assert store.context("s") == snapshot
+    for index in (5, 6):
+        assert append(index) is None
+        current = store.context("s")
+        assert current.messages[:len(snapshot.messages)] == snapshot.messages
+        assert current.memory == snapshot.memory
+    assert len(current.messages) == 8
+    assert (append(7) is not None) == memory_enabled
+    assert [message.content.strip() for message in store.context("s").messages] == [
+        "输入6", "回答6", "输入7", "回答7",
+    ]
+
+
+def test_memory_switch_hides_and_preserves_summary_without_disabling_compression(context_store):
+    """关闭记忆不删除旧摘要或接受迟到摘要，阈值裁剪仍由独立压缩开关执行。"""
+    from dataclasses import replace
+
+    from agent_bot.session_context import SessionContextPolicy
+
+    store, params, _, _ = context_store
+    policy = SessionContextPolicy(1, 1000, True, 4000, compression_enabled=False)
+    store.update_policy(policy)
+    store.commit_exchange("s", "旧输入", "旧回答", request_id="r1")
+    compression = store.commit_exchange("s", "新输入", "新回答", request_id="r2")
+    assert compression is not None and store.apply_memory(compression, "保留摘要")
+    visible = store.context("s").memory
+    store.update_policy(replace(
+        policy, memory_enabled=False, compression_enabled=True,
+        max_context_chars=20, compression_threshold_percent=50,
+    ))
+    assert store.context("s").memory == ""
+    assert not store.apply_memory(compression, "关闭期间不能写入")
+    assert store.commit_exchange("s", "新" * 10, "答" * 10, request_id="r3") is None
+    assert contents(store) == []
+    with sqlite3.connect(params.sqlite_path) as connection:
+        assert connection.execute(
+            "SELECT memory_summary FROM chat_session_context WHERE session_id='s'",
+        ).fetchone()[0] == visible
+    store.update_policy(policy)
+    assert store.context("s").memory == visible
 
 
 def test_explicit_history_import_is_atomic_idempotent_and_compatible_with_live_dedup(context_store):
@@ -995,10 +1076,10 @@ def test_source_text_rejects_embedded_nul(context_store, field):
             })
 
 
-async def test_current_model_request_can_match_summary_subject_without_nickname_guess(
+async def test_current_model_request_omits_subject_mapping_but_keeps_server_identity(
     context_store,
 ):
-    """当前模型请求获得真实发言人与摘要匿名主体的可信映射，不靠同名群友猜身份。"""
+    """模型不接收动态主体系统消息，原始事件仍绑定服务器身份以隔离资料归属。"""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -1008,8 +1089,9 @@ async def test_current_model_request_can_match_summary_subject_without_nickname_
     from agent_bot.services.tagged_memory import MemoryIdentity
     from agent_bot.session_delivery import SessionDeliveryStore
 
-    store, _, _, _ = context_store
+    store, params, _, _ = context_store
     client = SimpleNamespace(complete=AsyncMock(return_value="回应"))
+    store.commit_exchange("s", "历史问题", "历史回答", request_id="old")
     service = ChatService(
         client=client, store=store, session_secret="test-secret",
         session_delivery=SessionDeliveryStore(lambda: store), system_prompt="",
@@ -1022,6 +1104,15 @@ async def test_current_model_request_can_match_summary_subject_without_nickname_
     subject = MemoryIdentity(bot_id="90001", user_id="10001", session_id="s").owner(
         "user", "test-secret",
     )
-    trusted = [message.content for message in client.complete.await_args.kwargs["messages"]
-               if message.role == "system"]
-    assert any(subject in content for content in trusted)
+    messages = client.complete.await_args.kwargs["messages"]
+    assert not any(message.role == "system" for message in messages)
+    assert not any(subject in message.content for message in messages)
+    assert not any("当前真实发言人" in message.content for message in messages)
+    assert [message.content for message in messages[:2]] == ["历史问题", "历史回答"]
+    assert messages[-1].content == "哥哥：问候"
+    with sqlite3.connect(params.sqlite_path) as connection:
+        events = json.loads(connection.execute(
+            "SELECT messages_json FROM chat_session_context WHERE session_id='s'",
+        ).fetchone()[0])
+    assert any(event.get("source", {}).get("speaker_id") == subject for event in events)
+    await service.aclose()

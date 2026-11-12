@@ -1,3 +1,5 @@
+"""验证运行配置默认值、字段约束和旧配置兼容行为。"""
+
 import pytest
 from nonebot.config import BaseSettings
 from pydantic import ValidationError
@@ -50,6 +52,7 @@ def test_config_has_safe_operational_defaults() -> None:
     assert config.chat_group_recent_context_max_chars == 4000
     assert config.chat_group_recent_context_ttl_seconds == 604_800
     assert config.chat_memory_enabled is True
+    assert config.chat_memory_compression_enabled is True
     assert config.chat_tagged_memory_enabled is True
     assert config.chat_memory_max_chars == 4000
     assert config.chat_memory_compression_max_tokens == 512
@@ -73,7 +76,7 @@ def test_config_has_safe_operational_defaults() -> None:
     assert config.chat_config_refresh_interval_seconds == 5
     assert config.chat_llm_max_tokens is None
     assert config.chat_llm_context_max_chars == 120_000
-    assert config.chat_llm_context_compression_threshold_percent == 80
+    assert config.chat_llm_context_compression_threshold_percent == 95
     assert config.chat_llm_temperature is None
     assert config.chat_llm_top_p is None
     assert config.chat_llm_top_k is None
@@ -285,6 +288,27 @@ def test_keyword_at_replies_reject_invalid_or_ambiguous_rules(
 ) -> None:
     with pytest.raises(ValidationError):
         make_config(chat_keyword_at_replies=rules)
+
+
+@pytest.mark.parametrize("enabled", [False, True, "false", "true"])
+def test_legacy_memory_switch_initializes_compression_only_when_missing(enabled) -> None:
+    """旧总开关只用于补全缺失值，布尔文本仍经过原字段校验。"""
+    config = make_config(chat_memory_enabled=enabled)
+    assert config.chat_memory_compression_enabled == config.chat_memory_enabled
+
+
+@pytest.mark.parametrize("memory_enabled", [False, True])
+@pytest.mark.parametrize("compression_enabled", [False, True])
+def test_memory_and_compression_switches_are_independent(
+    memory_enabled: bool, compression_enabled: bool,
+) -> None:
+    """显式设置支持四种组合，不把关闭摘要隐式当作关闭自动压缩。"""
+    config = make_config(
+        chat_memory_enabled=memory_enabled,
+        chat_memory_compression_enabled=compression_enabled,
+    )
+    assert config.chat_memory_enabled is memory_enabled
+    assert config.chat_memory_compression_enabled is compression_enabled
 
 
 def test_llm_request_options_accept_supported_boundaries() -> None:

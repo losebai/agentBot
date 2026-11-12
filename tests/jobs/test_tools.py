@@ -55,7 +55,9 @@ def snapshot():
 
 
 def call(command):
-    """模型只能生成 command，不携带身份参数。"""
+    """普通群提醒显式选择当前发言人，所有者身份仍由宿主提供。"""
+    if command.get('action') == 'create':
+        command = {'mentionTarget': 'self', **command}
     return ToolCall(call_id="call-1", name="job", arguments={"command": command})
 
 
@@ -84,6 +86,23 @@ async def test_new_job_persists_the_resolved_model_identity(job_store, job_clock
     job_clock[0] += timedelta(seconds=1)
     claimed = await job_store.claim_due()
     assert claimed.model == "model:31"
+
+
+async def test_job_tool_creates_and_cancels_a_daily_series(job_store):
+    """模型通过原授权工具创建每日周期，返回公开调度信息且不泄露宿主快照。"""
+    session = JobTools(job_store).bind(snapshot(), request(), context(), ExecutionAuthority(
+        entry='qq', allowed_tools=('job',),
+    ))
+    tool = call({'action': 'create', 'prompt': '每天早安',
+                 'runAt': '2026-10-13T08:00:00+08:00', 'repeatIntervalSeconds': 86400})
+    created = json.loads((await session.call(tool)).content)['jobs'][0]
+    assert created['scheduleId'] == created['id'] and created['repeatEnabled']
+    assert created['repeatIntervalSeconds'] == 86400
+    assert 'system_prompt' not in created and 'execution_context' not in created
+    cancelled = json.loads((await session.call(call({
+        'action': 'cancel', 'jobId': created['id'],
+    }))).content)['jobs'][0]
+    assert not cancelled['repeatEnabled'] and cancelled['status'] == 'CANCELLED'
 
 
 @pytest.mark.parametrize(

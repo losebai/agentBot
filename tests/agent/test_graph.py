@@ -16,6 +16,7 @@ from agent_bot.agent.contracts import (
     ToolCall,
     ToolDefinition,
     ToolResult,
+    TurnMessage,
 )
 from agent_bot.agent.engine import PreparedRun
 from agent_bot.agent.tools.runtime import BoundTools
@@ -33,6 +34,72 @@ def prepared(rounds):
         call=model_call("openai-chat"),
         max_steps=rounds,
     )
+
+
+@pytest.mark.parametrize("with_history", [False, True])
+async def test_current_identity_and_tag_catalog_do_not_change_system_prefix(with_history):
+    """换人只改变尾部状态，图重组及模型路由后仍保留身份与目录，不污染固定前缀。"""
+    from agent_bot.agent.graph import build_agent_graph
+    from agent_bot.agent.tools.langchain import LangChainTools
+
+    first_calls = []
+    for subject in ("a" * 64, "b" * 64):
+        calls = []
+
+        class Provider:
+            """首轮查询后收尾，模型端只记录真实图构造的请求。"""
+
+            def __init__(self, recorded_calls):
+                """每个执行独立绑定记录列表，避免闭包引用下一轮的发言人数据。"""
+                self.calls = recorded_calls
+
+            async def stream_turn(self, call):
+                """两轮均记录尾部身份，验证模型路由不按 system 角色误删本轮状态。"""
+                self.calls.append(call)
+                if call.final_only:
+                    yield ModelEvent(kind="text_delta", delta="完成")
+                yield ModelEvent(kind="turn_end", turn=ModelTurn(
+                    model="actual", content="完成" if call.final_only else "",
+                    calls=() if call.final_only else (
+                        ToolCall(call_id="lookup", name="lookup", arguments={}),
+                    ),
+                ))
+
+        async def handle(call):
+            """查询无副作用，只返回本轮可核对的工具结果。"""
+            return ToolResult(call_id=call.call_id, name=call.name, content="结果")
+
+        history = (
+            TurnMessage(role="system", text="固定角色"),
+            TurnMessage(role="user", text="历史问题"),
+            TurnMessage(role="assistant", text="历史回答"),
+        ) if with_history else ()
+        identity = TurnMessage(role="system", text="主体=" + subject, current_context=True)
+        run = prepared(1)
+        run.call = run.call.model_copy(update={"messages": (
+            *history, identity, TurnMessage(role="user", text="当前问题"),
+        )})
+        provider = Provider(calls)
+        run.model_router = SimpleNamespace(bind_call=lambda call: call, provider=provider)
+        bound = BoundTools(
+            (ToolDefinition(name="lookup", source="builtin", input_schema={"type": "object"}),),
+            {"lookup": handle},
+            context_messages=(TurnMessage(role="user", text="标签目录=" + subject),),
+        )
+        graph = build_agent_graph(provider, run, LangChainTools(bound))
+        events = [event async for event in graph.astream({}, stream_mode="custom")]
+        assert events[-1].kind == "done" and len(calls) == 2
+        for call in calls:
+            assert subject not in call.messages[0].text
+            assert identity in call.messages
+            assert sum(message.current_context for message in call.messages) == 1
+        assert calls[0].messages[-2] == identity
+        assert calls[0].messages[-3].text == "标签目录=" + subject
+        first_calls.append(calls[0])
+    assert first_calls[0].messages[0] == first_calls[1].messages[0]
+    assert first_calls[0].tools == first_calls[1].tools
+    if with_history:
+        assert first_calls[0].messages[:3] == first_calls[1].messages[:3]
 
 
 def test_protocol_conversion_accepts_more_than_eight_calls():

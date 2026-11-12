@@ -360,20 +360,13 @@ class ConversationStore:
         session_id: str,
         history: _History,
     ) -> MemoryCompression | None:
+        """历史超限后批量裁到半容量，关闭记忆时也为稳定前缀留出增长空间。"""
         total_chars = sum(turn.size for turn in history.turns)
         overflow = (
             len(history.turns) > self._history_turns
             or total_chars > self._max_history_chars
         )
         if not overflow:
-            return None
-
-        if not self._memory_enabled:
-            while history.turns and (
-                len(history.turns) > self._history_turns
-                or total_chars > self._max_history_chars
-            ):
-                total_chars -= history.turns.popleft().size
             return None
 
         target_turns = 0 if self._history_turns == 0 else max(1, self._history_turns // 2)
@@ -385,6 +378,9 @@ class ConversationStore:
             turn = history.turns.popleft()
             total_chars -= turn.size
             evicted.append(turn)
+
+        if not self._memory_enabled:
+            return None
 
         history.memory_revision += 1
         compression = MemoryCompression(

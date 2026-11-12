@@ -86,7 +86,10 @@ class AiJobPoller:
                             aiJobReply=PersistedGeneratedReply(
                                 text=result.result, requestId=request_id
                             ),
-                            mentionTargetId=result.sender_id if result.scene == "group" else None,
+                            mentionTargetId=(
+                                getattr(result, 'mention_target_id', result.sender_id)
+                                if result.scene == 'group' else None
+                            ),
                         )
                     )
                 # 遍历所有待消费页，避免已入队或被禁用的目标长期挡住后面的结果。

@@ -50,6 +50,7 @@ class Tools:
     """测试工具端口支持媒体上下文，并复用生产参数校验。"""
     definitions = (ToolDefinition(name="lookup", source="mcp", input_schema={"type": "object"}),)
     warnings = ()
+    context_messages = ()
 
     def __init__(self):
         self.invoked, self.active = [], 0

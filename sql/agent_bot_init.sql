@@ -411,9 +411,14 @@ CREATE TABLE IF NOT EXISTS agent_bot_job (
   started_at DATETIME(6) NULL COMMENT '获得执行权时间，UTC',
   completed_at DATETIME(6) NULL COMMENT '进入终态时间，UTC',
   delivered_at DATETIME(6) NULL COMMENT '消息队列确认投递完成时间，UTC',
+  schedule_id CHAR(32) COLLATE utf8mb4_bin NULL COMMENT '周期首条任务标识，各次独立执行共享此值；一次性任务为空',
+  repeat_interval_seconds INT UNSIGNED NULL COMMENT '周期固定间隔秒数，60至31536000；一次性任务为空',
+  repeat_enabled TINYINT NOT NULL DEFAULT 0 COMMENT '周期是否启用，取消或执行失败时统一关闭；旧任务默认关闭',
   -- 主键与唯一幂等索引分别约束任务身份和每请求唯一创建。
   PRIMARY KEY (id),
   UNIQUE KEY uk_job_request (deduplication_key),
+  -- 同一周期同一计划时间只生成一项；周期关联由根任务锁内事务维护。
+  UNIQUE KEY uk_job_schedule_run (schedule_id,run_at),
   -- 所有者索引支持活动配额和最近任务查询。
   KEY idx_job_owner_status (owner_key,status),
   KEY idx_job_owner_created (owner_key,created_at,id),

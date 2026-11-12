@@ -73,6 +73,7 @@ def migrate_session_context(
         policy=SessionContextPolicy(
             history_turns=100_000, max_history_chars=100_000_000,
             memory_enabled=False, max_memory_chars=8000,
+            compression_enabled=False,
         ),
     )
     counts = {"sessions": 0, "imported": 0, "skipped": 0, "messages": 0}

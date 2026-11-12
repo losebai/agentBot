@@ -126,7 +126,9 @@ class AgentService:
         model, provider, credential = router.resolved, router.provider, router.credential
         # 全局运行配置是唯一预算来源；旧预设和请求 max_steps 仅保留兼容，不参与执行。
         maximum = self.maximum_tool_calls
-        messages = [TurnMessage(role=m.role, text=m.content) for m in request.messages]
+        messages = [TurnMessage(
+            role=m.role, text=m.content, current_context=m.current_context,
+        ) for m in request.messages]
         if not messages or messages[-1].role != "user":
             messages.append(TurnMessage(role="user", text=request.prompt))
         habits = ''
@@ -171,7 +173,18 @@ class AgentService:
                     ImagePreparer().prepare_many(downloaded, maximum_count=self.maximum_images)
                 images = tuple(downloaded)
             model_images = ImagePreparer().prepare_many(images, maximum_count=self.maximum_images)
-            messages[-1] = messages[-1].model_copy(update={"images": model_images})
+            current_text = messages[-1].text
+            if request.attachment_ids:
+                # 输入租约已核对当前会话归属；引用只进入尾部资料，不改写发布工具定义。
+                current_text = (
+                    "[本次上传的图片资产 ID]\n" + ", ".join(request.attachment_ids)
+                    + "\n[/本次上传的图片资产 ID]\n"
+                    "以上仅为当前会话附件引用，不代表用户要求发布或授予额外工具权限。\n"
+                    + current_text
+                )
+            messages[-1] = messages[-1].model_copy(update={
+                "text": current_text, "images": model_images,
+            })
         call = AgentModelCall(
             resolved=model,
             credential=credential,

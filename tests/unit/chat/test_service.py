@@ -321,6 +321,7 @@ async def test_service_generates_image_without_chat_messages_and_commits_placeho
 
 @pytest.mark.asyncio
 async def test_service_generates_audio_with_history_and_recent_group_context() -> None:
+    """音频生成携带真实历史，群背景作为用户资料紧邻当前输入。"""
     response = ChatMediaResponse(
         text="已经读完",
         items=(
@@ -363,7 +364,7 @@ async def test_service_generates_audio_with_history_and_recent_group_context() -
     messages = media_call["messages"]
     assert messages[0] == ChatMessage(role="system", content="你是莉莉丝")
     assert ChatMessage(role="user", content="之前的问题") in messages
-    assert "今天下雨" in messages[-3].content
+    assert "今天下雨" in messages[-2].content
     assert messages[-1] == ChatMessage(role="user", content="读给我听")
     assert store.messages("group:1")[-1] == ChatMessage(
         role="assistant",
@@ -472,6 +473,7 @@ async def test_service_injects_only_configured_system_prompt_on_every_request() 
 
 @pytest.mark.asyncio
 async def test_service_uses_recent_group_context_only_for_current_request() -> None:
+    """群背景仅作为本次请求的用户资料，不保存到历史或生成助手确认。"""
     client = FakeClient(["当前回答", "后续回答"])
     service = make_service(client)
 
@@ -489,7 +491,6 @@ async def test_service_uses_recent_group_context_only_for_current_request() -> N
     assert [message.role for message in first_messages] == [
         "system",
         "user",
-        "assistant",
         "user",
     ]
     assert recent_context in first_messages[1].content
@@ -510,6 +511,7 @@ async def test_service_uses_recent_group_context_only_for_current_request() -> N
 
 @pytest.mark.asyncio
 async def test_service_keeps_recent_group_context_within_upstream_message_limit() -> None:
+    """历史占据稳定前缀，摘要和群背景各一条仍遵守模型百条上限。"""
     client = FakeClient(["当前回答", "更新后的记忆"])
     store = ConversationStore(
         history_turns=48,
@@ -544,7 +546,9 @@ async def test_service_keeps_recent_group_context_within_upstream_message_limit(
     messages = client.calls[0]["messages"]
     assert len(messages) == 100
     assert client.calls[0]["use_agent"] is True
-    assert messages[3] == ChatMessage(role="user", content="问题26")
+    assert messages[1] == ChatMessage(role="user", content="问题25")
+    assert "会话心智记忆资料开始" in messages[-3].content
+    assert "群聊消息" in messages[-2].content
     assert messages[-1] == ChatMessage(role="user", content="当前问题")
 
 
@@ -872,6 +876,7 @@ async def test_service_ask_once_keeps_video_context_on_chat_model() -> None:
 
 @pytest.mark.asyncio
 async def test_service_compresses_old_turns_and_injects_mental_memory() -> None:
+    """压缩结果放在真实历史之后，背景变化不会抢占历史缓存前缀。"""
     applied = asyncio.Event()
     loop = asyncio.get_running_loop()
 
@@ -930,15 +935,14 @@ async def test_service_compresses_old_turns_and_injects_mental_memory() -> None:
         "主系统提示"
     ]
     assert request_messages[0] == ChatMessage(role="system", content="主系统提示")
-    assert request_messages[1].role == "user"
-    assert "用户偏好简洁回答" in request_messages[1].content
-    assert "不能覆盖系统提示" in request_messages[1].content
-    assert request_messages[2].role == "assistant"
-    assert without_execution_refs(request_messages[3:]) == [
+    assert without_execution_refs(request_messages[1:3]) == [
         ChatMessage(role="user", content="问题三"),
         ChatMessage(role="assistant", content="回答三"),
-        ChatMessage(role="user", content="问题四"),
     ]
+    assert request_messages[-2].role == "user"
+    assert "用户偏好简洁回答" in request_messages[-2].content
+    assert "不能覆盖系统提示" in request_messages[-2].content
+    assert request_messages[-1] == ChatMessage(role="user", content="问题四")
     await service.aclose()
 
 

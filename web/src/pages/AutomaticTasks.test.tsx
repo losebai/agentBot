@@ -25,6 +25,36 @@ function server() {
   return writes;
 }
 
+it('周期成功后仍显示停止操作，取消保留成功记录并关闭整个周期', async () => {
+  let enabled = true;
+  const writes: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/cancel')) {
+      writes.push(JSON.parse(String(init?.body))); enabled = false;
+      return Response.json({});
+    }
+    if (url.endsWith('/settings')) return Response.json({ fields: [] });
+    if (url.includes('/autonomy/profiles?')) return Response.json([]);
+    if (url.includes('/jobs?')) return Response.json({ total: 1, items: [{
+      id: 'a'.repeat(32), prompt: '每天早上问好', status: 'SUCCEEDED',
+      schedule_id: 'a'.repeat(32), repeat_interval_seconds: 86400, repeat_enabled: enabled,
+      mention_target_id: '10004',
+      run_at: '2026-11-12T00:00:00Z', delivered_at: '2026-11-12T00:00:12Z',
+    }] });
+    throw new Error('未设置离线请求：' + url);
+  }));
+  render(<ConfigProvider theme={{ token: { motion: false } }}><AutomaticTasks token="offline" /></ConfigProvider>);
+  expect(await screen.findByText('每 1 天 · 周期启用')).toBeVisible();
+  expect(screen.getByText('@10004')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '停止周期' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'OK' }));
+  await waitFor(() => expect(writes).toEqual([{ expected_status: 'SUCCEEDED' }]));
+  expect(await screen.findByText('每 1 天 · 周期已停止')).toBeVisible();
+  expect(screen.getByText('成功')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '停止周期' })).toBeNull();
+}, 20000);
+
 it('定时任务显示状态与详情，取消绑定所见状态，总暂停只改当前配置', async () => {
   const writes = server();
   render(<ConfigProvider theme={{ token: { motion: false } }}><AutomaticTasks token="offline" /></ConfigProvider>);

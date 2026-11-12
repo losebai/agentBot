@@ -243,6 +243,9 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
       });
     };
     const id = `setting-${field.name}`;
+    // 后端按消息数裁到半容量，一轮仅按两条消息估算；实际还受字符与活动请求约束。
+    const retainedHistoryMessages = field.name === 'chat_history_turns'
+      ? Math.max(0, Math.floor(Number(value))) : 0;
     // 可选模型用空字符串表示未配置，清空选择不会把字符串字段改成 null。
     const modelCanClear = field.nullable || ['chat_memory_embedding_model', 'chat_sticker_model'].includes(field.name);
     return <div className="setting-row" key={field.name}>
@@ -277,7 +280,11 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
           step={field.name === 'chat_llm_context_max_chars' ? 0.001 : 'any'}
           value={String(value)} onChange={event => change(event.target.value)} />}
         {field.name === 'chat_llm_context_max_chars' && <small>1K = 1000 字符，默认 120K，可保留三位小数。保存后热更新；此预算按字符计算。</small>}
-        {field.name === 'chat_llm_context_compression_threshold_percent' && <small>默认 80%，范围大于 0 且不超过 100%。开启会话心智记忆与自动压缩后，历史达到上下文限制的此比例时压缩旧消息；历史轮数和字符数上限仍可提前触发压缩。</small>}
+        {field.name === 'chat_llm_context_compression_threshold_percent' && <small>默认 95%，范围大于 0 且不超过 100%。开启“会话自动压缩”后，历史字符数达到上下文限制的此比例时批量裁到半容量；是否生成摘要由“会话心智记忆”独立控制。关闭自动压缩后仍执行历史轮数和字符上限。</small>}
+        {field.name === 'chat_memory_enabled' && <small>控制旧消息被压缩或强制裁剪时的摘要生成，以及向模型提供会话摘要。关闭后保留已有摘要，但不生成或使用；不影响自动压缩和独立的标签记忆工具。</small>}
+        {field.name === 'chat_memory_compression_enabled' && <small>独立控制是否按上下文百分比阈值提前压缩到半容量，不要求开启会话心智记忆。关闭后仍按历史轮数和字符上限强制裁剪；裁剪时是否生成摘要由“会话心智记忆”决定。</small>}
+        {field.name === 'chat_history_turns' && <small>存储上限 {String(value)} 轮（每轮按 2 条消息估算）；超限批量裁切后目标为 {retainedHistoryMessages} 条消息，约 {retainedHistoryMessages / 2} 轮。字符上限可能使实际更少；单次请求还受 100 条消息总上限约束，含系统、摘要与当前输入。正在处理的输入保留到请求结束。设为 0 不保留近期历史。</small>}
+        {field.name === 'chat_history_max_chars' && <small>历史字符上限，独立于轮数；开启自动压缩时，裁到此上限与上下文压缩阈值中较小者的一半；关闭时只按此上限的一半裁切。是否生成摘要由“会话心智记忆”独立控制。</small>}
         {field.name === 'nickname' && <small>每行一个名称或别名，保存后热更新；留空关闭名字触发。</small>}
         {field.name === 'chat_auto_decision_enabled' && <small>开启后自动行为先用统一模型判断，允许才执行；取代主动发言的单独决策。功能开关、暂停、黑名单和权限限制仍先检查。默认关闭以保留现有行为。</small>}
         {field.name === 'chat_auto_decision_knowledge_enabled' && <small>独立开关，默认关闭。开启后，每次模型调用结束及自我演变发生时，后台使用下方决策模型判断是否值得新增知识条目。只收录有来源、可复用的通用知识，拒绝个人资料与无依据结论；不控制回复、任务执行或人格变化。判断本身不会递归触发收录，结果在来源调用记录中查看。</small>}

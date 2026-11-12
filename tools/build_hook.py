@@ -15,6 +15,7 @@ class CustomBuildHook(BuildHookInterface):
         # Git 忽略不能导致发布缺少升级资源；缺失时在打包前明确失败。
         for filename in ('agent_bot_init.sql', 'agent_bot_init.sqlite.sql',
                          'UPGRADE-0.6.3.md',
+                         'job-recurring.sql', 'job-recurring.sqlite.sql',
                          'persistent-agent.sql', 'persistent-agent.sqlite.sql',
                          'agent-portrait.sql', 'agent-portrait.sqlite.sql',
                          'job-agent-execution.sql', 'job-agent-execution.sqlite.sql',

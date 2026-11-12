@@ -1,4 +1,4 @@
-"""任务命令和可信所有者契约，模型只能提出任务正文与时间。"""
+"""任务命令和可信所有者契约，群提醒目标须经宿主校验。"""
 
 import hashlib
 import json
@@ -42,11 +42,19 @@ class JobOwner(JobModel):
         return hashlib.sha256(payload.encode()).hexdigest()
 
 
+class JobDelivery(JobModel):
+    """创建时确认的群提醒目标；空值明确表示只发正文，不附加 @。"""
+
+    mention_target_id: str | None = Field(default=None, pattern=QQ_ID)
+
+
 class JobExecutionContext(JobModel):
-    """宿主保存的能力上限；不接受模型补充字段，不保存令牌或供应商凭据。"""
+    """宿主保存能力上限和投递快照；不保存令牌或供应商凭据。"""
 
     tools: tuple[str, ...] = Field(max_length=256)
     mcp_tools: dict[str, tuple[str, ...]] = Field(default_factory=dict, max_length=3)
+    # 缺少快照的历史任务保留提醒创建者的语义；新任务显式保存目标或无 @。
+    delivery: JobDelivery | None = None
 
     @model_validator(mode="after")
     def bounded_names(self):
@@ -94,6 +102,12 @@ class JobCommand(JobModel):
     delay_seconds: int | None = Field(
         default=None, strict=True, ge=1, le=31536000, alias="delaySeconds"
     )
+    repeat_interval_seconds: int | None = Field(
+        default=None, strict=True, ge=60, le=31536000, alias="repeatIntervalSeconds",
+    )
+    mention_target: str | None = Field(
+        default=None, min_length=1, max_length=64, alias="mentionTarget",
+    )
     job_id: str | None = Field(default=None, pattern=JOB_ID, alias="jobId")
 
     @model_validator(mode="after")
@@ -104,7 +118,10 @@ class JobCommand(JobModel):
                 raise ValueError("invalid creation")
             if (self.run_at is None) == (self.delay_seconds is None):
                 raise ValueError("choose exactly one schedule")
-        elif self.prompt is not None or self.run_at is not None or self.delay_seconds is not None:
+        elif any(value is not None for value in (
+            self.prompt, self.run_at, self.delay_seconds, self.repeat_interval_seconds,
+            self.mention_target,
+        )):
             raise ValueError("unexpected creation parameters")
         elif (self.action in {"get", "cancel"}) != (self.job_id is not None):
             raise ValueError("invalid job identifier")
@@ -120,6 +137,12 @@ class JobView(JobOwner):
     result: str | None = Field(default=None, max_length=64000)
     error_code: str | None = Field(default=None, alias="errorCode")
     run_at: datetime = Field(alias="runAt")
+    schedule_id: str | None = Field(default=None, pattern=JOB_ID, alias="scheduleId")
+    repeat_interval_seconds: int | None = Field(
+        default=None, ge=60, le=31536000, alias="repeatIntervalSeconds",
+    )
+    repeat_enabled: bool = Field(default=False, alias="repeatEnabled")
+    mention_target_id: str | None = Field(default=None, pattern=QQ_ID, alias="mentionTargetId")
     autonomy_profile_id: str | None = Field(default=None, alias='autonomyProfileId',
                                            exclude_if=lambda value: value is None)
 

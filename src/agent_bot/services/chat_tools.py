@@ -1007,6 +1007,8 @@ def build_chat_tool_registry() -> ChatToolRegistry:
                 name="mention_member",
                 description=(
                     "为最终回复登记当前 QQ 群的原生 @ 目标，工具本身不会发送消息。"
+                    "仅影响本轮回复；未来提醒用job的mentionTarget指定目标，"
+                    "不要为尚未到期的任务提前登记本轮@。"
                     "目标可使用 QQ 号、群名片或昵称，也可以是当前消息发送者。"
                     "用户使用他、她或刚才那位等指代时，先结合上下文确定真实QQ号或唯一姓名；"
                     "无法唯一确定时在当前对话追问，不猜测目标或把指代词直接作为target。"

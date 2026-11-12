@@ -15,6 +15,15 @@ function stamp(value: string | null | undefined) {
   return new Date(value.endsWith('Z') || /[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z').toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 }
 
+/** 周期与该次执行状态独立，成功执行后仍能取消下一次及后续调用。 */
+function recurrence(seconds: number | null | undefined, enabled: boolean) {
+  if (!seconds) return '一次性';
+  const interval = seconds % 86400 === 0 ? `${seconds / 86400} 天`
+    : seconds % 3600 === 0 ? `${seconds / 3600} 小时`
+      : seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+  return `每 ${interval} · ${enabled ? '周期启用' : '周期已停止'}`;
+}
+
 /** 统一后台观察入口；独立宿主只显示本地计划任务，不加载 QQ 定时任务。 */
 export function AutomaticTasks({ token, localOnly = false }: { token: string; localOnly?: boolean }) {
   const api = useMemo(() => new JobsApi(token), [token]);
@@ -96,15 +105,17 @@ export function AutomaticTasks({ token, localOnly = false }: { token: string; lo
     {error && <Alert type="error" showIcon message={error} />}
     <Tabs activeKey={tab} onChange={setTab} items={[
       ...(!localOnly ? [{ key: 'jobs', label: 'Job 定时调用', children: <>
-        <p>查看已创建的定时 Agent 调用。执行成功与消息已投递分别显示；失败任务保留记录。</p>
+        <p>查看一次性与周期定时调用。周期在成功投递后安排下一次，错过的时间点跳过；执行失败停止周期并保留记录。</p>
         <Select aria-label="任务状态" value={status} style={{ width: 180 }} onChange={value => { setStatus(value); setPage(1); }} options={[{ value: '', label: '全部状态' }, ...['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED'].map(value => ({ value, label: labels[value] }))]} />
         <Table rowKey="id" loading={loading} dataSource={jobs} pagination={false} scroll={{ x: 1000 }} columns={[
           { title: '任务', render: (_, row) => <><div>{row.prompt}</div><small>{row.id}</small></> },
           { title: 'Agent / 模型', render: (_, row) => row.agent_code || row.model },
+          { title: '重复规则', render: (_, row) => <><div>{recurrence(row.repeat_interval_seconds, row.repeat_enabled)}</div><small>{row.schedule_id}</small></> },
+          { title: '提醒对象', render: (_, row) => row.mention_target_id ? `@${row.mention_target_id}` : '不附加 @' },
           { title: '状态', render: (_, row) => <><Tag>{labels[row.status]}</Tag><div>{row.error_code}</div></> },
           { title: '计划时间（北京）', render: (_, row) => stamp(row.run_at) },
           { title: '投递', render: (_, row) => row.delivered_at ? stamp(row.delivered_at) : row.status === 'SUCCEEDED' ? '待投递' : '—' },
-          { title: '操作', render: (_, row) => <Space><Button onClick={() => void inspect(row)}>详情</Button>{['PENDING', 'RUNNING'].includes(row.status) && <Popconfirm title="取消此任务？已发生的操作无法撤回。" onConfirm={() => operate(() => api.cancel(row))}><Button danger disabled={busy}>取消任务</Button></Popconfirm>}</Space> },
+          { title: '操作', render: (_, row) => <Space><Button onClick={() => void inspect(row)}>详情</Button>{(['PENDING', 'RUNNING'].includes(row.status) || row.repeat_enabled) && <Popconfirm title={row.repeat_enabled ? '停止整个周期？已开始投递的消息可能完成。' : '取消此任务？已发生的操作无法撤回。'} onConfirm={() => operate(() => api.cancel(row))}><Button danger disabled={busy}>{row.repeat_enabled ? '停止周期' : '取消任务'}</Button></Popconfirm>}</Space> },
         ]} />
         <RecordPagination current={page} pageSize={size} total={total} loading={loading} hasNext={page * size < total} onChange={(number, count) => { setPage(number); setSize(count); }} />
       </> }] : []),
@@ -130,7 +141,7 @@ export function AutomaticTasks({ token, localOnly = false }: { token: string; lo
     ]} />
     <Modal title="任务详情与执行记录" open={!!detail} footer={null} width={800} onCancel={() => setDetail(undefined)}>
       {detail && ('job' in detail ? <>
-        <Descriptions column={1} items={[{ key: 'prompt', label: '任务正文', children: detail.job.prompt }, { key: 'result', label: '执行结果', children: <pre style={{ whiteSpace: 'pre-wrap' }}>{detail.job.result || '尚无结果'}</pre> }, { key: 'delivery', label: '投递时间（北京）', children: stamp(detail.delivered_at) }]} />
+        <Descriptions column={1} items={[{ key: 'prompt', label: '任务正文', children: detail.job.prompt }, { key: 'recurrence', label: '重复规则', children: recurrence(detail.job.repeatIntervalSeconds, detail.job.repeatEnabled) }, { key: 'mention', label: '提醒对象', children: detail.job.mentionTargetId ? `@${detail.job.mentionTargetId}` : '不附加 @' }, { key: 'result', label: '执行结果', children: <pre style={{ whiteSpace: 'pre-wrap' }}>{detail.job.result || '尚无结果'}</pre> }, { key: 'delivery', label: '投递时间（北京）', children: stamp(detail.delivered_at) }]} />
         <Table rowKey="started_at" pagination={false} dataSource={detail.attempts} columns={[{ title: '状态', dataIndex: 'status' }, { title: '开始（北京）', render: (_, row) => stamp(row.started_at) }, { title: '结束（北京）', render: (_, row) => stamp(row.completed_at) }, { title: '错误', dataIndex: 'error_code' }]} />
       </> : <>
         <Descriptions column={1} items={[

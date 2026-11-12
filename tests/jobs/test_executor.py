@@ -42,6 +42,7 @@ class MemorySettings:
         self.stored = VersionedSettings(RuntimeConfig(
             onebot_v11_access_token="o" * 32, chat_session_secret="s" * 32,
             chat_mcp_enabled=True, chat_job_enabled=True, superusers={"10002"},
+            chat_allowed_users={"10002"},
             chat_agent_max_steps=2,
         ), 1)
 
@@ -103,12 +104,14 @@ class ConfigProvider:
 
 
 async def prepare(agent_database, agent_params, seeded_model, job_store, job_clock,
-                  before_update=None):
-    """把真实目录、记录、工具循环及任务存储装配为一次性到期任务。"""
+                  before_update=None, *, scene="group", mention_target_id="10002",
+                  role_snapshot="创建时角色与人格快照"):
+    """装配真实工具循环及持久投递目标，现场 @ 工具不得恢复到定时执行器。"""
     catalog = AgentCatalog(agent_params, connect=agent_database.connect)
     preset = await catalog.create_agent(AgentCreate(
         code="timed", name="定时角色", model_id=seeded_model[2].id,
-        system_prompt="当前角色", tools=("bot_config_get", "bot_config_update"), enabled=True,
+        system_prompt="当前角色",
+        tools=("bot_config_get", "bot_config_update", "mention_member"), enabled=True,
     ))
     settings, provider = MemorySettings(), ConfigProvider(before_update)
     records = AgentRunStore(agent_params, connect=agent_database.connect)
@@ -116,8 +119,12 @@ async def prepare(agent_database, agent_params, seeded_model, job_store, job_clo
                          ToolRuntime(EmptyConnector()), maximum_tool_calls=2)
     job = await job_store.create(scope(
         agent_code=preset.code, model=seeded_model[2].reference,
-        system_prompt="创建时角色与人格快照",
-        execution_context={"tools": ["bot_config_get", "bot_config_update"], "mcp_tools": {}},
+        system_prompt=role_snapshot,
+        scene=scene, group_id="10003" if scene == "group" else None,
+        execution_context={
+            "tools": ["bot_config_get", "bot_config_update", "mention_member"], "mcp_tools": {},
+            "delivery": {"mention_target_id": mention_target_id},
+        },
     ), create(prompt="查询当前配置后关闭自动识别代发@指令"))
     job_clock[0] += timedelta(seconds=2)
     legacy = SimpleNamespace(complete=AsyncMock())
@@ -125,12 +132,16 @@ async def prepare(agent_database, agent_params, seeded_model, job_store, job_clo
     return job, service, settings, provider, agent, legacy
 
 
-async def test_due_agent_executes_configuration_tools_and_archives_original_identity(
-    agent_database, agent_params, seeded_model, job_store, job_clock,
+@pytest.mark.parametrize("scene,target", [
+    ("group", "10002"), ("group", "10004"), ("group", None), ("private", None),
+])
+async def test_due_agent_executes_configuration_tools_with_persisted_delivery_plan(
+    agent_database, agent_params, seeded_model, job_store, job_clock, scene, target,
 ):
-    """定时不是文本补全：到期真正查询并修改离线配置，结果持久化后等待投递。"""
+    """真实工具与收尾轮均保留投递计划，收件人不改变原身份，也不开放现场 @ 工具。"""
     job, service, settings, provider, agent, legacy = await prepare(
         agent_database, agent_params, seeded_model, job_store, job_clock,
+        scene=scene, mention_target_id=target,
     )
     await service.run_due()
     result = await job_store.get(scope(), job.id)
@@ -142,11 +153,52 @@ async def test_due_agent_executes_configuration_tools_and_archives_original_iden
     assert {tool.name for tool in provider.calls[0].tools} == {
         "bot_config_get", "bot_config_update",
     }
+    assert provider.calls[-1].final_only and not provider.calls[-1].tools
+    for call in provider.calls:
+        system = call.messages[0]
+        assert system.role == "system" and system.text.startswith("创建时角色与人格快照")
+        assert "[定时任务投递说明]" in system.text and "尚未实际发送" in system.text
+        assert "其他工具确实失败时仍须根据真实回执说明" in system.text
+        assert next(message.text for message in call.messages if message.role == "user") == (
+            "查询当前配置后关闭自动识别代发@指令"
+        )
+        assert "mention_member" not in {tool.name for tool in call.tools}
+        if scene == "group" and target is not None:
+            assert f"群 10003 的原生 @ 目标 QQ {target}" in system.text
+            assert "宿主会在发送第一段正文时自动附加" in system.text
+            assert "不要另行通知任务创建人" in system.text
+            if target != "10002":
+                assert "原生 @ 目标 QQ 10002" not in system.text
+        elif scene == "group":
+            assert "只发送群正文，不附加原生 @" in system.text
+            assert "不另行通知任务创建人" in system.text
+            assert "原生 @ 目标 QQ" not in system.text
+        else:
+            assert "原发起人的私聊会话" in system.text
+            assert "不附加创建成功或执行状态通知" in system.text
+            assert "原生 @ 目标 QQ" not in system.text
+    assert result.sender_id == "10002" and result.mention_target_id == target
     run = (await agent.records.list_runs()).items[0]
     assert run.session_id == "session-1" and run.request_id == f"ai-job-{job.id}"
     assert run.entry == "qq" and agent.active == 0
     legacy.complete.assert_not_awaited()
-    assert len(await job_store.pending_results("10001")) == 1
+    pending = await job_store.pending_results("10001")
+    assert len(pending) == 1 and pending[0].mention_target_id == target
+
+
+async def test_delivery_context_does_not_reduce_saved_role_budget(
+    agent_database, agent_params, seeded_model, job_store, job_clock,
+):
+    """已合法保存的最大长度角色也能携带投递说明，通过真实工具循环与收尾。"""
+    role = "角" * 32000
+    job, service, _settings, provider, _agent, _legacy = await prepare(
+        agent_database, agent_params, seeded_model, job_store, job_clock, role_snapshot=role,
+    )
+    await service.run_due()
+    assert (await job_store.get(scope(), job.id)).status == "SUCCEEDED"
+    assert len(provider.calls) == 3
+    for call in provider.calls:
+        assert call.messages[0].text.startswith(role + "\n\n[定时任务投递说明]")
 
 
 @pytest.mark.parametrize("change", ["owner", "pause", "cancel", "role", "lease"])

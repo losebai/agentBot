@@ -177,6 +177,34 @@ def test_context_compression_threshold_rejects_invalid_values(
     assert admin_store.load().revision == 1
 
 
+@pytest.mark.parametrize("memory_enabled", [False, True])
+@pytest.mark.parametrize("compression_enabled", [False, True])
+def test_memory_switches_save_independently_without_restart(
+    admin_store, admin_runtime, memory_enabled, compression_enabled,
+):
+    """管理接口公开两个布尔开关，单独更新任一项不能覆盖另一项。"""
+    manager = service(admin_store, admin_runtime)
+    result = manager.update(update(
+        1, chat_memory_enabled=memory_enabled,
+        chat_memory_compression_enabled=compression_enabled,
+    ))
+    fields = {field.name: field for field in result.fields}
+    for name, enabled in (
+        ("chat_memory_enabled", memory_enabled),
+        ("chat_memory_compression_enabled", compression_enabled),
+    ):
+        assert fields[name].value is enabled and fields[name].kind == "boolean"
+        assert not fields[name].nullable and not fields[name].restart_required
+    manager.update(update(2, chat_memory_enabled=not memory_enabled))
+    saved = admin_store.load()
+    assert saved.config.chat_memory_enabled is not memory_enabled
+    assert saved.config.chat_memory_compression_enabled is compression_enabled
+    manager.update(update(3, chat_memory_compression_enabled=not compression_enabled))
+    saved = admin_store.load()
+    assert saved.config.chat_memory_enabled is not memory_enabled
+    assert saved.config.chat_memory_compression_enabled is not compression_enabled
+
+
 def test_conflicting_revision_preserves_saved_configuration(admin_store, admin_runtime):
     from agent_bot.settings import SettingsRevisionConflictError
 

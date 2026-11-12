@@ -40,14 +40,15 @@ EMPTY_MEMORY_FACTS_JSON = '{"schema_version":1,"entries":[],"source_integrity":"
 
 @dataclass(frozen=True, slots=True)
 class SessionContextPolicy:
-    """只控制模型窗口和摘要长度，不设置会话过期或会话数淘汰。"""
+    """独立控制摘要与按百分比提前压缩，历史硬上限不受两个开关影响。"""
 
     history_turns: int
     max_history_chars: int
     memory_enabled: bool
     max_memory_chars: int
     max_context_chars: int = DEFAULT_CONTEXT_MAX_CHARS
-    compression_threshold_percent: float = 80
+    compression_threshold_percent: float = 95
+    compression_enabled: bool = True
 
     def __post_init__(self) -> None:
         """策略无效时立即失败，不能静默回退到另一种会话保留规则。"""
@@ -710,7 +711,7 @@ class SessionContextStore:
         return content[:maximum - len(footer)] + footer
 
     def _compact(self, session: _Session) -> MemoryCompression | None:
-        """达到上下文阈值或历史上限后压缩；所有并发活动输入都保留到请求结束。"""
+        """阈值或历史上限触发批量裁剪，记忆开关独立决定是否生成摘要。"""
         session.messages.sort(key=_event_order)
         maximum = self.history_turns * 2
         total = sum(len(self._preview(event)) for event in session.messages)
@@ -718,16 +719,20 @@ class SessionContextStore:
             self._policy.max_context_chars * self._policy.compression_threshold_percent / 100,
         ))
         # 自动压缩关闭时仅遵守原历史上限；阈值不是额外的数据丢弃条件。
-        threshold_reached = self._policy.memory_enabled and total >= threshold_chars
+        threshold_reached = self._policy.compression_enabled and total >= threshold_chars
         if (
             len(session.messages) <= maximum and total <= self.max_history_chars
             and not threshold_reached
         ):
             return None
         target = max(1, maximum // 2) if maximum else 0
-        target_chars = max(1, min(self.max_history_chars, threshold_chars) // 2)
-        if not self._policy.memory_enabled:
-            target, target_chars = maximum, self.max_history_chars
+        # 无论是否生成摘要都留出增长空间，避免到达上限后每轮移动历史开头。
+        # 关闭记忆时百分比不参与裁剪，只按历史字符上限计算低水位。
+        high_chars = (
+            min(self.max_history_chars, threshold_chars)
+            if self._policy.compression_enabled else self.max_history_chars
+        )
+        target_chars = max(1, high_chars // 2)
         protected = {request_id for request_id, receipt in session.metadata["requests"].items()
                      if receipt.get("active") is True}
         evicted = []

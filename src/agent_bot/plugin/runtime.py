@@ -127,6 +127,7 @@ def build_runtime_state(
         history_turns=config.chat_history_turns,
         max_history_chars=config.chat_history_max_chars,
         memory_enabled=config.chat_memory_enabled,
+        compression_enabled=config.chat_memory_compression_enabled,
         max_memory_chars=config.chat_memory_max_chars,
         max_context_chars=config.chat_llm_context_max_chars,
         compression_threshold_percent=config.chat_llm_context_compression_threshold_percent,

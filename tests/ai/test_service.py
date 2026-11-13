@@ -1,3 +1,5 @@
+"""离线验证普通模型服务的归档、计时、超时与取消边界。"""
+
 import asyncio
 from unittest.mock import AsyncMock
 
@@ -42,7 +44,8 @@ def request(timeout=2):
     )
 
 
-async def test_complete_records_without_losing_result(catalog, ai_params, ai_database):
+async def test_complete_records_without_losing_result(catalog, ai_params, ai_database, caplog):
+    """归档失败保留结果，传输日志与实际执行记录使用同一标识。"""
     service = await make_service(
         catalog,
         ai_params,
@@ -56,6 +59,9 @@ async def test_complete_records_without_losing_result(catalog, ai_params, ai_dat
         result = await service.complete(request())
         assert result.content == "已生成的回复" and result.record_saved
         assert (await service.sessions.get_record(result.execution_id)).content == result.content
+        timings = [record.llm_timing for record in caplog.records
+                   if hasattr(record, "llm_timing")]
+        assert timings and all(item["request_id"] == result.execution_id for item in timings)
         service.sessions.save = AsyncMock(side_effect=RuntimeError("private upstream input"))
         second = await service.complete(request())
         assert second.content == "已生成的回复" and not second.record_saved
@@ -144,7 +150,8 @@ async def test_deadline_is_total_and_nested_budget_shrinks(catalog, ai_params, a
         await service.aclose()
 
 
-async def test_stream_terminal_and_saved_content(catalog, ai_params, ai_database):
+async def test_stream_terminal_and_saved_content(catalog, ai_params, ai_database, caplog):
+    """流终态归档完整正文，跨逐块任务的传输计时仍关联同一执行标识。"""
     service = await make_service(
         catalog,
         ai_params,
@@ -156,6 +163,8 @@ async def test_stream_terminal_and_saved_content(catalog, ai_params, ai_database
         assert [event.kind for event in events] == ["start", "delta", "delta", "done"]
         record = await service.sessions.get_record(events[-1].metadata.execution_id)
         assert record.content == "你好" and record.status == "completed"
+        timings = [entry.llm_timing for entry in caplog.records if hasattr(entry, "llm_timing")]
+        assert timings and all(item["request_id"] == record.execution_id for item in timings)
     finally:
         await service.aclose()
 

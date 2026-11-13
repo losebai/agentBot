@@ -85,7 +85,7 @@ def test_config_has_safe_operational_defaults() -> None:
     assert config.chat_llm_frequency_penalty is None
     assert config.chat_llm_repetition_penalty is None
     assert config.chat_llm_stop is None
-    assert config.chat_llm_enable_thinking is None
+    assert config.chat_llm_reasoning_effort is None
     assert config.chat_llm_forward_user_name is False
     assert "chat_agent_enabled" not in config.model_dump()
     assert config.chat_agent_max_steps == 5
@@ -322,7 +322,7 @@ def test_llm_request_options_accept_supported_boundaries() -> None:
         chat_llm_frequency_penalty=2,
         chat_llm_repetition_penalty=1,
         chat_llm_stop=["END", "STOP"],
-        chat_llm_enable_thinking=True,
+        chat_llm_reasoning_effort="high",
         chat_llm_forward_user_name=True,
     )
 
@@ -335,7 +335,7 @@ def test_llm_request_options_accept_supported_boundaries() -> None:
     assert config.chat_llm_frequency_penalty == 2
     assert config.chat_llm_repetition_penalty == 1
     assert config.chat_llm_stop == ["END", "STOP"]
-    assert config.chat_llm_enable_thinking is True
+    assert config.chat_llm_reasoning_effort == "high"
     assert config.chat_llm_forward_user_name is True
 
 
@@ -379,6 +379,13 @@ def test_llm_request_options_reject_invalid_bounds(field: str, value: object) ->
 def test_llm_stop_sequences_reject_invalid_values(stop: list[str]) -> None:
     with pytest.raises(ValidationError):
         make_config(chat_llm_stop=stop)
+
+
+@pytest.mark.parametrize("effort", ["", "default", "extreme", True, 1])
+def test_reasoning_effort_rejects_values_outside_protocol_list(effort: object) -> None:
+    """推理强度必须来自有限选项，避免把供应商私有参数直接写入请求。"""
+    with pytest.raises(ValidationError):
+        make_config(chat_llm_reasoning_effort=effort)
 
 
 @pytest.mark.parametrize("field_name", [

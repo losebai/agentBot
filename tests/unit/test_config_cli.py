@@ -436,12 +436,12 @@ def test_clear_allows_only_optional_fields_and_preserves_revision_on_failure(
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("CHAT_AGENT_MAX_STEPS", "4"), ("CHAT_LLM_ENABLE_THINKING", "false")],
+    [("CHAT_AGENT_MAX_STEPS", "4"), ("CHAT_LLM_REASONING_EFFORT", "high")],
 )
 def test_chat_reasoning_settings_can_be_saved_and_cleared(
     legacy_env: Path, capsys: pytest.CaptureFixture[str], name: str, value: str,
 ) -> None:
-    """普通聊天轮次和思考开关可通过设置命令持久化并恢复默认行为。"""
+    """普通聊天轮次和推理强度可通过设置命令持久化并恢复默认行为。"""
     _initialize(capsys, legacy_env)
 
     return_code, output = _invoke(capsys, legacy_env, "set", name, value)

@@ -477,10 +477,14 @@ class McpConnector:
             raise
         finally:
             # 每个工作任务独占 SDK 生命周期；取消不遗留执行中的工具给后续请求。
+            release_started = time.monotonic()
             with anyio.CancelScope(shield=True):
                 outcomes = await asyncio.gather(
                     *(self._release(item, failed=failed) for item in borrowed),
                     return_exceptions=True,
                 )
-            if not failed and any(isinstance(outcome, Exception) for outcome in outcomes):
+            release_failed = any(isinstance(outcome, Exception) for outcome in outcomes)
+            record_timing("mcp_release", request_id, release_started,
+                          status="failed" if release_failed else "completed")
+            if not failed and release_failed:
                 raise AgentError("AGENT_MCP_CLOSE_FAILED", status_code=503)

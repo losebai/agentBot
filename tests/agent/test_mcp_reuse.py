@@ -39,7 +39,8 @@ async def test_sequential_runs_reuse_discovery_and_reset_request_deadline(transp
             assert state["calls"].count("tools/list") == 1
             assert state["calls"].count("tools/call") == 2
             timings = [record.llm_timing for record in caplog.records
-                       if hasattr(record, "llm_timing")]
+                       if hasattr(record, "llm_timing")
+                       and record.llm_timing["stage"] == "mcp_prepare"]
             assert [item["reused"] for item in timings] == [False, True]
             assert [item["request_id"] for item in timings] == ["a" * 32, "b" * 32]
         finally:

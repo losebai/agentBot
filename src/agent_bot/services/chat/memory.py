@@ -62,7 +62,7 @@ class ChatMemoryCompressor:
         self._request_options = LlmRequestOptions(
             max_tokens=max_tokens,
             temperature=0.2,
-            enable_thinking=False,
+            reasoning_effort="none",
         )
 
     async def compress(self, compression: MemoryCompression) -> None:

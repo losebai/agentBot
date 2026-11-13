@@ -1,3 +1,5 @@
+"""校验文本请求的结构、单条长度与模型供应商配置边界。"""
+
 import pytest
 from pydantic import ValidationError
 
@@ -12,13 +14,12 @@ def request(**changes):
 def test_text_bounds_and_last_user():
     """请求层保留结构与单条限制，总上下文字符预算交由运行配置校验。"""
     for messages in (
-        [ChatMessage(role="user", content="x")] * 101,
         [ChatMessage(role="user", content="x" * 32001)],
         [ChatMessage(role="assistant", content="x")],
     ):
         with pytest.raises(ValidationError):
             request(messages=messages)
-    assert len(request(messages=[ChatMessage(role="user", content="x")] * 100).messages) == 100
+    assert len(request(messages=[ChatMessage(role="user", content="x")] * 1000).messages) == 1000
     assert request(messages=[ChatMessage(role="user", content="x" * 32000)]).model == "local"
     assert len(request(messages=[ChatMessage(role="user", content="x" * 30000)] * 5).messages) == 5
 

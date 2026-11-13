@@ -79,7 +79,7 @@ async def test_sql_ack_failure_retries_without_regeneration_or_redelivery(
         bot_provider=lambda _: Mock(),
         reply_composer=Mock(),
         reply_gateway=gateway,
-        operation_store_provider=Mock(),
+        operation_store_provider=lambda: SimpleNamespace(completed=AsyncMock(return_value=None)),
         image_submitter=AsyncMock(),
         workflow_service_provider=lambda: None,
     )
@@ -192,7 +192,8 @@ async def test_pause_and_restart_keeps_partial_delivery_without_expiry(
     processor = ConversationQueueProcessor(
         config_provider=lambda: settings[0], chat_service_provider=lambda: service,
         runtime_lease=lease, tool_session_provider=Mock(), bot_provider=connected_bot,
-        reply_composer=Mock(), reply_gateway=gateway, operation_store_provider=Mock(),
+        reply_composer=Mock(), reply_gateway=gateway,
+        operation_store_provider=lambda: SimpleNamespace(completed=AsyncMock(return_value=None)),
         image_submitter=AsyncMock(), workflow_service_provider=lambda: None,
     )
     deliver = processor.deliver_part

@@ -18,7 +18,7 @@ from agent_bot.ai.errors import AiError
 from agent_bot.ai.sessions import AiSessionStore
 from agent_bot.config import RuntimeConfig
 from agent_bot.evolution.store import EvolutionStore
-from agent_bot.knowledge.review import KnowledgeReviewStore, review_once
+from agent_bot.knowledge.review import Admission, KnowledgeReviewStore, review_once
 from agent_bot.knowledge.store import KnowledgeStore
 from agent_bot.settings import SettingsStore
 
@@ -97,15 +97,21 @@ async def test_accepted_review_adds_once_preserves_original_and_does_not_recurse
 
 @pytest.mark.parametrize('output,status,code', [
     (decision(False), 'rejected', None),
+    (decision(False, evidence_excerpt='SQLite支持事务原子提交。'), 'rejected', None),
+    (decision(False, evidence_excerpt='拒绝时附带的不匹配摘录'), 'rejected', None),
+    (decision(False, knowledge={'title': '不应写入', 'content': '不应写入', 'tags': ['测试']}),
+     'failed', 'KNOWLEDGE_REVIEW_INVALID'),
     ('not JSON', 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
     ('{"allow":true,"allow":false,"reason":"重复键"}', 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
     (decision(evidence_excerpt='并不存在的证据'), 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
     (decision(allow='true'), 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
+    (decision(allow='false', evidence_excerpt='附带摘录'), 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
+    (decision(evidence_excerpt=''), 'failed', 'KNOWLEDGE_REVIEW_INVALID'),
 ])
 async def test_rejected_or_invalid_review_never_writes_knowledge(
     review_setup, output, status, code,
 ):
-    """拒绝、畸形布尔和伪造出处均不能写库，失败只落在知识判断记录中。"""
+    """拒绝携带摘录正常结束；矛盾知识、畸形布尔和允许时伪造出处仍拒绝写库。"""
     setup = review_setup
     await save_call(setup)
     assert await review_once(setup.reviews, fake_model(setup, output), setup.config)
@@ -115,6 +121,21 @@ async def test_rejected_or_invalid_review_never_writes_knowledge(
     assert result['status'] == status
     if code:
         assert result['error_code'] == code
+    else:
+        assert result['reason'] == '仅为个人偏好'
+        assert 'error_code' not in result
+        assert 'evidence_excerpt' not in result
+        assert 'knowledge_id' not in result
+    assert not await review_once(setup.reviews, fake_model(setup, output), setup.config)
+
+
+def test_rejected_admission_discards_extra_excerpt():
+    """复现拒绝收录却附带摘录的响应，验证摘录从解析结果中清除而非仅跳过写入。"""
+    result = Admission.model_validate_json(decision(False, evidence_excerpt='仅供解释的摘录'))
+    assert result.allow is False
+    assert result.reason == '仅为个人偏好'
+    assert result.evidence_excerpt == ''
+    assert result.knowledge is None
 
 
 async def test_model_error_keeps_original_and_does_not_retry(review_setup):

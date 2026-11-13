@@ -26,6 +26,11 @@ ChatToolName = Literal[
     "bilibili_login_status", "bilibili_get_my_videos", "bilibili_get_comments",
     "bilibili_reply_comment", "bilibili_publish_video", "bilibili_publish_dynamic",
 ]
+
+# OpenAI Chat Completions 与 Responses 都使用这一组推理强度；留空表示不向供应商传参，
+# 由模型自行采用默认策略，none 则用于显式关闭支持该选项的模型推理。
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
 AgentToolName = Literal[
     "file_send",
     "sticker_search", "sticker_send",
@@ -226,7 +231,7 @@ class LlmRequestOptions(BaseModel):
         allow_inf_nan=False,
     )
     stop: tuple[str, ...] | None = None
-    enable_thinking: bool | None = Field(default=None, alias="enableThinking")
+    reasoning_effort: ReasoningEffort | None = Field(default=None, alias="reasoningEffort")
 
 
 class AutoSpeakDecisionRequest(BaseModel):

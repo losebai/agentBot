@@ -1,8 +1,9 @@
 """为模型 SDK 提供有界传输，认证只来自当前数据库快照。"""
 
 import json
-from asyncio import sleep
+from asyncio import CancelledError, sleep
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any, NoReturn
@@ -11,6 +12,7 @@ import httpx
 
 from agent_bot.ai.errors import AiError
 from agent_bot.ai.providers.parsing import parse_ndjson, parse_sse
+from agent_bot.services.llm_timing import record_timing
 from agent_bot.services.request_deadline import remaining_timeout
 
 
@@ -128,9 +130,12 @@ class GuardedStream(httpx.AsyncByteStream):
     def __init__(self, response: httpx.Response, state: WireState) -> None:
         """一个包装流只对应一个上游响应。"""
         self.response, self.state = response, state
+        self.started = monotonic()
+        self.status = "cancelled"
+        self.closed = False
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        """流式转发完整帧，缺少明确终止信号视为协议失败。"""
+        """完整转发并校验终态后结束，不把等待 HTTP EOF 计入已完成的生成。"""
         total = 0
 
         async def chunks() -> AsyncIterator[bytes]:
@@ -144,28 +149,52 @@ class GuardedStream(httpx.AsyncByteStream):
                 yield chunk
 
         parser = parse_ndjson if self.state.protocol == "ollama" else parse_sse
-        async for data in parser(chunks()):
-            if data == "[DONE]" and self.state.protocol == "openai-chat":
-                if self.state.finish_reason not in {"stop", "tool_calls"}:
-                    self.state.reject("invalid_finish_reason")
-                self.state.terminal = True
-                for arguments in self.state.tool_arguments.values():
-                    self.state.validate_arguments(arguments)
-            else:
-                try:
-                    value = strict_object(data)
-                except AiError:
-                    self.state.reject("invalid_event_json")
-                self.state.inspect(value, streaming=True)
-            yield (
-                data + "\n" if self.state.protocol == "ollama" else "data: " + data + "\n\n"
-            ).encode()
-        if not self.state.terminal:
+        try:
+            async with aclosing(chunks()) as source, aclosing(parser(source)) as frames:
+                async for data in frames:
+                    if data == "[DONE]" and self.state.protocol == "openai-chat":
+                        if self.state.finish_reason not in {"stop", "tool_calls"}:
+                            self.state.reject("invalid_finish_reason")
+                        self.state.terminal = True
+                        for arguments in self.state.tool_arguments.values():
+                            self.state.validate_arguments(arguments)
+                    else:
+                        try:
+                            value = strict_object(data)
+                        except AiError:
+                            self.state.reject("invalid_event_json")
+                        self.state.inspect(value, streaming=True)
+                    if self.state.terminal:
+                        self.status = "completed"
+                        # 终态帧已经在内存中，先归还连接，避免 SDK 在 yield 后停止读取而延迟清理。
+                        await self.aclose()
+                    # 必须先把终态完整交给 SDK，保留用量、工具参数和 Responses 私有延续。
+                    yield (
+                        data + "\n" if self.state.protocol == "ollama"
+                        else "data: " + data + "\n\n"
+                    ).encode()
+                    if self.state.terminal:
+                        return
             self.state.reject("missing_terminal")
+        except (CancelledError, GeneratorExit):
+            if not self.state.terminal:
+                self.status = "cancelled"
+            raise
+        except Exception:
+            self.status = "failed"
+            raise
+        finally:
+            # 提前结束、取消和协议拒绝都显式关闭原响应，不依赖 SDK 或生成器析构。
+            await self.aclose()
 
     async def aclose(self) -> None:
-        """消费者取消后也必须释放原始连接。"""
-        await self.response.aclose()
+        """结束或消费者取消时只释放和计时一次，不依赖生成器再次被读取。"""
+        if not self.closed:
+            self.closed = True
+            try:
+                await self.response.aclose()
+            finally:
+                record_timing("model_response_stream", None, self.started, status=self.status)
 
 
 class ModelTransport(httpx.AsyncBaseTransport):
@@ -174,24 +203,46 @@ class ModelTransport(httpx.AsyncBaseTransport):
     def __init__(self, http: httpx.AsyncClient, state: WireState) -> None:
         """凭据和协议来自这一次调用的固定快照。"""
         self.http, self.state = http, state
-        self.deadline = monotonic() + state.timeout
+        self.stream: GuardedStream | None = None
+        self.started = monotonic()
+        self.deadline = self.started + state.timeout
 
     async def _send(self, request: httpx.Request) -> httpx.Response:
         """仅在尚未收到成功响应时重试三次，沿用同一模型、正文和总截止时间。"""
         for attempt in range(4):
             timeout = remaining_timeout(self.deadline - monotonic())
             request.extensions["timeout"] = httpx.Timeout(timeout).as_dict()
+            started, status = monotonic(), "failed"
+            http_status, error_type = None, None
             try:
                 response = await self.http.send(request, stream=True)
-            except httpx.TransportError:
+            except httpx.TransportError as error:
+                error_type = type(error).__name__
                 if attempt == 3:
                     raise
+            except CancelledError:
+                status = "cancelled"
+                raise
             else:
+                http_status = response.status_code
+                status = "completed" if 200 <= http_status < 300 else "rejected"
                 if ((response.status_code not in {408, 429} and response.status_code < 500)
                         or attempt == 3):
                     return response
                 await response.aclose()
-            await sleep(min(0.5 * 2**attempt, remaining_timeout(self.deadline - monotonic())))
+            finally:
+                record_timing(
+                    "model_http_attempt", None, started, status=status, attempt=attempt + 1,
+                    http_status=http_status, error_type=error_type,
+                )
+            delay = min(0.5 * 2**attempt, remaining_timeout(self.deadline - monotonic()))
+            started, status = monotonic(), "cancelled"
+            try:
+                await sleep(delay)
+                status = "completed"
+            finally:
+                record_timing("model_http_backoff", None, started,
+                              status=status, attempt=attempt + 1)
         raise AssertionError("model retry budget exhausted")
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -212,6 +263,7 @@ class ModelTransport(httpx.AsyncBaseTransport):
         if self.state.user_agent:
             request.headers["user-agent"] = self.state.user_agent
         payload = strict_object(request.content)
+        record_timing("model_request_ready", None, self.started, status="completed")
         response = await self._send(request)
         self.state.response = response
         if not 200 <= response.status_code < 300:
@@ -232,10 +284,11 @@ class ModelTransport(httpx.AsyncBaseTransport):
         headers.pop("content-encoding", None)
         headers.pop("content-length", None)
         if payload.get("stream"):
+            self.stream = GuardedStream(response, self.state)
             return httpx.Response(
                 response.status_code,
                 headers=headers,
-                stream=GuardedStream(response, self.state),
+                stream=self.stream,
                 request=request,
             )
         content = bytearray()
@@ -256,8 +309,10 @@ class ModelTransport(httpx.AsyncBaseTransport):
             await response.aclose()
 
     async def aclose(self) -> None:
-        """只释放本次请求的响应，公共 HTTP 池由适配器统一关闭。"""
-        if self.state.response is not None:
+        """显式关闭包装流并完成计时，SDK 提前退出也不依赖生成器析构；保留公共池。"""
+        if self.stream is not None:
+            await self.stream.aclose()
+        elif self.state.response is not None:
             await self.state.response.aclose()
 
 

@@ -231,7 +231,7 @@ def test_effective_runtime_config_hot_reloads_chat_but_keeps_startup_fields(
             "chat_auto_speak_laya_prompt": "热更新后的 Laya 判断指令",
             "chat_allowed_users": ["940000000000012"],
             "chat_llm_temperature": 0.4,
-            "chat_llm_enable_thinking": True,
+            "chat_llm_reasoning_effort": "high",
             "chat_llm_forward_user_name": True,
             "chat_agent_max_steps": 2,
             "chat_mcp_services": ["windows-mcp"],
@@ -265,7 +265,7 @@ def test_effective_runtime_config_hot_reloads_chat_but_keeps_startup_fields(
     assert effective.chat_auto_speak_laya_prompt == "热更新后的 Laya 判断指令"
     assert effective.chat_allowed_users == {"940000000000012"}
     assert effective.chat_llm_temperature == 0.4
-    assert effective.chat_llm_enable_thinking is True
+    assert effective.chat_llm_reasoning_effort == "high"
     assert effective.chat_llm_forward_user_name is True
     assert effective.chat_agent_max_steps == 2
     assert effective.chat_mcp_services == ["windows-mcp"]
@@ -290,11 +290,11 @@ def test_effective_runtime_config_hot_reloads_chat_but_keeps_startup_fields(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("max_steps", "enable_thinking", "context_max_chars"),
-    [(1, False, 65_536), (5, True, 500_000), (None, None, 120_000)],
+    ("max_steps", "reasoning_effort", "context_max_chars"),
+    [(1, "none", 65_536), (5, "high", 500_000), (None, None, 120_000)],
 )
 async def test_chat_reasoning_settings_hot_reload_into_outgoing_request(
-    chat_plugin, max_steps: int | None, enable_thinking: bool | None, context_max_chars: int,
+    chat_plugin, max_steps: int | None, reasoning_effort: str | None, context_max_chars: int,
 ) -> None:
     """热更新后聊天裁剪、Agent 与普通模型共用新上下文预算及推理配置。"""
     current = chat_plugin._runtime_state
@@ -302,13 +302,13 @@ async def test_chat_reasoning_settings_hot_reload_into_outgoing_request(
     values.update({
         "chat_agent_max_steps": 2,
         "chat_web_search_max_steps": 4,
-        "chat_llm_enable_thinking": not enable_thinking,
+        "chat_llm_reasoning_effort": "low" if reasoning_effort != "low" else "high",
     })
     before = RuntimeConfig.model_validate(values)
     values.update({
         "chat_agent_max_steps": max_steps,
         "chat_llm_context_max_chars": context_max_chars,
-        "chat_llm_enable_thinking": enable_thinking,
+        "chat_llm_reasoning_effort": reasoning_effort,
     })
     candidate = RuntimeConfig.model_validate(values)
     effective, restart_fields = chat_plugin._effective_runtime_config(candidate, before)
@@ -330,7 +330,7 @@ async def test_chat_reasoning_settings_hot_reload_into_outgoing_request(
         assert reply == "你好"
         request = complete.await_args.args[0]
         assert request.max_steps == max_steps
-        assert request.options.enable_thinking == enable_thinking
+        assert request.options.reasoning_effort == reasoning_effort
     finally:
         await chat_plugin._close_runtime_state(replacement)
 

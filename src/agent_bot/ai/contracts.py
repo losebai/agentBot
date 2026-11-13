@@ -274,11 +274,13 @@ class CatalogReadiness(AiModel):
 
 
 class TextRequest(AiModel):
+    """文本请求保留结构与单条限制，历史容量由服务端上下文预算控制。"""
+
     model: str = Field(min_length=1, max_length=200)
     session_id: str = Field(min_length=1, max_length=256)
     request_id: str = Field(min_length=1, max_length=256)
     prompt: str = Field(min_length=1, max_length=32000)
-    messages: tuple[ChatMessage, ...] = Field(default=(), max_length=100)
+    messages: tuple[ChatMessage, ...] = ()
     options: LlmRequestOptions = Field(default_factory=LlmRequestOptions)
     timeout_seconds: float = Field(default=300, gt=0, le=300, allow_inf_nan=False)
 

@@ -35,11 +35,13 @@ OPTIONS = {
         "presence_penalty": "presence_penalty",
         "frequency_penalty": "frequency_penalty",
         "stop": "stop",
+        "reasoning_effort": "reasoning_effort",
     },
     "openai-responses": {
         "max_tokens": "max_output_tokens",
         "temperature": "temperature",
         "top_p": "top_p",
+        "reasoning_effort": "reasoning_effort",
     },
     "ollama": {
         "max_tokens": "num_predict",
@@ -49,7 +51,7 @@ OPTIONS = {
         "min_p": "min_p",
         "repetition_penalty": "repeat_penalty",
         "stop": "stop",
-        "enable_thinking": "think",
+        "reasoning_effort": "think",
     },
 }
 
@@ -107,11 +109,13 @@ class LangChainProvider:
         try:
             if self.protocol == "ollama":
                 # Ollama 公开注入点只接收 HTTPX 参数；无连接的包装传输借用公共池。
+                effort = values.pop("think", None)
                 model = ChatOllama(
                     model=call.resolved.model.upstream_model,
                     base_url=call.resolved.provider.base_url,
                     validate_model_on_init=False,
-                    reasoning=values.pop("think", None),
+                    # Ollama 用布尔 false 关闭思考，不能把 OpenAI 的 none 字符串原样传入。
+                    reasoning=False if effort == "none" else effort,
                     client_kwargs={
                         "timeout": timeout,
                         "trust_env": False,

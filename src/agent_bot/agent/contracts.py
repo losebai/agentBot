@@ -180,7 +180,7 @@ McpUpdate = directory_patch("McpUpdate", McpCreate)
 
 
 class AgentRequest(AiModel):
-    """内部请求将 QQ 图片地址与管理上传标识分开，禁止公开序列化。"""
+    """隔离并禁止公开序列化内部图片来源，历史容量由执行层上下文预算控制。"""
 
     agent_code: str | None = None
     role_snapshot: str | None = Field(default=None, exclude=True, repr=False, max_length=32000)
@@ -191,7 +191,7 @@ class AgentRequest(AiModel):
     image_urls: tuple[str, ...] = Field(default=(), max_length=8, exclude=True, repr=False)
     attachment_ids: tuple[str, ...] = Field(default=(), max_length=8, exclude=True, repr=False)
     image_material_ids: tuple[str, ...] = Field(default=(), max_length=8, exclude=True, repr=False)
-    messages: tuple[ChatMessage, ...] = Field(default=(), max_length=100)
+    messages: tuple[ChatMessage, ...] = ()
     session_id: str = Field(min_length=1, max_length=256)
     request_id: str = Field(min_length=1, max_length=256)
     tools: tuple[str, ...] | None = Field(default=None, max_length=256)

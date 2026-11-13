@@ -86,6 +86,8 @@ async def check():
             assert qq.get_runtime_state().workflow_service is runtime.state.workflow_service
             assert qq._settings_refresh_task is None and qq._ai_job_runner_task is None
             assert qq.conversation_queue.running and qq.image_queue.running
+            executor = runtime.state.ai_client.job_service.agent_executor
+            assert executor.context_factory is not None and executor.completion_handler is not None
         else:
             assert "agent_bot.plugin.application" not in sys.modules
             assert not Path("queue.sqlite3").exists()
@@ -116,6 +118,10 @@ async def check():
             if enabled:
                 assert qq.get_runtime_state().ai_client is runtime.state.ai_client
                 assert qq.conversation_queue.running
+                refreshed = runtime.state.ai_client.job_service.agent_executor
+                assert refreshed is not executor
+                assert refreshed.context_factory is not None
+                assert refreshed.completion_handler is not None
     assert not await runtime.is_ready()
     assert runtime._refresh_task is None and runtime._job_task is None
 

@@ -218,31 +218,31 @@ describe('配置编辑', () => {
     await waitFor(() => expect(submitted).toEqual({expected_revision: 1, values: {nickname: []}}));
   });
 
-  it.each([null, false, true])('可空布尔值 %s 能保留原值并显式清除为 null', async initial => {
+  it.each([null, 'none', 'high'])('可选推理强度 %s 能保留原值并显式清除为 null', async initial => {
     let submitted: unknown;
-    const fields = [{ name: 'chat_llm_enable_thinking', description: '深度思考', kind: 'boolean',
+    const fields = [{ name: 'chat_llm_reasoning_effort', description: 'LLM 推理强度 (可选)', kind: 'string',
       value: initial, nullable: true, secret_is_set: false, restart_required: false }];
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
       if (init?.method === 'PATCH') {
         submitted = JSON.parse(init.body);
-        fields[0].value = JSON.parse(init.body).values.chat_llm_enable_thinking;
+        fields[0].value = JSON.parse(init.body).values.chat_llm_reasoning_effort;
       }
       return Response.json({ ...snapshot, fields });
     }));
     render(<Settings token="offline-token" />);
     fireEvent.click(screen.getByText('LLM设置', { selector: 'button' }));
-    const control = await screen.findByLabelText('深度思考');
-    expect(selectDisplay(control)).toHaveTextContent(initial === null ? '未设置（不传此参数）' : initial ? '启用' : '禁用');
-    const selected = initial === false;
-    await chooseSelect(control, selected ? '启用' : '禁用');
+    const control = await screen.findByLabelText('LLM 推理强度 (可选)');
+    expect(selectDisplay(control)).toHaveTextContent(initial === null ? '未设置（使用模型默认）' : initial === 'none' ? '关闭推理' : '高');
+    const selected = initial === 'none' ? 'high' : 'none';
+    await chooseSelect(control, selected === 'high' ? '高' : '关闭推理');
     fireEvent.click(screen.getByText('保存修改').closest('button')!);
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1,
-      values: { chat_llm_enable_thinking: selected } }));
+      values: { chat_llm_reasoning_effort: selected } }));
     await waitFor(() => expect(screen.getByText('保存修改').closest('button')!).toBeDisabled());
-    await chooseSelect(control, '未设置（不传此参数）');
+    await chooseSelect(control, '未设置（使用模型默认）');
     fireEvent.click(screen.getByText('保存修改').closest('button')!);
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1,
-      values: { chat_llm_enable_thinking: null } }));
+      values: { chat_llm_reasoning_effort: null } }));
   });
 
   it('基础设置中的静态端口和会话密钥只读并提示重启', async () => {

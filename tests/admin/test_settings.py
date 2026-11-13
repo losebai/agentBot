@@ -57,7 +57,7 @@ def test_structured_values_use_json_kind_without_confusing_generic_element_types
     for field in fields.values():
         if isinstance(field.value, (dict, list)):
             assert field.kind == "json", field.name
-    assert fields["chat_llm_enable_thinking"].kind == "boolean"
+    assert fields["chat_llm_reasoning_effort"].kind == "string"
     assert fields["chat_llm_temperature"].kind == "number"
 
 

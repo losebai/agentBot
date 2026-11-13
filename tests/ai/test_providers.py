@@ -244,10 +244,10 @@ async def test_missing_terminal_is_failure(protocol):
 
 
 @pytest.mark.parametrize("protocol", ["openai-responses", "openai-chat"])
-def test_unsupported_thinking_is_not_silently_ignored(protocol):
+def test_reasoning_effort_is_supported_by_openai_protocols(protocol):
+    """推理强度通过供应商协议透传，不能再被旧的 thinking 开关吞掉。"""
     provider = PROVIDERS[protocol](ProviderTransport())
-    with pytest.raises(AiError, match="AI_OPTION_UNSUPPORTED"):
-        provider.validate_options(LlmRequestOptions(enable_thinking=False))
+    provider.validate_options(LlmRequestOptions(reasoning_effort="high"))
 
 
 async def test_transport_redaction_and_bounds():

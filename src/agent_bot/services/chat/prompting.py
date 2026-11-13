@@ -29,7 +29,6 @@ _RECENT_GROUP_CONTEXT_TEMPLATE = (
 )
 _CURRENT_USER_CONTEXT_TEMPLATE = "我是{name}\n{prompt}"
 _MAX_CURRENT_USER_NAME_UTF16_UNITS = 128
-_MAX_REQUEST_MESSAGES = 100
 _MAX_MESSAGE_CHARS = 32_000
 
 
@@ -126,7 +125,7 @@ class ChatPromptBuilder:
         recent_group_context: str | None = None,
         chat_context: ChatContext | None = None,
     ) -> list[ChatMessage]:
-        """固定系统与历史组成前缀，本轮可信状态置后，全部内容共用请求预算。"""
+        """固定系统与历史组成前缀，本轮状态置后，仅按配置字符预算裁切历史。"""
 
         messages = list(self._system_messages if system_messages is None else system_messages)
         if any(message.role != "system" for message in current_system_messages):
@@ -167,11 +166,9 @@ class ChatPromptBuilder:
             *messages, *memory_messages, *recent_group_messages,
             *current_system_messages, current_message,
         )
-        # 来源在路由层注入；此处共用同一格式器预留真实开销，避免填满后再追加成101条。
+        # 来源在路由层注入；此处共用同一格式器预留包装和安全说明的真实字符开销。
         budget_messages = format_qq_context(fixed_messages, chat_context)
         # 系统、来源、压缩记忆、群背景和当前请求完整保留，不能靠删历史掩盖固定内容超限。
-        if len(budget_messages) > _MAX_REQUEST_MESSAGES:
-            raise PromptTooLongError("fixed prompt cannot exceed 100 messages")
         if any(len(message.content) > _MAX_MESSAGE_CHARS for message in budget_messages):
             raise PromptTooLongError("fixed prompt message cannot exceed 32000 characters")
         fixed_chars = sum(len(message.content) for message in budget_messages)
@@ -180,11 +177,8 @@ class ChatPromptBuilder:
                 f"fixed prompt cannot exceed {self._max_context_chars} characters"
             )
 
-        history_budget = _MAX_REQUEST_MESSAGES - len(budget_messages)
-        history = (
-            [_bounded_history_message(message) for message in history_messages[-history_budget:]]
-            if history_budget else []
-        )
+        # 历史窗口由会话策略控制，不再按固定消息数逐轮滑动，以保留可缓存的历史前缀。
+        history = [_bounded_history_message(message) for message in history_messages]
         history_chars = sum(len(message.content) for message in history)
         start = 0
         # 日志允许独立、连续的助手事件，逐条移除最旧消息，不补造用户或要求配对。

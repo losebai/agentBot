@@ -35,7 +35,8 @@ async def test_queue_records_original_user_time_before_generation_and_skips_synt
         config_provider=lambda: config,
         chat_service_provider=lambda: chat, runtime_lease=lease, tool_session_provider=lease,
         bot_provider=lambda _: None, reply_composer=None, reply_gateway=None,
-        operation_store_provider=lambda: None, image_submitter=AsyncMock(),
+        operation_store_provider=lambda: SimpleNamespace(completed=AsyncMock(return_value=None)),
+        image_submitter=AsyncMock(),
         workflow_service_provider=lambda: None, receive_queued=receive, finish_received=finish,
     )
     values = dict(jobId="job", requestId="request", createdAt=10, sessionId="s",

@@ -6,7 +6,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 from agent_bot.ai.call_origin import automatic_decision_scope
 from agent_bot.ai.call_records import json_value, sanitize_context
@@ -33,6 +33,7 @@ _RULES = (
     '不能推测成功方法。人格演变不能证明某种习惯适用于所有人。'
     '收录时提炼通用知识，不复制私人细节，不修改或删除已有知识。'
     '只返回JSON，拒绝格式为 {"allow":false,"reason":"原因"}；'
+    '拒绝收录时不要附带knowledge或evidence_excerpt字段。'
     '允许格式为 {"allow":true,"reason":"原因","evidence_excerpt":"资料逐字片段",'
     '"knowledge":{"title":"标题","content":"正文","tags":["主题"]}}。'
     'reason最多200字，evidence_excerpt最多500字，正文最多4000字。'
@@ -40,23 +41,29 @@ _RULES = (
 
 
 class Admission(AiModel):
-    """固定准入契约，拒绝与许可不能同时携带相反结果。"""
+    """固定准入契约，拒绝时忽略多余摘录，但不能携带待写入知识。"""
 
     allow: StrictBool
     reason: str = Field(min_length=1, max_length=200)
     knowledge: KnowledgeCreate | None = None
     evidence_excerpt: str = Field(default='', max_length=500)
 
+    @field_validator('evidence_excerpt')
+    @classmethod
+    def rejection_excerpt(cls, value: str, info) -> str:
+        """显式拒绝时清除已通过类型与长度校验的摘录，不修改不可变契约对象。"""
+        return '' if info.data.get('allow') is False else value
+
     @model_validator(mode='after')
     def consistent(self):
-        """允许必须有可核对的来源；拒绝不允许偷偷附带知识写入。"""
+        """允许仍严格核对来源；拒绝的摘录不参与准入或写库，直接清除。"""
         if not self.reason.strip():
             raise ValueError('empty reason')
         if self.allow:
             if (self.knowledge is None or not self.evidence_excerpt.strip()
                     or len(self.knowledge.content) > 4000):
                 raise ValueError('admission requires bounded knowledge and evidence')
-        elif self.knowledge is not None or self.evidence_excerpt:
+        elif self.knowledge is not None:
             raise ValueError('rejection cannot contain knowledge')
         return self
 

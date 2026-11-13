@@ -2,6 +2,7 @@
 
 import copy
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -14,27 +15,39 @@ from agent_bot.agent.tools.host import HostTools
 from agent_bot.ai.errors import AiError
 from agent_bot.database_pool import finish_database_write
 from agent_bot.integrations.mcp import ChatMcpServer
+from agent_bot.jobs.contracts import JobRecord
 from agent_bot.jobs.prompting import delivery_context
-from agent_bot.models import ChatContext
+from agent_bot.models import ChatContext, ChatMessage
 from agent_bot.services.bot_config_tools import BotConfigTools
 from agent_bot.services.chat_tools import ChatToolContext, build_chat_tool_registry
+from agent_bot.services.multi_reply import PLAIN_REPLY_PROMPT, build_multi_reply_prompt
+from agent_bot.services.tool_images import capture_tool_images
+from agent_bot.services.tool_operations import JobResultEffect
 from agent_bot.services.tool_sessions import ToolSessionStore
 from agent_bot.state import AccessPolicy
 
-# 无现场附件/群成员/真人记忆来源的定时任务只开放可独立恢复的工具。
-SCHEDULED_TOOLS = frozenset({
-    "read_url", "knowledge_search", "bot_config_get", "bot_config_update", "ls", "bash",
-})
+ToolContextFactory = Callable[[JobRecord, frozenset[str]], Awaitable[ChatToolContext]]
+CompletionHandler = Callable[[JobRecord, ChatToolContext, str], Awaitable[str]]
 
 
 class JobAgentExecutor:
     """主进程和独立 worker 共用执行器；每次工具调用重新核对权威配置和租约。"""
 
-    def __init__(self, agent_service, store, settings):
+    def __init__(self, agent_service, store, settings, *,
+                 context_factory: ToolContextFactory | None = None):
         """依赖共享客户端；复制服务视图而不改动聊天中的运行时实例。"""
         self.agent = agent_service
         self.store = store
         self.settings = settings
+        self.context_factory = context_factory
+        self.completion_handler: CompletionHandler | None = None
+
+    def bind_context_factory(
+        self, factory: ToolContextFactory, handler: CompletionHandler,
+    ) -> None:
+        """QQ 队列就绪后绑定实时会话依赖，热刷新时为新执行器重新绑定。"""
+        self.context_factory = factory
+        self.completion_handler = handler
 
     async def authorize(self, job):
         """决策前和工具调用前均核对权威配置、原始身份和持久租约。"""
@@ -63,12 +76,18 @@ class JobAgentExecutor:
         request = AgentRequest(
             agent_code=job.agent_code, model=None if job.agent_code else job.model,
             role_snapshot=job.system_prompt, interaction=False,
-            messages=(delivery_context(job),),
+            messages=(delivery_context(job), ChatMessage(
+                role="system", content=(build_multi_reply_prompt(stored.config)
+                                        if stored.config.chat_multi_reply_enabled
+                                        else PLAIN_REPLY_PROMPT),
+            )),
             prompt=job.prompt, session_id=job.session_id, request_id=f"ai-job-{job.id}",
             timeout_seconds=120,
         )
         snapshot = await self.agent.catalog.snapshot(request)
-        tools = set(saved.tools) & SCHEDULED_TOOLS
+        # 与普通 Agent 相同，工具由创建时授权、当前角色及入口权限共同决定。
+        # 不另设定时工具名单；缺少依赖时由原工具返回明确错误，不静默换模型。
+        tools = set(saved.tools)
         if snapshot.agent:
             tools &= set(snapshot.agent.tools)
         if job.sender_id not in stored.config.superusers:
@@ -83,12 +102,14 @@ class JobAgentExecutor:
         tokens = ToolSessionStore(ttl_seconds=120, max_sessions=1)
         server = ChatMcpServer(store=tokens, registry=build_chat_tool_registry(),
                                allowed_hosts=["localhost"])
-        context = ChatToolContext(
-            session_id=job.session_id, user_id=job.sender_id,
-            bot_user_id=job.bot_id, allowed_tools=frozenset(tools),
-            chat_context=ChatContext(botId=job.bot_id, senderId=job.sender_id,
-                                     scene=job.scene, groupId=job.group_id),
-            deadline_at=time.monotonic() + 120,
+        context = await self.context_factory(job, frozenset(tools)) if self.context_factory else (
+            ChatToolContext(
+                session_id=job.session_id, user_id=job.sender_id,
+                bot_user_id=job.bot_id, allowed_tools=frozenset(tools),
+                chat_context=ChatContext(botId=job.bot_id, senderId=job.sender_id,
+                                         scene=job.scene, groupId=job.group_id),
+                deadline_at=time.monotonic() + 120,
+            )
         )
         live = SimpleNamespace(config=stored.config, revision=stored.revision)
         config_tools = BotConfigTools(SettingsService(self.settings, live))
@@ -114,10 +135,7 @@ class JobAgentExecutor:
         agent.tool_runtime = runtime
         runtime.chat_bridge = bridge
         runtime.host_tools = HostTools(lambda: live.config.superusers)
-        # 现场媒体、发送附件、群成员与记忆来源不属于可恢复的定时执行上下文。
-        runtime.bilibili_tools = runtime.sticker_tools = None
-        runtime.admin_media_tools = runtime.job_tools = None
-        runtime.material_store = runtime.media_store = None
+        # 继续使用当前 Agent 的适配器和资源，仅将聊天桥替换成新签发的任务令牌。
 
         original_catalog = self.agent.catalog
 
@@ -155,9 +173,11 @@ class JobAgentExecutor:
                     """当前角色撤销的工具和远程服务也不得继续使用。"""
                     await bridge.context(authority)
                     current = await agent.catalog.snapshot(request)
-                    if current.agent and call.name in SCHEDULED_TOOLS:
-                        if call.name not in current.agent.tools:
-                            raise AiError("JOB_EXECUTION_UNAUTHORIZED", status_code=403)
+                    definition = next(item for item in bound.definitions if item.name == call.name)
+                    # 远程工具由服务绑定和白名单授权，不要求重复登记到本地工具列表。
+                    if (definition.source != "mcp" and current.agent
+                            and call.name not in current.agent.tools):
+                        raise AiError("JOB_EXECUTION_UNAUTHORIZED", status_code=403)
                     if not current.agent and not mcps <= set(live.config.chat_mcp_services):
                         raise AiError("JOB_EXECUTION_UNAUTHORIZED", status_code=403)
                     # 已建立连接不能在目录编辑后继续使用旧地址、凭据或白名单。
@@ -182,6 +202,20 @@ class JobAgentExecutor:
             self.agent.active += 1
             agent.active = 0
             try:
-                return await agent.complete(request, authority)
+                if context.operation_store is not None and context.job_id is not None:
+                    saved_result = await context.operation_store.completed(context.job_id,
+                                                                           "job_result")
+                    if isinstance(saved_result, JobResultEffect):
+                        return SimpleNamespace(content=saved_result.content)
+                with capture_tool_images():
+                    if (context.workflow_collector is not None
+                            and context.workflow_collector.queued_task_id is not None):
+                        # 提交回执跨租约恢复后，不再调用模型或重复提交已成功的图片任务。
+                        content = "绘图任务已提交"
+                    else:
+                        content = (await agent.complete(request, authority)).content
+                    if self.completion_handler is not None:
+                        content = await self.completion_handler(job, context, content)
+                    return SimpleNamespace(content=content)
             finally:
                 self.agent.active -= 1

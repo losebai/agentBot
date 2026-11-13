@@ -12,6 +12,7 @@ import pytest
 from agent_bot.ai.call_origin import automatic_decision_scope
 from agent_bot.ai.errors import AiError
 from agent_bot.models import ChatMessage
+from agent_bot.services.llm_timing import timing_scope
 from ai.test_providers import ByteStream, call, response, stream_body
 
 
@@ -183,8 +184,8 @@ async def test_upstream_failure_retries_three_times_then_raises(
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses", "ollama"])
-async def test_langchain_stream_closes_on_consumer_disconnect(protocol):
-    """消费者提前停止时关闭供应商流，而不是继续读取和执行。"""
+async def test_langchain_stream_closes_on_consumer_disconnect(protocol, caplog):
+    """消费者提前停止时关闭供应商流，计时应记为取消而非上游故障。"""
     from agent_bot.ai.providers.langchain import LangChainProvider
 
     raw = ByteStream(stream_body(protocol))
@@ -195,6 +196,10 @@ async def test_langchain_stream_closes_on_consumer_disconnect(protocol):
         async with aclosing(provider.stream(call(protocol))) as events:
             assert (await anext(events)).content == "你"
         assert raw.closed
+        streams = [record.llm_timing for record in caplog.records
+                   if hasattr(record, "llm_timing")
+                   and record.llm_timing["stage"] == "model_response_stream"]
+        assert len(streams) == 1 and streams[0]["status"] == "cancelled"
     finally:
         await provider.aclose()
 
@@ -202,9 +207,9 @@ async def test_langchain_stream_closes_on_consumer_disconnect(protocol):
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses", "ollama"])
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_model_succeeds_on_last_retry_without_changing_payload(
-    protocol: str, streaming: bool, monkeypatch: pytest.MonkeyPatch,
+    protocol: str, streaming: bool, monkeypatch: pytest.MonkeyPatch, caplog,
 ) -> None:
-    """普通和Agent流式模型均可在第三次重试恢复，正文与模型保持同一快照。"""
+    """重试恢复沿用同一快照，失败次数与退避可关联执行标识且不泄露正文。"""
     from agent_bot.ai.providers.langchain import LangChainProvider
 
     monkeypatch.setattr("agent_bot.ai.providers.langchain_http.sleep", AsyncMock())
@@ -221,12 +226,23 @@ async def test_model_succeeds_on_last_retry_without_changing_payload(
 
     provider = LangChainProvider(protocol, transport=httpx.MockTransport(handle))
     try:
-        if streaming:
-            events = [event async for event in provider.stream(call(protocol))]
-            assert any(event.content for event in events)
-        else:
-            assert (await provider.complete(call(protocol))).content == "你好\n\n世界"
+        with timing_scope("retry-execution"):
+            if streaming:
+                events = [event async for event in provider.stream(call(protocol))]
+                assert any(event.content for event in events)
+            else:
+                assert (await provider.complete(call(protocol))).content == "你好\n\n世界"
         assert len(payloads) == 4 and all(payload == payloads[0] for payload in payloads)
+        timings = [record.llm_timing for record in caplog.records
+                   if hasattr(record, "llm_timing")]
+        attempts = [item for item in timings if item["stage"] == "model_http_attempt"]
+        backoffs = [item for item in timings if item["stage"] == "model_http_backoff"]
+        assert [item["attempt"] for item in attempts] == [1, 2, 3, 4]
+        assert [item["http_status"] for item in attempts] == [503, 503, 503, 200]
+        assert [item["status"] for item in attempts] == ["rejected"] * 3 + ["completed"]
+        assert [item["attempt"] for item in backoffs] == [1, 2, 3]
+        assert all(item["request_id"] == "retry-execution" for item in timings)
+        assert "private upstream detail" not in caplog.text
     finally:
         await provider.aclose()
 
@@ -253,7 +269,7 @@ async def test_model_permanent_rejection_does_not_retry(status: int) -> None:
 
 
 async def test_model_connection_failure_uses_same_retry_budget(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog,
 ) -> None:
     """连接尚未建立时也允许三次重试，不能交给SDK另起一轮重试。"""
     from agent_bot.ai.providers.langchain import LangChainProvider
@@ -272,6 +288,11 @@ async def test_model_connection_failure_uses_same_retry_budget(
     try:
         assert (await provider.complete(call("openai-chat"))).content == "你好\n\n世界"
         assert len(requests) == 4
+        attempts = [record.llm_timing for record in caplog.records
+                    if hasattr(record, "llm_timing")
+                    and record.llm_timing["stage"] == "model_http_attempt"]
+        assert [item.get("error_type") for item in attempts] == ["ConnectError"] * 3 + [None]
+        assert "private host" not in caplog.text
     finally:
         await provider.aclose()
 
@@ -337,8 +358,8 @@ async def test_cancelling_model_backoff_stops_retries(monkeypatch: pytest.Monkey
         await provider.aclose()
 
 
-async def test_model_stream_failure_after_text_does_not_repeat_request() -> None:
-    """上游已经返回正文后中断不能重放请求，以免重复正文或产生另一批工具调用。"""
+async def test_model_stream_failure_after_text_does_not_repeat_request(caplog) -> None:
+    """正文后断流只记录失败，不能重放请求而重复正文或产生另一批工具调用。"""
     from agent_bot.ai.providers.langchain import LangChainProvider
 
     class InterruptedStream(httpx.AsyncByteStream):
@@ -366,5 +387,60 @@ async def test_model_stream_failure_after_text_does_not_repeat_request() -> None
             async for event in provider.stream(call("openai-chat")):
                 received.append(event.content)
         assert "".join(received) == "部分正文" and len(requests) == 1
+        streams = [record.llm_timing for record in caplog.records
+                   if hasattr(record, "llm_timing")
+                   and record.llm_timing["stage"] == "model_response_stream"]
+        assert len(streams) == 1 and streams[0]["status"] == "failed"
+    finally:
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("protocol", ["openai-responses", "openai-chat", "ollama"])
+async def test_terminal_frame_finishes_without_waiting_for_http_eof(protocol: str, caplog) -> None:
+    """终态已包含结果和用量，HTTP 尾部不关闭不能拖慢请求或变成模型超时。"""
+    from agent_bot.ai.providers.langchain import LangChainProvider
+
+    class OpenTailStream(httpx.AsyncByteStream):
+        """提供真实协议终态，之后保持连接以检测多余的读取。"""
+
+        tail_read = False
+        closed = False
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            """NDJSON 显式换行，避免把未分帧内容误当作已完成的终态。"""
+            yield stream_body(protocol) + (b"\n" if protocol == "ollama" else b"")
+            self.tail_read = True
+            await asyncio.Event().wait()
+
+        async def aclose(self) -> None:
+            """验证提前结束时确实归还原始响应。"""
+            self.closed = True
+
+    body = OpenTailStream()
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """所有协议只允许发起一次内存请求。"""
+        requests.append(request)
+        return httpx.Response(200, stream=body)
+
+    provider = LangChainProvider(protocol, transport=httpx.MockTransport(handle))
+
+    async def consume():
+        """真实 SDK 应交付完整结果，不需要释放模拟的 HTTP 尾部。"""
+        with timing_scope("terminal-execution"):
+            return [event async for event in provider.stream(call(protocol))]
+
+    try:
+        events = await asyncio.wait_for(consume(), timeout=2)
+        assert events[-1].kind == "done"
+        assert "".join(event.content for event in events if event.kind == "content") == "你好"
+        assert not body.tail_read and body.closed and len(requests) == 1
+        streams = [record.llm_timing for record in caplog.records
+                   if hasattr(record, "llm_timing")
+                   and record.llm_timing["stage"] == "model_response_stream"]
+        assert len(streams) == 1
+        assert streams[0]["request_id"] == "terminal-execution"
+        assert streams[0]["status"] == "completed"
     finally:
         await provider.aclose()

@@ -26,6 +26,7 @@ from agent_bot.ai.errors import AiError
 from agent_bot.ai.model_discovery import discover_models
 from agent_bot.ai.providers.base import TextProvider, require_text
 from agent_bot.ai.sessions import AiSessionStore
+from agent_bot.services.llm_timing import timing_scope
 from agent_bot.services.request_deadline import remaining_timeout, request_deadline
 
 logger = logging.getLogger(__name__)
@@ -161,7 +162,7 @@ class AiService:
         """执行普通文本调用；有固定输出契约时在成功归档前验证，不重试模型。"""
         started, execution_id = time.monotonic(), uuid.uuid4().hex
         async with self._slot():
-            with request_deadline(request.timeout_seconds):
+            with request_deadline(request.timeout_seconds), timing_scope(execution_id):
                 result: ProviderResult | None = None
                 try:
 
@@ -227,12 +228,13 @@ class AiService:
                 )
 
     async def stream(self, request: TextRequest):
+        """逐块交付文本并关联传输计时，取消和终态仍保留独立归档边界。"""
         started, execution_id = time.monotonic(), uuid.uuid4().hex
         parts, size, terminal = [], 0, False
         model, stats = request.model, TokenUsage()
         try:
             async with self._slot():
-                with request_deadline(request.timeout_seconds):
+                with request_deadline(request.timeout_seconds), timing_scope(execution_id):
                     try:
                         timeout = remaining_timeout(request.timeout_seconds)
                         provider, call = await asyncio.wait_for(self._prepare(request), timeout)

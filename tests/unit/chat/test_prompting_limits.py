@@ -1,4 +1,4 @@
-"""验证模型请求的字符和消息上限，不裁切当前输入或受信任系统内容。"""
+"""验证模型请求的字符预算和稳定历史前缀，不裁切当前输入或受信任系统内容。"""
 
 import pytest
 
@@ -105,12 +105,14 @@ def test_fixed_memory_group_system_and_current_are_preserved_when_history_is_rem
     assert sum(len(message.content) for message in actual) <= 120000
 
 
-def test_changing_background_and_sender_preserves_system_and_history_prefix():
-    """两轮背景与发言人变化后，已有历史仍是完全相同的模型请求前缀。"""
+@pytest.mark.parametrize("history_turns", [1, 100, 500])
+def test_changing_background_and_sender_preserves_system_and_history_prefix(history_turns):
+    """短长历史均完整进入预算内请求，追加一轮和改变背景不会挤掉原前缀。"""
     builder = ChatPromptBuilder(system_prompt="系统规则", max_input_chars=100)
-    history = (
-        ChatMessage(role="user", content="旧问题", history_request_id="old"),
-        ChatMessage(role="assistant", content="旧回答", history_request_id="old"),
+    history = tuple(
+        ChatMessage(role=role, content=f"历史-{index}-{role}", history_request_id=f"old-{index}")
+        for index in range(history_turns)
+        for role in ("user", "assistant")
     )
     first_qq = ChatContext(scene="group", groupId="20001", senderId="10001")
     first = format_qq_context(builder.messages(
@@ -127,17 +129,23 @@ def test_changing_background_and_sender_preserves_system_and_history_prefix():
         recent_group_context="成员乙：晚上好", chat_context=second_qq,
     ), second_qq)
 
-    assert first[:3] == second[:3]
-    assert second[1:5] == history + added
+    prefix_size = 1 + len(history)
+    assert first[:prefix_size] == second[:prefix_size]
+    assert tuple(first[1:prefix_size]) == history
+    assert tuple(second[1:prefix_size + len(added)]) == history + added
     for messages, memory, group, assistant_count in (
-        (first, "旧摘要", "成员甲：早上好", 1), (second, "新摘要", "成员乙：晚上好", 2),
+        (first, "旧摘要", "成员甲：早上好", history_turns),
+        (second, "新摘要", "成员乙：晚上好", history_turns + 1),
     ):
+        assert len(messages) == assistant_count * 2 + 4
         assert memory in messages[-3].content and group in messages[-2].content
         assert all(message.role == "user" for message in messages[-3:])
         # 助手消息均来自已发生的历史，不为背景资料生成虚构确认。
         assert sum(message.role == "assistant" for message in messages) == assistant_count
         TextRequest(model="text", session_id="s", request_id="r", prompt=messages[-1].content,
                     messages=messages)
+        AgentRequest(session_id="s", request_id="r", prompt=messages[-1].content,
+                     messages=messages)
 
 
 def test_disabling_history_omits_memory_but_keeps_group_background():
@@ -199,8 +207,8 @@ def test_fixed_message_over_individual_limit_is_rejected_without_truncation(over
         builder.messages(current, conversation_context=context, recent_group_context=group)
 
 
-def test_history_message_count_allows_consecutive_assistants_and_keeps_latest_99():
-    """独立助手事件按消息裁切，99 条历史加当前用户正好满足 100 条协议上限。"""
+def test_history_with_consecutive_assistants_is_not_trimmed_by_message_count():
+    """独立助手事件超过百条时也完整保留，只有字符预算不足才裁切旧历史。"""
     builder = ChatPromptBuilder(system_prompt="", max_input_chars=32000)
     context = ConversationContext(memory="", messages=tuple(
         ChatMessage(role="assistant", content=f"通知-{index}") for index in range(110)
@@ -208,23 +216,26 @@ def test_history_message_count_allows_consecutive_assistants_and_keeps_latest_99
 
     messages = builder.messages("当前问题", conversation_context=context)
 
-    assert len(messages) == 100
-    assert messages[0].content == "通知-11"
+    assert tuple(messages[:-1]) == context.messages
     assert all(message.role == "assistant" for message in messages[:-1])
     assert messages[-1] == ChatMessage(role="user", content="当前问题")
 
 
-def test_fixed_message_count_cannot_exceed_upstream_limit():
-    """固定消息已经超过 100 条时，不允许悄悄删除系统指令或返回无效请求。"""
+def test_fixed_messages_within_character_budget_are_not_limited_to_100():
+    """固定内容只按字符预算校验，不因消息超过百条而拒绝或删除系统指令。"""
     builder = ChatPromptBuilder(system_prompt="", max_input_chars=32000)
     systems = tuple(ChatMessage(role="system", content=f"系统-{index}") for index in range(100))
 
-    with pytest.raises(PromptTooLongError):
-        builder.messages("当前问题", system_messages=systems)
+    messages = builder.messages("当前问题", system_messages=systems)
+
+    assert tuple(messages[:-1]) == systems
+    assert messages[-1] == ChatMessage(role="user", content="当前问题")
+    TextRequest(model="text", session_id="s", request_id="r", prompt="当前问题", messages=messages)
+    AgentRequest(session_id="s", request_id="r", prompt="当前问题", messages=messages)
 
 
-def test_qq_source_is_reserved_before_trimming_history_message_count():
-    """来源说明新增系统消息也占预算，不能先填满100条再额外追加。"""
+def test_qq_source_does_not_displace_history_within_character_budget():
+    """来源说明增加系统消息时不按条数挤掉历史，长历史仍保留完整来源边界。"""
     builder = ChatPromptBuilder(system_prompt="", max_input_chars=32000)
     context = ConversationContext(memory="", messages=tuple(
         ChatMessage(role="assistant", content=f"通知-{index}", history_request_id=f"old-{index}")
@@ -233,9 +244,9 @@ def test_qq_source_is_reserved_before_trimming_history_message_count():
     qq = ChatContext(scene="group", groupId="20001", senderId="10001", senderName="bai")
     messages = builder.messages("当前问题", conversation_context=context, chat_context=qq)
     final = format_qq_context(messages, qq)
-    assert len(final) == 100
+    assert len(final) == 112
     assert final[0].content == GUARDRAIL
-    assert final[1].content == "通知-12"
+    assert final[1:-1] == context.messages
     assert final[-1].content.endswith("当前问题")
     assert len(context.messages) == 110
     AgentRequest(prompt="当前问题", session_id="s", request_id="r", messages=final)

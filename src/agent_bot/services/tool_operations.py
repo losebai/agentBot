@@ -7,6 +7,7 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 EffectToolName = Literal[
+    "job_result",
     "file_send",
     "outgoing_message",
     "image_generate",
@@ -85,6 +86,23 @@ class ImageTaskEffect(BaseModel):
     task_id: str = Field(min_length=1, max_length=128)
 
 
+class JobResultEffect(BaseModel):
+    """定时 Agent 已完成的投递结果，保留媒体及提醒元数据供 QQ 队列直接恢复。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal["job_result"] = "job_result"
+    content: str = Field(min_length=1, max_length=64000)
+    delivery: dict[str, object]
+
+    @model_validator(mode="after")
+    def validate_delivery(self) -> JobResultEffect:
+        """沿用队列的媒体与正文约束，延迟导入避免聊天服务装配循环依赖。"""
+        from agent_bot.services.conversation_queue import ConversationResult
+
+        ConversationResult.model_validate(self.delivery)
+        return self
+
+
 class SpeechEffect(BaseModel):
     """独立于本地文件寿命保存的已生成 WAV。"""
 
@@ -102,7 +120,8 @@ ToolEffect = Annotated[
     | VideoEffect
     | ImageTaskEffect
     | SpeechEffect
-    | DeliveryEffect,
+    | DeliveryEffect
+    | JobResultEffect,
     Field(discriminator="kind"),
 ]
 

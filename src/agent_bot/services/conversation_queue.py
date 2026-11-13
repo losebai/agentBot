@@ -1177,12 +1177,13 @@ class ConversationQueue:
             logger.error("对话队列任务异常结束：error=%s", type(error).__name__)
 
     def _is_retryable(self, exc: Exception) -> bool:
-        """模型临时故障已在请求层重试，队列只重试其他业务、平台及存储异常。"""
+        """模型与表情检索耗尽原预算后不重跑整轮对话；投递及存储重试仍保留进度。"""
 
         if is_chat_busy_error(exc):
             return False
         if isinstance(exc, ChatAiError) and exc.error_code in {
             "AI_TIMEOUT", "AI_RATE_LIMITED", "AI_UPSTREAM_UNAVAILABLE", "AGENT_TIMEOUT",
+            "STICKER_TIMEOUT",
         }:
             return False
         if isinstance(exc, ChatMemoryStoreError):

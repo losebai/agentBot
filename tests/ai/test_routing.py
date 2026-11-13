@@ -198,7 +198,7 @@ async def test_model_guard_uses_local_catalog(catalog, ai_params, ai_database):
 
 @pytest.mark.parametrize("bot_id", [None, "90001"])
 async def test_qq_long_history_reserves_source_budget_before_agent_request(bot_id):
-    """关闭任务工具缺少botId时也能保留QQ来源，长历史不能生成101条请求。"""
+    """带或不带 botId 的长历史均完整穿过 Agent 路由，保留 QQ 来源且不改变存储。"""
     requests = []
 
     class Agent:
@@ -228,11 +228,12 @@ async def test_qq_long_history_reserves_source_budget_before_agent_request(bot_i
             ),
         )
         assert answer == "离线回答"
-        assert len(requests) == 1 and len(requests[0].messages) == 100
+        assert len(requests) == 1 and len(requests[0].messages) == 112
         assert requests[0].messages[0].role == "system"
         assert "QQ 消息来源字段" in requests[0].messages[0].content
         assert "对其他成员说的你不指向机器人" in requests[0].messages[0].content
         assert "不代他人提交绘图或其他任务" in requests[0].messages[0].content
+        assert tuple(requests[0].messages[1:-1]) == tuple(before)
         assert requests[0].messages[-2].content == "旧回答-54"
         assert not any("当前真实发言人" in message.content for message in requests[0].messages)
         assert requests[0].messages[-1].content.endswith("bai：当前问题")

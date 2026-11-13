@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING
 from nonebot import get_bots
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
 
+from agent_bot.agent.tools.host_contracts import HOST_TOOLS
+from agent_bot.agent.tools.policy import CHAT_TOOLS
 from agent_bot.ai.catalog import AiCatalog
+from agent_bot.ai.errors import AiError
 from agent_bot.config import RuntimeConfig
 from agent_bot.integrations.gpt_sovits import GptSoVitsClient
 from agent_bot.integrations.memory_vectors import MemoryVectorIndex
@@ -22,6 +25,7 @@ from agent_bot.integrations.onebot.memory_source import (
     queued_source_event_id,
 )
 from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
+from agent_bot.jobs.contracts import JobRecord
 from agent_bot.memory.contracts import QuotedMemorySource
 from agent_bot.memory.embeddings import EmbeddingClient
 from agent_bot.memory.retrieval import HybridMemorySearch
@@ -272,6 +276,48 @@ class ChatToolSessionManager:
             raise ConnectionError("OneBot is not connected")
         return bot
 
+    async def scheduled_context(
+        self, job: JobRecord, tools: frozenset[str],
+    ) -> ChatToolContext:
+        """为到期 Job 绑定当前 QQ 依赖，保留原身份但不伪造真人原话或素材库授权。"""
+        available = set(self._available_tools(group=job.scene == "group", user_id=job.sender_id))
+        if not (tools & (CHAT_TOOLS | HOST_TOOLS)) <= available:
+            raise AiError("AGENT_TOOL_UNAVAILABLE", status_code=503)
+        group_id = int(job.group_id) if job.group_id is not None else None
+        try:
+            bot = self.queued_bot(job.bot_id)
+        except ConnectionError:
+            # 普通文字和独立工具可在 QQ 离线时先执行；需要平台的工具仍在调用时明确失败。
+            bot = None
+        operation_id = f"ai-job-{job.id}"
+
+        async def group_member_provider() -> object:
+            """工具执行时重新查询原群，不能沿用创建时已过期的成员目录。"""
+            return await self._group_member_refresher(
+                self.queued_bot(job.bot_id), group_id,
+            ) if group_id is not None else []
+
+        context = ChatToolContext(
+            session_id=job.session_id, user_id=job.sender_id, bot_user_id=job.bot_id,
+            allowed_tools=tools, bot=bot, group_id=group_id,
+            chat_context=ChatContext(
+                botId=job.bot_id, senderId=job.sender_id, scene=job.scene, groupId=job.group_id,
+            ),
+            naraka_service=self._naraka_service_provider(),
+            group_member_provider=group_member_provider if group_id is not None else None,
+            workflow_service=self._workflow_service_provider(),
+            workflow_collector=WorkflowImageCollector(),
+            image_tasks=self._image_tasks_provider(),
+            material_store=self._material_store_provider(), file_sender=self._file_sender,
+            tts_service=self._tts_service_provider(), tts_collector=SpeechCollector(),
+            job_id=operation_id, operation_store=self._operation_store_provider(),
+            workflow_request_scope=workflow_input_scope(operation_id),
+            deadline_at=time.monotonic() + remaining_timeout(120),
+        )
+        context.memory_session = self._memory_session(context, request_id=operation_id)
+        await self._restore_queued_effects(context)
+        return context
+
     @asynccontextmanager
     async def open_queued_session(
         self,
@@ -357,26 +403,7 @@ class ChatToolSessionManager:
             request_id=job.request_id,
             quoted_source=job.memory_quoted_source if has_source else None,
         )
-        if context.operation_store is not None:
-            if "mention_member" in job.chat_tools:
-                saved = await context.operation_store.completed(job.job_id, "send_reply")
-                if saved is not None:
-                    await context.reply_collector.select(
-                        saved, job_id=job.job_id, store=context.operation_store,
-                    )
-                # 升级前 mention_member 已经发送的任务不得在恢复时再次发送。
-                previous = await context.operation_store.completed(job.job_id, "mention_member")
-                context.reply_collector.already_delivered = isinstance(previous, MentionEffect)
-            for tool in (
-                "image_generate",
-                "local_workflow_generate_image",
-                "local_workflow_generate_video",
-                "tts_generate",
-            ):
-                if tool in job.chat_tools:
-                    saved = await context.operation_store.completed(job.job_id, tool)
-                    if saved is not None:
-                        await context.restore_effect(saved)
+        await self._restore_queued_effects(context)
         async with store.open(context) as token:
             yield ChatToolSessionLease(
                 tools=job.chat_tools,
@@ -385,6 +412,30 @@ class ChatToolSessionManager:
                 speech_collector=speech_collector,
                 reply_collector=context.reply_collector,
             )
+
+    async def _restore_queued_effects(self, context: ChatToolContext) -> None:
+        """普通队列与定时任务复用持久回执，恢复时不重复生成媒体或登记冲突提醒。"""
+        operations, job_id = context.operation_store, context.job_id
+        if operations is not None and job_id is not None:
+            if "mention_member" in context.allowed_tools:
+                saved = await operations.completed(job_id, "send_reply")
+                if saved is not None:
+                    await context.reply_collector.select(
+                        saved, job_id=job_id, store=operations,
+                    )
+                # 升级前 mention_member 已经发送的任务不得在恢复时再次发送。
+                previous = await operations.completed(job_id, "mention_member")
+                context.reply_collector.already_delivered = isinstance(previous, MentionEffect)
+            for tool in (
+                "image_generate",
+                "local_workflow_generate_image",
+                "local_workflow_generate_video",
+                "tts_generate",
+            ):
+                if tool in context.allowed_tools:
+                    saved = await operations.completed(job_id, tool)
+                    if saved is not None:
+                        await context.restore_effect(saved)
 
     def _memory_session(
         self, context: ChatToolContext, *, source_text: str | None = None,

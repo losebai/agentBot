@@ -106,7 +106,7 @@ class ConfigProvider:
 async def prepare(agent_database, agent_params, seeded_model, job_store, job_clock,
                   before_update=None, *, scene="group", mention_target_id="10002",
                   role_snapshot="创建时角色与人格快照"):
-    """装配真实工具循环及持久投递目标，现场 @ 工具不得恢复到定时执行器。"""
+    """装配真实工具循环及持久投递目标，定时任务沿用角色已授权的工具。"""
     catalog = AgentCatalog(agent_params, connect=agent_database.connect)
     preset = await catalog.create_agent(AgentCreate(
         code="timed", name="定时角色", model_id=seeded_model[2].id,
@@ -138,7 +138,7 @@ async def prepare(agent_database, agent_params, seeded_model, job_store, job_clo
 async def test_due_agent_executes_configuration_tools_with_persisted_delivery_plan(
     agent_database, agent_params, seeded_model, job_store, job_clock, scene, target,
 ):
-    """真实工具与收尾轮均保留投递计划，收件人不改变原身份，也不开放现场 @ 工具。"""
+    """工具和收尾轮保留投递计划，收件人不改变原身份，授权工具不再被定时名单裁剪。"""
     job, service, settings, provider, agent, legacy = await prepare(
         agent_database, agent_params, seeded_model, job_store, job_clock,
         scene=scene, mention_target_id=target,
@@ -151,7 +151,7 @@ async def test_due_agent_executes_configuration_tools_with_persisted_delivery_pl
     assert provider.calls[0].messages[0].text.startswith("创建时角色与人格快照")
     assert len(provider.calls) == 3
     assert {tool.name for tool in provider.calls[0].tools} == {
-        "bot_config_get", "bot_config_update",
+        "bot_config_get", "bot_config_update", "mention_member",
     }
     assert provider.calls[-1].final_only and not provider.calls[-1].tools
     for call in provider.calls:
@@ -162,7 +162,6 @@ async def test_due_agent_executes_configuration_tools_with_persisted_delivery_pl
         assert next(message.text for message in call.messages if message.role == "user") == (
             "查询当前配置后关闭自动识别代发@指令"
         )
-        assert "mention_member" not in {tool.name for tool in call.tools}
         if scene == "group" and target is not None:
             assert f"群 10003 的原生 @ 目标 QQ {target}" in system.text
             assert "宿主会在发送第一段正文时自动附加" in system.text

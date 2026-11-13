@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import logging
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
@@ -30,14 +31,16 @@ from agent_bot.integrations.onebot.memory_source import (
 from agent_bot.integrations.onebot.outgoing import OutgoingRecorder
 from agent_bot.integrations.onebot.replies import OneBotReplyGateway
 from agent_bot.integrations.workflow_store import WorkflowNotFoundError
+from agent_bot.jobs.contracts import JobRecord
 from agent_bot.media.contracts import MediaOwner, MediaScope
 from agent_bot.model_guard import (
     ModelGuardUnavailableError,
     model_configuration_error_code,
 )
-from agent_bot.models import ChatMediaItem, ChatMediaResponse, ChatToolName
+from agent_bot.models import ChatContext, ChatMediaItem, ChatMediaResponse, ChatToolName
 from agent_bot.services.chat import ChatService
 from agent_bot.services.chat.errors import ChatRateLimitedError, is_chat_busy_error
+from agent_bot.services.chat_tools import ChatToolContext
 from agent_bot.services.conversation_queue import (
     ConversationDeliveryPausedError,
     ConversationJob,
@@ -67,6 +70,7 @@ from agent_bot.services.reply_text import clean_internal_reply_text, contradicts
 from agent_bot.services.tool_images import capture_tool_images, current_tool_images
 from agent_bot.services.tool_operations import (
     ImageEffect,
+    JobResultEffect,
     ReplyEffect,
     ToolOperationStore,
     VideoEffect,
@@ -146,6 +150,70 @@ class ConversationQueueProcessor:
         self._finish_received_callback = finish_received
         self._failure_recorder = failure_recorder
 
+    def _scheduled_parent(self, job: JobRecord) -> ConversationJob:
+        """使用持久 Job 身份构造队列父任务，不补造真人事件或输入附件。"""
+        return ConversationJob(
+            jobId=f"ai-job-{job.id}",
+            requestId=f"ai-job-{job.id}",
+            createdAt=time.time(),
+            sessionId=job.session_id,
+            botId=job.bot_id,
+            scene=job.scene,
+            groupId=job.group_id,
+            userId=job.sender_id,
+            prompt=job.prompt,
+            user=job.sender_id,
+            chatContext=ChatContext(
+                botId=job.bot_id,
+                scene=job.scene,
+                groupId=job.group_id,
+                senderId=job.sender_id,
+            ),
+            mentionTargetId=job.mention_target_id,
+        )
+
+    async def submit_scheduled_image(
+        self, job: JobRecord, request: WorkflowImageRequest | None, start_reply: str,
+        *, prompt: str | None = None,
+    ) -> str:
+        """定时 Agent 与普通聊天共用工作流和直接生图队列，先发送开画答复。"""
+        parent = self._scheduled_parent(job)
+        if prompt is not None:
+            parent = parent.model_copy(update={"prompt": prompt})
+        # 定时任务不在真实事件上下文中，显式创建出站作用域才能让记录器绑定原群。
+        async with self._delivery_scope(parent, "scheduled-image"):
+            return await self._submit_image(parent, request, start_reply=start_reply)
+
+    async def save_scheduled_result(
+        self, job: JobRecord, context: ChatToolContext, content: str,
+    ) -> str:
+        """先持久保存完整媒体及回复元数据，再让 Job 进入可投递成功态。"""
+        parent = self._scheduled_parent(job)
+        result = await self._collected_reply_result(
+            parent, content, tuple(sorted(context.allowed_tools)),
+            context.workflow_collector, context.tts_collector, context.reply_collector,
+            self._config_provider(),
+        )
+        if current_tool_images():
+            result = ConversationResult.model_validate(result.model_copy(update={
+                "tool_images": current_tool_images(),
+            }).model_dump(by_alias=True))
+        saved = JobResultEffect(
+            content=("绘图任务已提交" if result.kind == "IMAGE_QUEUED"
+                     else content or "工具结果已生成"),
+            delivery=result.model_dump(by_alias=True),
+        )
+        store = self._operation_store_provider()
+        signature = hashlib.sha256(parent.request_id.encode()).hexdigest()
+        previous = await store.begin(parent.job_id, "job_result", signature)
+        if previous is None:
+            await store.complete(parent.job_id, "job_result", signature, saved)
+        elif isinstance(previous, JobResultEffect):
+            saved = previous
+        else:
+            raise ChatAiProtocolError("scheduled job result is invalid")
+        return saved.content
+
     @asynccontextmanager
     async def _delivery_scope(self, job: ConversationJob, key: str):
         """每个持久投递片段使用稳定键，后台任务保留提交时的会话代际。"""
@@ -220,6 +288,9 @@ class ConversationQueueProcessor:
             if (execution := active_image_task.get()) is not None:
                 await execution.check_cancelled()
             if job.ai_job_reply is not None:
+                saved = await self._operation_store_provider().completed(job.job_id, "job_result")
+                if isinstance(saved, JobResultEffect):
+                    return ConversationResult.model_validate(saved.delivery)
                 # 已生成的任务也先走回复格式校验，确保持久化正文与发送分段相同。
                 text = job.ai_job_reply.text
                 if not reply_config.chat_multi_reply_enabled:
@@ -329,138 +400,148 @@ class ConversationQueueProcessor:
                             raise
                     else:
                         raise
-            if collector is not None and collector.queued_task_id is not None:
-                return await self._queued_image_result(job)
-            images = tuple(
-                {
-                    "mimeType": image.media_type,
-                    "data": base64.b64encode(image.data).decode("ascii"),
-                }
-                for image in collector.images[:1]
-            ) if collector is not None else ()
-            if images:
-                return ConversationResult(
-                    kind="WORKFLOW_IMAGES", workflowImages=images, workflowDeliveryVersion=2,
-                )
-            collected_speech = (
-                speech_collector.speech if speech_collector is not None else None
+            return await self._collected_reply_result(
+                job, answer, tools, collector, speech_collector, reply_collector, reply_config,
             )
-            if collected_speech is not None:
-                speech = collected_speech.speech
-                audio = collected_speech.audio
-                if audio is None:
-                    if speech is None:
-                        raise ChatAiProtocolError("tts audio artifact is missing")
-                    audio = await asyncio.to_thread(speech.path.read_bytes)
-                if (
-                    (speech is not None and (
-                        speech.media_type != "audio/wav" or len(audio) != speech.bytes
-                    ))
-                    or len(audio) > 10_485_760
-                    or len(audio) < 12
-                    or not audio.startswith(b"RIFF")
-                    or audio[8:12] != b"WAVE"
-                ):
-                    raise ChatAiProtocolError("tts audio artifact is invalid")
-                return ConversationResult(
-                    kind="MEDIA",
-                    media=ChatMediaResponse(
-                        text=collected_speech.text,
-                        items=(
-                            ChatMediaItem(
-                                type="AUDIO",
-                                mimeType="audio/wav",
-                                data=base64.b64encode(audio).decode("ascii"),
-                            ),
+
+    async def _collected_reply_result(
+        self, job: ConversationJob, answer: str | None, tools: Sequence[str],
+        collector: Any, speech_collector: Any, reply_collector: Any, reply_config: RuntimeConfig,
+    ) -> ConversationResult:
+        """普通聊天与定时 Agent 统一解析已收集的图片、语音、提醒目标和最终正文。"""
+        multi_reply = reply_config.chat_multi_reply_enabled and not job.laya_decision
+        if collector is not None and collector.queued_task_id is not None:
+            return await self._queued_image_result(job)
+        images = tuple(
+            {
+                "mimeType": image.media_type,
+                "data": base64.b64encode(image.data).decode("ascii"),
+            }
+            for image in collector.images[:1]
+        ) if collector is not None else ()
+        if images:
+            return ConversationResult(
+                kind="WORKFLOW_IMAGES", workflowImages=images, workflowDeliveryVersion=2,
+            )
+        collected_speech = (
+            speech_collector.speech if speech_collector is not None else None
+        )
+        if collected_speech is not None:
+            speech = collected_speech.speech
+            audio = collected_speech.audio
+            if audio is None:
+                if speech is None:
+                    raise ChatAiProtocolError("tts audio artifact is missing")
+                audio = await asyncio.to_thread(speech.path.read_bytes)
+            if (
+                (speech is not None and (
+                    speech.media_type != "audio/wav" or len(audio) != speech.bytes
+                ))
+                or len(audio) > 10_485_760
+                or len(audio) < 12
+                or not audio.startswith(b"RIFF")
+                or audio[8:12] != b"WAVE"
+            ):
+                raise ChatAiProtocolError("tts audio artifact is invalid")
+            return ConversationResult(
+                kind="MEDIA",
+                media=ChatMediaResponse(
+                    text=collected_speech.text,
+                    items=(
+                        ChatMediaItem(
+                            type="AUDIO",
+                            mimeType="audio/wav",
+                            data=base64.b64encode(audio).decode("ascii"),
                         ),
                     ),
-                )
+                ),
+            )
 
-            config = self._config_provider()
-            max_reply_chars = self._reply_limit(job, config.chat_max_reply_chars)
-            if job.laya_decision:
-                if answer is None:
-                    raise ChatAiProtocolError("Laya decision report is empty")
-                generated = generated_reply_from_model(answer, job.request_id)
-                return ConversationResult(
-                    kind="TEXT",
-                    reply=PersistedGeneratedReply.model_validate(generated.model_dump(by_alias=True)),
-                    deliveryParts=tuple(split_reply(
-                        generated.text, chunk_chars=config.chat_chunk_chars,
-                        max_reply_chars=len(generated.text),
-                    )),
-                )
-            if not answer and current_tool_images():
-                return ConversationResult(kind="TOOL_IMAGES", toolImages=current_tool_images())
-            if multi_reply:
-                if reply_collector is not None and reply_collector.already_delivered:
-                    return ConversationResult(kind="SILENT")
-                if answer is None:
-                    raise ChatAiProtocolError("多条回复正文不能为空")
-                return self._multi_reply_result(job, answer, reply_config, tools, reply_collector)
+        config = self._config_provider()
+        max_reply_chars = self._reply_limit(job, config.chat_max_reply_chars)
+        if job.laya_decision:
+            if answer is None:
+                raise ChatAiProtocolError("Laya decision report is empty")
+            generated = generated_reply_from_model(answer, job.request_id)
+            return ConversationResult(
+                kind="TEXT",
+                reply=PersistedGeneratedReply.model_validate(generated.model_dump(by_alias=True)),
+                deliveryParts=tuple(split_reply(
+                    generated.text, chunk_chars=config.chat_chunk_chars,
+                    max_reply_chars=len(generated.text),
+                )),
+            )
+        if not answer and current_tool_images():
+            return ConversationResult(kind="TOOL_IMAGES", toolImages=current_tool_images())
+        if multi_reply:
+            if reply_collector is not None and reply_collector.already_delivered:
+                return ConversationResult(kind="SILENT")
+            if answer is None:
+                raise ChatAiProtocolError("多条回复正文不能为空")
+            return self._multi_reply_result(job, answer, reply_config, tools, reply_collector)
+        if answer is not None:
+            # 必须在解码和清理正文前识别明确沉默，不能把空白或被清空的非法标记当作成功。
+            if is_silent_reply(answer):
+                return ConversationResult(kind="SILENT")
+            # 先解码消息 JSON 及已确认的单字段包装，再按正文决定长度与投递形式。
+            answer = clean_internal_reply_text(join_reply_array(answer))
+        # 普通聊天超过文字上限改为完整文件；自动发言继续遵循专用长度上限。
+        if (
+            answer is not None and job.auto_speak_max_reply_chars is None
+            and len(answer.strip()) > max_reply_chars
+        ):
+            generated = generated_reply_from_model(answer, job.request_id, as_file=True)
+            selected = reply_collector.reply if reply_collector is not None else None
+            if reply_collector is not None and reply_collector.already_delivered:
+                return ConversationResult(kind="SILENT")
+            return ConversationResult(
+                kind="TOOL_REPLY" if tools else "TEXT", replyAsFile=True,
+                reply=PersistedGeneratedReply.model_validate(generated.model_dump(by_alias=True)),
+                deliveryParts=(generated.text,),
+                mentionTargetId=(
+                    str(selected.target_user_id)
+                    if selected is not None and selected.target_user_id is not None
+                    else job.mention_target_id
+                ) if tools else None,
+            )
+        if tools:
+            selected = reply_collector.reply if reply_collector is not None else None
+            if reply_collector is not None and reply_collector.already_delivered:
+                return ConversationResult(kind="SILENT")
             if answer is not None:
-                # 必须在解码和清理正文前识别明确沉默，不能把空白或被清空的非法标记当作成功。
-                if is_silent_reply(answer):
-                    return ConversationResult(kind="SILENT")
-                # 先解码消息 JSON 及已确认的单字段包装，再按正文决定长度与投递形式。
-                answer = clean_internal_reply_text(join_reply_array(answer))
-            # 普通聊天超过文字上限改为完整文件；自动发言继续遵循专用长度上限。
-            if (
-                answer is not None and job.auto_speak_max_reply_chars is None
-                and len(answer.strip()) > max_reply_chars
-            ):
-                generated = generated_reply_from_model(answer, job.request_id, as_file=True)
-                selected = reply_collector.reply if reply_collector is not None else None
-                if reply_collector is not None and reply_collector.already_delivered:
-                    return ConversationResult(kind="SILENT")
+                generated = generated_reply_from_model(
+                    answer.strip()[:max_reply_chars], job.request_id,
+                )
                 return ConversationResult(
-                    kind="TOOL_REPLY" if tools else "TEXT", replyAsFile=True,
-                    reply=PersistedGeneratedReply.model_validate(generated.model_dump(by_alias=True)),
+                    kind="TOOL_REPLY",
+                    reply=PersistedGeneratedReply.model_validate(
+                        generated.model_dump(by_alias=True),
+                    ),
                     deliveryParts=(generated.text,),
                     mentionTargetId=(
                         str(selected.target_user_id)
                         if selected is not None and selected.target_user_id is not None
                         else job.mention_target_id
-                    ) if tools else None,
+                    ),
                 )
-            if tools:
-                selected = reply_collector.reply if reply_collector is not None else None
-                if reply_collector is not None and reply_collector.already_delivered:
-                    return ConversationResult(kind="SILENT")
-                if answer is not None:
-                    generated = generated_reply_from_model(
-                        answer.strip()[:max_reply_chars], job.request_id,
-                    )
-                    return ConversationResult(
-                        kind="TOOL_REPLY",
-                        reply=PersistedGeneratedReply.model_validate(
-                            generated.model_dump(by_alias=True),
-                        ),
-                        deliveryParts=(generated.text,),
-                        mentionTargetId=(
-                            str(selected.target_user_id)
-                            if selected is not None and selected.target_user_id is not None
-                            else job.mention_target_id
-                        ),
-                    )
-            if answer is None:
-                raise ChatAiProtocolError("model reply is empty")
-            generated = generated_reply_from_model(
-                answer.strip()[:max_reply_chars], job.request_id,
+        if answer is None:
+            raise ChatAiProtocolError("model reply is empty")
+        generated = generated_reply_from_model(
+            answer.strip()[:max_reply_chars], job.request_id,
+        )
+        persisted = PersistedGeneratedReply.model_validate(generated.model_dump(by_alias=True))
+        parts = tuple(
+            split_reply(
+                generated.text,
+                chunk_chars=config.chat_chunk_chars,
+                max_reply_chars=max_reply_chars,
             )
-            persisted = PersistedGeneratedReply.model_validate(generated.model_dump(by_alias=True))
-            parts = tuple(
-                split_reply(
-                    generated.text,
-                    chunk_chars=config.chat_chunk_chars,
-                    max_reply_chars=max_reply_chars,
-                )
-            )
-            return ConversationResult(kind="TEXT", reply=persisted, deliveryParts=parts)
+        )
+        return ConversationResult(kind="TEXT", reply=persisted, deliveryParts=parts)
 
     def _multi_reply_result(
         self, job: ConversationJob, answer: str, config: RuntimeConfig,
-        tools: Sequence[ChatToolName], reply_collector: Any,
+        tools: Sequence[str], reply_collector: Any,
     ) -> ConversationResult:
         """先识别沉默及消息边界再应用预算，文件与历史均不保留 JSON 包装。"""
         parts = tuple(part.strip() for part in parse_multi_reply(
@@ -1168,6 +1249,13 @@ class ConversationQueueProcessor:
     async def commit(self, job: ConversationJob, result: ConversationResult) -> None:
         """普通轮次保存用户请求；主动发言和后台结果由真实出站日志独立承载。"""
 
+        if job.ai_job_id is not None:
+            # 定时结果只有确认发送的助手消息；沉默或已排队的结果同样需要确认消费。
+            async with self._runtime_lease():
+                await self._chat_service_provider().client.acknowledge_job(
+                    job.bot_id, job.ai_job_id,
+                )
+            return
         if (result.kind == "SILENT" or job.background_image
                 or (self._outgoing_recorder is not None
                     and job.auto_speak_max_reply_chars is not None)):
@@ -1177,13 +1265,6 @@ class ConversationQueueProcessor:
                         job,
                         no_reply_reason="正文模型选择不回复" if result.kind == "SILENT" else None,
                     )
-            return
-        if job.ai_job_id is not None:
-            # 定时结果只有确认发送的助手消息；确认 Job 不得把内部任务提示伪造成用户。
-            async with self._runtime_lease():
-                await self._chat_service_provider().client.acknowledge_job(
-                    job.bot_id, job.ai_job_id,
-                )
             return
         if result.kind == "IMAGE_QUEUED":
             assert result.reply is not None

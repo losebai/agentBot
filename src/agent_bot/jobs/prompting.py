@@ -11,7 +11,7 @@ def delivery_context(job: JobView) -> ChatMessage:
             f'本任务已绑定群 {job.group_id} 的原生 @ 目标 QQ {job.mention_target_id}。'
             '宿主会在发送第一段正文时自动附加该目标的原生 @；'
             '本轮无需再次调用 mention_member，也无需自行查找或选择提醒对象。'
-            'mention_member 未出现在本轮工具列表，不代表这次已绑定的 @ 没有权限。'
+            'mention_member 是否出现在工具列表不影响这次已绑定的 @ 授权。'
             '不要声称没有 @ 权限、没圈上目标或只能口头喊人，也不要在正文模拟 @ 标记。'
             '不要另行通知任务创建人，正文只面向已绑定的提醒目标。'
         )

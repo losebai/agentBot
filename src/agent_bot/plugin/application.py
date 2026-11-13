@@ -56,6 +56,7 @@ from agent_bot.integrations.redis_queue import build_conversation_queue
 from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore, TaggedMemoryStoreError
 from agent_bot.integrations.tool_operations import RedisToolOperationStore
 from agent_bot.integrations.workflow_store import WorkflowStore
+from agent_bot.jobs.contracts import JobRecord
 from agent_bot.materials.onebot import install_material_receivers
 from agent_bot.materials.receiver import MaterialReceiver
 from agent_bot.media.config import MediaConfig
@@ -88,7 +89,7 @@ from agent_bot.plugin.runtime import (
 from agent_bot.plugins.qqbot.binding import current_context
 from agent_bot.runtime_reload import SettingsReloader
 from agent_bot.services.chat import ChatService
-from agent_bot.services.chat_tools import build_chat_tool_registry
+from agent_bot.services.chat_tools import ChatToolContext, build_chat_tool_registry
 from agent_bot.services.conversation_queue import ConversationJob
 from agent_bot.services.naraka_formatting import (
     format_naraka_match_detail,
@@ -217,6 +218,9 @@ def _build_runtime_state(
     )
 
 
+_queue_processor: ConversationQueueProcessor | None = None
+
+
 def _publish_runtime_state(state: _RuntimeState) -> None:
     """发布上下文预算与压缩策略，并同步适配器名称以保证触发规则一致。"""
 
@@ -264,6 +268,8 @@ def _publish_runtime_state(state: _RuntimeState) -> None:
     comfy_client = state.comfy_client
     workflow_service = state.workflow_service
     tts_client = state.tts_client
+    if _queue_processor is not None:
+        _bind_scheduled_executor(state)
 
 
 async def _outgoing_event_scope(request_id: str | None) -> DeliveryScope:
@@ -396,6 +402,30 @@ _tool_session_manager = ChatToolSessionManager(
     ),
 )
 
+
+def _bind_scheduled_executor(state: _RuntimeState) -> None:
+    """初次启动及热刷新均给当前 Job 执行器绑定同一 QQ 工具上下文和持久投递。"""
+    processor = _queue_processor
+    service = state.ai_client.job_service
+    if processor is None or service is None or service.agent_executor is None:
+        return
+
+    async def context_factory(job: JobRecord, tools: frozenset[str]) -> ChatToolContext:
+        """按普通 QQ 规则恢复依赖，工作流和直接生图共用一次队列提交额度。"""
+        context = await _tool_session_manager.scheduled_context(job, tools)
+        collector = context.workflow_collector
+        assert collector is not None
+        collector.submit = lambda request, text: processor.submit_scheduled_image(
+            job, request, text,
+        )
+        collector.submit_image = lambda prompt, text: processor.submit_scheduled_image(
+            job, None, text, prompt=prompt,
+        )
+        return context
+
+    service.agent_executor.bind_context_factory(context_factory, processor.save_scheduled_result)
+
+
 _runtime_gate = _context.runtime.gate if _context is not None else RuntimeLeaseGate()
 _channel_ready = asyncio.Event()
 _channel_closed = False
@@ -480,29 +510,32 @@ image_queue = None
 def initialize_channel_runtime() -> None:
     """公共快照已建立后分配 QQ 客户端和队列，同步准备只注册处理器。"""
     global _runtime_state, _queue_resources, _redis_client
-    global conversation_queue, image_queue, _conversation_queue_store
+    global conversation_queue, image_queue, _conversation_queue_store, _queue_processor
 
     if _runtime_state is None:
         _runtime_state = _build_runtime_state(plugin_config)
         _publish_runtime_state(_runtime_state)
     if _queue_resources is not None:
         return
+    processor = _ConversationProcessor()
     if _queue_bootstrap.backend == "sqlite":
         from agent_bot.integrations.sqlite_queue import build_sqlite_conversation_queue
 
         _queue_resources = build_sqlite_conversation_queue(
-            _queue_bootstrap.sqlite_path, "chat", plugin_config, _ConversationProcessor(),
+            _queue_bootstrap.sqlite_path, "chat", plugin_config, processor,
         )
         _redis_client = None
     else:
         assert _redis_bootstrap is not None
         _queue_resources = build_conversation_queue(
-            _redis_bootstrap, plugin_config, _ConversationProcessor(),
+            _redis_bootstrap, plugin_config, processor,
         )
         _redis_client = _queue_resources.redis_client
     _conversation_queue_store = _queue_resources.store
     conversation_queue = _queue_resources.queue
     image_queue = _queue_resources.image_queue
+    _queue_processor = processor
+    _bind_scheduled_executor(_runtime_state)
 
 
 if _context is None:

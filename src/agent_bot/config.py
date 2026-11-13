@@ -29,6 +29,7 @@ from agent_bot.keyword_reply import (
     contains_disallowed_control,
     normalize_keyword,
 )
+from agent_bot.models import REASONING_EFFORTS
 from agent_bot.services.multi_reply import DEFAULT_MULTI_REPLY_PROMPT
 
 _MCP_SERVICE_CODE = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
@@ -111,7 +112,8 @@ class PluginConfig(BaseModel):
         allow_inf_nan=False,
     )
     chat_llm_stop: list[str] | None = None
-    chat_llm_enable_thinking: bool | None = None
+    # 空值沿用供应商默认策略；none 用于显式关闭，其他值控制推理预算。
+    chat_llm_reasoning_effort: str | None = None
     chat_llm_forward_user_name: bool = False
     # 默认五次，可由设置任意调整；空值不限制次数，普通聊天与联网共用预算。
     chat_agent_max_steps: int | None = Field(default=5, ge=1)
@@ -512,6 +514,14 @@ class PluginConfig(BaseModel):
             raise ValueError("chat_llm_stop contains an invalid value")
         return value
 
+    @field_validator("chat_llm_reasoning_effort")
+    @classmethod
+    def validate_reasoning_effort(cls, value: str | None) -> str | None:
+        """只允许供应商协议约定的推理强度，空值保留模型默认行为。"""
+        if value is not None and value not in REASONING_EFFORTS:
+            raise ValueError("chat_llm_reasoning_effort is invalid")
+        return value
+
     @field_validator("chat_mcp_services")
     @classmethod
     def validate_mcp_services(cls, value: list[str]) -> list[str]:
@@ -886,7 +896,7 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_llm_frequency_penalty": "LLM 频率惩罚",
     "chat_llm_repetition_penalty": "LLM 重复惩罚",
     "chat_llm_stop": "LLM 停止序列",
-    "chat_llm_enable_thinking": "是否启用模型深度思考",
+    "chat_llm_reasoning_effort": "LLM 推理强度 (可选)",
     "chat_llm_forward_user_name": "是否额外发送当前 QQ 昵称元数据",
     "chat_agent_max_steps": "Agent 工具调用次数上限 (默认 5，留空不限次数)",
     "chat_mcp_services": "未指定 Agent 时使用的远程服务 code 列表",

@@ -12,6 +12,7 @@ from agent_bot.services.tool_operations import (
     FileEffect,
     ImageEffect,
     ImageTaskEffect,
+    JobResultEffect,
     MentionEffect,
     ReplyEffect,
     SpeechEffect,
@@ -102,6 +103,7 @@ class RedisToolOperationStore:
             or (tool == "image_generate" and not isinstance(result, ImageTaskEffect))
             or (tool == "outgoing_message" and not isinstance(result, DeliveryEffect))
             or (tool == "tts_generate" and not isinstance(result, SpeechEffect))
+            or (tool == "job_result" and not isinstance(result, JobResultEffect))
         ):
             raise ValueError("tool operation result type is invalid")
 
@@ -113,6 +115,7 @@ class RedisToolOperationStore:
             or len(job_id) > 128
             or tool
             not in {
+                "job_result",
                 "file_send",
                 "send_reply",
                 "mention_member",

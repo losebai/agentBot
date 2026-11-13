@@ -1039,9 +1039,10 @@ async def test_exhausted_transient_failure_notifies_once_after_final_attempt(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", [
     "AI_TIMEOUT", "AI_RATE_LIMITED", "AI_UPSTREAM_UNAVAILABLE", "AGENT_TIMEOUT",
+    "STICKER_TIMEOUT",
 ])
 async def test_model_retry_exhaustion_does_not_restart_conversation(queue_store, code: str) -> None:
-    """模型请求已完成默认重试后，队列不能重新执行整轮对话和已完成工具。"""
+    """模型或表情检索耗尽原预算后，队列不能重新执行整轮对话和已完成工具。"""
     await queue_store.enqueue(text_job(job_id="model-exhausted"))
     entry = (await queue_store.read_new(count=1, block_ms=1))[0]
     error = ChatAiUnavailableError(

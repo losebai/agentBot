@@ -266,6 +266,13 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
           : field.name === 'nickname' ? <Input.TextArea id={id} disabled={readOnly}
           value={String(value)} placeholder="每行填写一个名称或别名，如：桃桃"
           autoSize={{minRows: 2, maxRows: 6}} onChange={event => change(event.target.value)} />
+          : field.name === 'chat_llm_reasoning_effort' ? <ChoiceSelect id={id} disabled={readOnly}
+          value={String(value)} onChange={change}>
+          <option value="">未设置（使用模型默认）</option>
+          <option value="none">关闭推理</option><option value="minimal">最小</option>
+          <option value="low">低</option><option value="medium">中</option>
+          <option value="high">高</option><option value="xhigh">极高</option>
+        </ChoiceSelect>
           : kind === 'boolean' && field.nullable ? <ChoiceSelect id={id} disabled={readOnly}
           value={String(value)} onChange={event => change(event === '' ? '' : event === 'true')}>
           <option value="">未设置（不传此参数）</option><option value="true">启用</option><option value="false">禁用</option>

@@ -1,3 +1,5 @@
+"""验证聊天路由、上下文保留和发送后的历史提交边界。"""
+
 import asyncio
 import threading
 from collections.abc import Sequence
@@ -510,19 +512,19 @@ async def test_service_uses_recent_group_context_only_for_current_request() -> N
 
 
 @pytest.mark.asyncio
-async def test_service_keeps_recent_group_context_within_upstream_message_limit() -> None:
-    """历史占据稳定前缀，摘要和群背景各一条仍遵守模型百条上限。"""
+async def test_service_keeps_all_budgeted_history_with_memory_and_group_context() -> None:
+    """超过百条的合法请求完整保留历史前缀，摘要和群背景不会挤掉旧消息。"""
     client = FakeClient(["当前回答", "更新后的记忆"])
     store = ConversationStore(
-        history_turns=48,
+        history_turns=50,
         max_sessions=10,
         ttl_seconds=60,
         memory_enabled=True,
     )
-    for index in range(49):
+    for index in range(76):
         store.commit_exchange("qq_session", f"问题{index}", f"回答{index}")
-    for index in range(49, 73):
-        store.commit_exchange("qq_session", f"问题{index}", f"回答{index}")
+    history = store.context("qq_session").messages
+    assert len(history) == 100
     service = ChatService(
         client=client,
         store=store,
@@ -536,20 +538,23 @@ async def test_service_keeps_recent_group_context_within_upstream_message_limit(
     async def deliver(answer: str) -> str:
         return answer
 
-    await service.respond(
-        "qq_session",
-        "当前问题",
-        deliver,
-        recent_group_context="小明(QQ 10001)：群聊消息",
-    )
+    try:
+        await service.respond(
+            "qq_session",
+            "当前问题",
+            deliver,
+            recent_group_context="小明(QQ 10001)：群聊消息",
+        )
 
-    messages = client.calls[0]["messages"]
-    assert len(messages) == 100
-    assert client.calls[0]["use_agent"] is True
-    assert messages[1] == ChatMessage(role="user", content="问题25")
-    assert "会话心智记忆资料开始" in messages[-3].content
-    assert "群聊消息" in messages[-2].content
-    assert messages[-1] == ChatMessage(role="user", content="当前问题")
+        messages = client.calls[0]["messages"]
+        assert len(messages) == 104
+        assert tuple(messages[1:-3]) == history
+        assert client.calls[0]["use_agent"] is True
+        assert "会话心智记忆资料开始" in messages[-3].content
+        assert "群聊消息" in messages[-2].content
+        assert messages[-1] == ChatMessage(role="user", content="当前问题")
+    finally:
+        await service.aclose()
 
 
 @pytest.mark.asyncio
@@ -927,7 +932,7 @@ async def test_service_compresses_old_turns_and_injects_mental_memory() -> None:
     options = compression_call["request_options"]
     assert isinstance(options, LlmRequestOptions)
     assert options.max_tokens == 256
-    assert options.enable_thinking is False
+    assert options.reasoning_effort == "none"
 
     request_messages = client.calls[4]["messages"]
     assert isinstance(request_messages, list)

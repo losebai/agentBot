@@ -12,6 +12,7 @@ from agent_bot.services.tool_operations import (
     FileEffect,
     ImageEffect,
     ImageTaskEffect,
+    JobResultEffect,
     MentionEffect,
     ReplyEffect,
     SpeechEffect,
@@ -22,6 +23,7 @@ from agent_bot.services.tool_operations import (
 )
 
 _RESULT_TYPES = {
+    "job_result": (JobResultEffect,),
     "file_send": (FileEffect,),
     "outgoing_message": (DeliveryEffect,),
     "image_generate": (ImageTaskEffect,),

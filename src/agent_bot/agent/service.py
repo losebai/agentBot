@@ -30,7 +30,7 @@ from agent_bot.media.contracts import MediaOwner, MediaScope
 from agent_bot.media.inputs import ImagePreparer
 from agent_bot.media.store import finish_cleanup
 from agent_bot.models import LlmRequestOptions
-from agent_bot.services.llm_timing import record_timing
+from agent_bot.services.llm_timing import record_timing, timing_scope
 from agent_bot.services.reply_text import contains_tool_call_markup
 from agent_bot.services.request_deadline import (
     clear_request_deadline,
@@ -263,7 +263,7 @@ class AgentService:
                               status=record_status, operation=method.__name__)
 
         try:
-            with request_deadline(request.timeout_seconds):
+            with request_deadline(request.timeout_seconds), timing_scope(execution_id):
                 try:
                     prepare_started, prepare_status = time.monotonic(), "failed"
                     try:
@@ -312,6 +312,7 @@ class AgentService:
 
                     async def execute():
                         """工具上下文和模型循环共用本次请求的资源期限。"""
+                        tools_started = time.monotonic()
                         async with self.tool_runtime.open(
                             prepared.snapshot,
                             request,
@@ -319,6 +320,9 @@ class AgentService:
                             media_scope=prepared.media_scope,
                             images=prepared.images,
                         ) as tools:
+                            # 包含本地工具装配和记忆标签读取，不能只用 MCP 网络准备代替。
+                            record_timing("agent_tools_prepare", execution_id,
+                                          tools_started, status="completed")
                             if prepared.model_router.initial_warning:
                                 yield AgentEvent(
                                     kind="warning", execution_id=execution_id, sequence=0,

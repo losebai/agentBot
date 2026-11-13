@@ -49,7 +49,7 @@ it('插件运行后显示所属设置，QQ 配置随实际状态重新加载', a
   await waitFor(() => expect(screen.queryByRole('button', { name: 'QQ' })).not.toBeInTheDocument());
   expect(screen.getByRole('button', { name: '自动回复设置' })).toBeVisible();
   expect(screen.queryByRole('button', { name: '游戏资讯设置' })).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '基础设置' })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('button', { name: '快速设置' })).toHaveAttribute('aria-current', 'page');
 });
 
 it('未运行插件的工具不出现在候选和选中标签，修改通用工具仍保留原配置', async () => {

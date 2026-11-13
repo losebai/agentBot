@@ -363,7 +363,7 @@ async def test_native_mention_preflight_uses_final_tools_and_chat_model(
         )
 
     guard.ensure_enabled.assert_awaited_once_with(
-        chat_plugin.chat_service.model_router.model_for(ContentCategory.TEXT),
+        await chat_plugin.chat_service.model_router.resolve(ContentCategory.TEXT),
         capability="agent",
     )
     assert chat_plugin.conversation_queue.enqueue.await_args.args[0].chat_tools == ()

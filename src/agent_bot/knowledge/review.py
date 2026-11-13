@@ -79,15 +79,16 @@ class KnowledgeReviewStore(AiDatabase):
 
         def read(connection):
             """先过滤已收录再分页，避免未收录来源挤占页数或计入成功总数。"""
-            condition = "JSON_EXTRACT(data,'$.knowledge_review.status') = 'accepted'"
+            condition = "knowledge_review_status = %s"
             total = query(connection,
                 'SELECT COUNT(*) AS total FROM agent_bot_call_record WHERE ' + condition,
-                one=True)['total']
+                ('accepted',), one=True)['total']
             rows = query(connection,
                 'SELECT id,create_time,type,source,status AS call_status,'
                 "JSON_EXTRACT(data,'$.knowledge_review') AS review "
                 'FROM agent_bot_call_record WHERE ' + condition
-                + ' ORDER BY id DESC LIMIT %s OFFSET %s', (limit, (page - 1) * limit))
+                + ' ORDER BY id DESC LIMIT %s OFFSET %s',
+                ('accepted', limit, (page - 1) * limit))
             return {'items': [{**row, 'review': {
                         key: value for key, value in json_value(row['review']).items()
                         if key in {'status', 'reason', 'error_code', 'knowledge_id'}
@@ -105,11 +106,25 @@ class KnowledgeReviewStore(AiDatabase):
     async def claim(self, timeout: float) -> dict | None:
         """多宿主不能重复领取；过期在途判断标记失败，不自动再次消费模型。"""
         def write(connection):
-            """数据库锁内只领取一条，模型请求在释放事务后进行。"""
-            row = query(connection, "SELECT * FROM agent_bot_call_record WHERE "
-                "JSON_EXTRACT(data,'$.knowledge_review.status') IN ('pending','reviewing') "
-                'ORDER BY id LIMIT 1 FOR UPDATE', one=True)
-            if row is None:
+            """先走两个状态索引端点，再只锁候选主键；模型请求在释放事务后进行。"""
+            candidate = query(connection,
+                'SELECT MIN(id) AS id FROM ('
+                'SELECT MIN(id) AS id FROM agent_bot_call_record '
+                "WHERE knowledge_review_status=%s AND COALESCE("
+                "JSON_UNQUOTE(JSON_EXTRACT(data,'$.entry')), '') <> 'admin' UNION ALL "
+                'SELECT MIN(id) AS id FROM agent_bot_call_record '
+                "WHERE knowledge_review_status=%s AND COALESCE("
+                "JSON_UNQUOTE(JSON_EXTRACT(data,'$.entry')), '') <> 'admin') AS candidates",
+                ('pending', 'reviewing'), one=True)
+            if candidate['id'] is None:
+                return None
+            row = query(connection,
+                'SELECT id,type,source,status,content,replay_context,data,knowledge_review_status '
+                'FROM agent_bot_call_record WHERE id=%s FOR UPDATE',
+                (candidate['id'],), one=True)
+            # 候选查询不持锁；其他宿主可能已完成领取或收尾，锁内必须重新核对状态。
+            if (row is None or row['knowledge_review_status'] not in ('pending', 'reviewing')
+                    or json_value(row['data']).get('entry') == 'admin'):
                 return None
             data = json_value(row['data'])
             review = data['knowledge_review']

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS
 from agent_bot.content_classifier import ContentCategory
 from agent_bot.database_pool import finish_database_write
-from agent_bot.model_router import ContentModelRouter
+from agent_bot.model_router import AgentContentModelRouter, ContentModelRouter
 from agent_bot.models import (
     ChatContext,
     ChatMediaResponse,
@@ -64,7 +64,7 @@ class ChatService:
         max_rate_limit_entries: int = 1000,
         clock: Callable[[], float] = time.monotonic,
         model_guard: RoutedModelGuard | None = None,
-        model_router: ContentModelRouter,
+        model_router: ContentModelRouter | AgentContentModelRouter,
         web_search_enabled: bool = True,
         memory_compression_max_tokens: int = 512,
         memory_compression_queue_capacity: int = 64,
@@ -244,7 +244,7 @@ class ChatService:
             await self.finish_received(session_id, request_id)
 
     @property
-    def model_router(self) -> ContentModelRouter:
+    def model_router(self) -> ContentModelRouter | AgentContentModelRouter:
         """返回当前内容模型路由器。"""
 
         return self._model_router
@@ -361,7 +361,7 @@ class ChatService:
             ContentCategory.TEXT
         )
         await self._model_guard.ensure_enabled(
-            self._model_router.model_for(category), capability="agent",
+            await self._model_router.resolve(category), capability="agent",
         )
 
     def accept_immediate(self, session_id: str, prompt: str) -> str:
@@ -750,7 +750,7 @@ class ChatService:
                 if image_urls or image_material_ids
                 else ContentCategory.TEXT
             )
-            model_id = self._model_router.model_for(category)
+            model_id = await self._model_router.resolve(category)
             if self._model_guard is not None:
                 from agent_bot.ai.routing import AiRouteRequest, select_route
 

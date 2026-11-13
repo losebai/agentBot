@@ -50,6 +50,10 @@ class MemorySettings:
         """返回当前权威版本供每个工具边界重新核对。"""
         return self.stored
 
+    def connect(self, **kwargs):
+        """配置持久层不承担目录读取，本组测试意外访问数据库时立即失败。"""
+        raise AssertionError("memory settings have no database connection")
+
     def save(self, values, *, expected_revision):
         """真实配置服务已校验版本及完整候选，此处只持有离线保存值。"""
         assert expected_revision == self.stored.revision

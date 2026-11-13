@@ -8,6 +8,7 @@ from tests.unit.test_database_upgrade import (
     query,
     resource,
     without_call_read_indexes,
+    without_knowledge_review_index,
 )
 from tests.unit.test_database_upgrade_mysql import mysql_factory
 
@@ -18,7 +19,8 @@ from agent_bot.settings import DatabaseParams
 def old_resource(name):
     """模拟只有本次补迁移尚未发布的完整 0.6.3 初始化资源。"""
     script = resource(name)
-    return without_call_read_indexes(script) if name == "agent_bot_init.sqlite.sql" else script
+    return (without_call_read_indexes(without_knowledge_review_index(script))
+            if name == "agent_bot_init.sqlite.sql" else script)
 
 
 def test_read_indexes_upgrade_existing_063_preserves_records(legacy_database):  # noqa: F811
@@ -34,7 +36,7 @@ def test_read_indexes_upgrade_existing_063_preserves_records(legacy_database):  
         )
     result = upgrade_database(legacy_database, read_resource=resource)
     assert result.previous_version == "0.6.3"
-    assert result.applied == ("call-record-read-indexes-v1",)
+    assert result.applied == ("call-record-read-indexes-v1", "knowledge-review-index-v1")
     assert query(legacy_database,
                  "SELECT content,is_failure_explanation FROM agent_bot_call_record") == [
         ("保留正文", 1),
@@ -80,7 +82,8 @@ def test_mysql_read_indexes_resume_committed_ddl(legacy_database, stage):  # noq
     assert query(legacy_database, "SELECT status FROM agent_bot_schema_migration "
                  "WHERE migration_id='call-record-read-indexes-v1'") == [("failed",)]
     result = upgrade_database(params, connect=connect, read_resource=resource)
-    assert result.applied == ("call-record-read-indexes-v1", "job-recurring-v1")
+    assert result.applied == ("call-record-read-indexes-v1", "job-recurring-v1",
+                              "knowledge-review-index-v1")
     assert sum("ADD COLUMN is_failure_explanation" in event for event in state.events) == 1
     for name in ("idx_call_visible_system_time", "idx_call_session_request"):
         assert sum(event.startswith(f"CREATE INDEX {name}") for event in state.events) == 1

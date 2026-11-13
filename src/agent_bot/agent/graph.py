@@ -41,6 +41,53 @@ if TYPE_CHECKING:
 MAX_PARALLEL_TOOL_CALLS = 4
 
 
+def _context_size(messages: list[TurnMessage], definitions) -> int:
+    """按模型实际请求结构计算上下文字符数，保留工具协议和延续字段的开销。"""
+
+    return sum(
+        len(
+            bounded_json(
+                {**message.model_dump(), "continuation": message.continuation},
+                maximum=None,
+                depth=32,
+            )
+        )
+        for message in messages
+    ) + len(bounded_json([tool.model_dump() for tool in definitions], maximum=None))
+
+
+def _trim_initial_history(
+    messages: list[TurnMessage],
+    protected: tuple[TurnMessage, ...],
+    prompt: str,
+    definitions,
+    maximum: int,
+) -> list[TurnMessage]:
+    """为 Agent 固定提示和工具协议预留预算，只移除最旧的普通历史消息。"""
+
+    protected_ids = {id(message) for message in protected}
+    # 当前问题位于消息尾部；没有 current_context 标记的旧调用也必须保留它。
+    if messages and messages[-1].role == "user":
+        protected_ids.add(id(messages[-1]))
+    candidates = [
+        index
+        for index, message in enumerate(messages)
+        if id(message) not in protected_ids
+        and message.history_request_id is not None
+        and not message.current_context
+        and message.role != "system"
+    ]
+    while _context_size(
+        [TurnMessage(role="system", text=prompt), *messages], definitions
+    ) > maximum and candidates:
+        index = candidates.pop(0)
+        messages.pop(index)
+        candidates = [
+            candidate - 1 if candidate > index else candidate for candidate in candidates
+        ]
+    return messages
+
+
 class AgentState(TypedDict, total=False):
     """图状态只包含执行数据，凭据、连接及权限对象保存在请求闭包中。"""
 
@@ -80,6 +127,21 @@ def build_agent_graph(
     while context_index > 0 and initial[context_index - 1].current_context:
         context_index -= 1
     initial[context_index:context_index] = tools.bound.context_messages
+    initial_prompt = AgentPromptBuilder.build(
+        role,
+        prepared.snapshot.skills,
+        definitions,
+        final_only=not definitions,
+        habits=prepared.evolution_prompt,
+        system_context=system_context,
+    )
+    initial = _trim_initial_history(
+        initial,
+        tools.bound.context_messages,
+        initial_prompt,
+        definitions,
+        prepared.maximum_context_chars,
+    )
 
     async def emit(kind: str, turn: int, **values) -> None:
         """并发调用串行发布事件，每项开始记录获确认后才允许执行实际工具。"""
@@ -141,15 +203,7 @@ def build_agent_graph(
         ]
         if len(images) > 8 or sum(image.source_size_bytes for image in images) > 20 * 1024 * 1024:
             raise AgentError("MEDIA_TOO_LARGE", status_code=413)
-        size = sum(
-            len(
-                bounded_json(
-                    {**m.model_dump(), "continuation": m.continuation}, maximum=None, depth=32
-                )
-            )
-            for m in messages
-        )
-        size += len(bounded_json([t.model_dump() for t in definitions], maximum=None))
+        size = _context_size(messages, definitions)
         if size > prepared.maximum_context_chars:
             raise AgentError("AGENT_CONTEXT_TOO_LARGE", status_code=422)
         call = prepared.call.model_copy(

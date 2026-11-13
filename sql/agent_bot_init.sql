@@ -507,8 +507,12 @@ CREATE TABLE IF NOT EXISTS agent_bot_call_record (
   CASE WHEN COALESCE(JSON_EXTRACT(data, '$.call_origin'), '')
     IN ('failure_explanation', '"failure_explanation"') THEN 1 ELSE 0 END
   ) VIRTUAL COMMENT '是否为独立失败说明子调用；列表隐藏，原调用详情保留关联',
+  knowledge_review_status VARCHAR(16) GENERATED ALWAYS AS (
+    JSON_UNQUOTE(JSON_EXTRACT(data, '$.knowledge_review.status'))
+  ) VIRTUAL COMMENT '知识审核状态投影；无审核标记时为空',
   PRIMARY KEY (`id`),
   KEY idx_call_visible_system_time (is_failure_explanation, system_kind, create_time, id) COMMENT '按可见性与系统分类计数和稳定分页，避免读取归档正文',
+  KEY idx_call_knowledge_review (knowledge_review_status, id) COMMENT '按知识审核状态领取和分页，避免逐行解析调用 JSON',
   KEY idx_call_session_request (session_Id, request_id) COMMENT '按同会话请求身份定位原调用与失败说明，不跨会话关联',
   KEY idx_call_system_time (system_kind, create_time, id) COMMENT '按系统分类计数和时间稳定分页，避免逐条解析归档 JSON',
   KEY idx_call_time (`create_time`, `id`) COMMENT '按调用时间稳定分页',

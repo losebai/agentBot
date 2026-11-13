@@ -33,8 +33,10 @@ DESCRIPTIONS = {
                               '没有后台监听；评论过长时可减小 page_size。',
     'bilibili_reply_comment': '以当前 B 站账号回复指定视频评论；root 是根楼层，parent 是目标评论。'
                               '只有管理员或 QQ 超级用户可用；请先读取评论确认 ID。',
-    'bilibili_publish_video': '投稿当前会话的 MP4 视频和封面图片资产，必须提供 asset_id，'
-                              '不可传文件路径或 URL。返回已提交审核，不表示已公开。'
+    'bilibili_publish_video': '投稿当前会话的 MP4 视频和封面图片资产，必须提供 asset_id；'
+                              'QQ 消息中的视频使用“视频 投稿资产ID”，封面使用“图片 素材ID”，'
+                              '管理端使用当前会话媒体资产 ID。不可传文件路径或 URL。'
+                              '返回已提交审核，不表示已公开。'
                               '转载 copyright=2 时必须提供 source。',
     'bilibili_publish_dynamic': '发布B站图文动态：提供正文 text 和一组按发布顺序排列的图片ID。'
                                 '本次上传或工具生成的临时资产使用 image_asset_ids；'

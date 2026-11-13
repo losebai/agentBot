@@ -35,7 +35,7 @@ async def test_admin_workflow_keeps_generated_material_without_sending(
         tools.resources = SimpleNamespace(
             readiness=SimpleNamespace(storage_available=True), materials=materials,
         )
-        await tools.bind(SCOPE, ()).call(workflow_call())
+        await tools.bind(SCOPE, (), model="model:1").call(workflow_call())
         records = (await materials.search(SCOPE.owner, MaterialSearchArguments())).records
         assert len(records) == 1 and records[0].categories == ("generated",)
         async with materials.open_content(records[0].id, owner=SCOPE.owner) as file:

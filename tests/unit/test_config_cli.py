@@ -60,7 +60,7 @@ def _legacy_values() -> dict[str, str]:
         "CHAT_NARAKA_DEFAULT_ROLE_ID": ROLE_SECRET,
         "CHAT_TTS_URL": "https://cli-tts.example.test/v1/audio/speech",
         "CHAT_TTS_TOKEN": TTS_TOKEN,
-        "CHAT_MODEL": "cli-test-model",
+        "CHAT_AUTO_SPEAK_DECISION_MODEL": "cli-test-model",
         "CHAT_SYSTEM_PROMPT": "cli supplemental prompt",
         "CHAT_ALLOWED_USERS": '["123456", "123457"]',
         "CHAT_ALLOWED_GROUPS": '["654321", "654322"]',
@@ -192,7 +192,7 @@ def test_list_displays_normal_values_but_redacts_sensitive_values_and_qq_ids(
     return_code, output = _invoke(capsys, legacy_env, "list")
 
     assert return_code == 0
-    assert "CHAT_MODEL=cli-test-model" in output
+    assert "CHAT_AUTO_SPEAK_DECISION_MODEL=cli-test-model" in output
     assert "PORT=8765" in output
     for field in (
         "ONEBOT_V11_ACCESS_TOKEN",
@@ -256,25 +256,29 @@ def test_set_validates_entire_snapshot_and_invalid_change_keeps_revision(
     assert "CHAT_CHUNK_CHARS=1200" in listed
 
 
-def test_set_updates_independent_image_generation_model(
+@pytest.mark.parametrize("name", ["CHAT_MODEL", "CHAT_VISION_MODEL", "CHAT_IMAGE_MODEL"])
+def test_set_rejects_retired_model_settings(
     legacy_env: Path,
     capsys: pytest.CaptureFixture[str],
+    name: str,
 ) -> None:
+    """离线命令同样拒绝旧模型字段，不能重新写入已经移除的全局配置。"""
     _initialize(capsys, legacy_env)
 
     return_code, output = _invoke(
         capsys,
         legacy_env,
         "set",
-        "CHAT_IMAGE_MODEL",
+        name,
         "private-image-generation-model",
     )
 
-    assert return_code == 0
-    assert _revision(output) == 2
+    assert return_code == 1
+    assert "private-image-generation-model" not in output
     return_code, listed = _invoke(capsys, legacy_env, "list")
     assert return_code == 0
-    assert "CHAT_IMAGE_MODEL=private-image-generation-model" in listed
+    assert _revision(listed) == 1
+    assert f"{name}=" not in listed
 
 
 def test_set_and_list_keyword_at_replies_as_json(
@@ -545,7 +549,7 @@ def test_set_can_repair_invalid_saved_configuration(legacy_env, capsys, fake_mys
     ).load()
     assert stored.config.chat_auto_speak_enabled is False
     assert stored.config.chat_auto_speak_mcp_code is None
-    assert stored.config.chat_model == 'cli-test-model'
+    assert stored.config.chat_auto_speak_decision_model == 'cli-test-model'
     assert stored.config.onebot_v11_access_token.get_secret_value() == ONEBOT_TOKEN
     assert stored.config.chat_session_secret.get_secret_value() == SESSION_SECRET
 
@@ -560,7 +564,9 @@ def test_invalid_snapshot_repair_still_validates_whole_candidate(legacy_env, cap
             row['config_value'] = 'null'
     original = deepcopy(fake_mysql.table)
 
-    code, _ = _invoke(capsys, legacy_env, 'set', 'CHAT_MODEL', 'different-model')
+    code, _ = _invoke(
+        capsys, legacy_env, 'set', 'CHAT_AUTO_SPEAK_DECISION_MODEL', 'different-model',
+    )
 
     assert code == 1
     assert fake_mysql.table == original

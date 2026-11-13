@@ -91,6 +91,8 @@ MIGRATIONS = (
               'call-record-read-indexes.sqlite.sql', True),
     Migration('0.6.3', 'job-recurring-v1', 'job-recurring.sql',
               'job-recurring.sqlite.sql', True),
+    Migration('0.6.4', 'knowledge-review-index-v1', 'knowledge-review-index.sql',
+              'knowledge-review-index.sqlite.sql', True),
 )
 
 
@@ -554,6 +556,69 @@ def _ensure_call_read_indexes(
                 raise UpgradeError("调用记录读取索引结构不匹配，停止启动；请核对读取索引增量。")
 
 
+def _ensure_knowledge_review_index(
+    connection: Any, backend: str, script: str | None = None,
+) -> None:
+    """恢复已提交的审核生成列和索引；成功流水仍须核验实际结构，不能静默补错。"""
+    statements = split_sql(script) if script is not None else []
+    with connection.cursor() as cursor:
+        if (statements and "knowledge_review_status"
+                not in _schema(connection, backend).get("agent_bot_call_record", set())):
+            cursor.execute(statements[0])
+        if backend == "sqlite":
+            cursor.execute("PRAGMA table_xinfo(agent_bot_call_record)")
+            column = next((row for row in cursor.fetchall()
+                           if row["name"] == "knowledge_review_status"), None)
+            generated = column and column["hidden"] == 2 and column["type"].lower() == "text"
+            cursor.execute("SELECT sql FROM sqlite_master WHERE name='agent_bot_call_record'")
+            definition = re.sub(r"\s+", "", cursor.fetchone()["sql"]).lower()
+            expression = ("knowledge_review_statustextgeneratedalwaysas("
+                          "json_extract(data,'$.knowledge_review.status'))virtual")
+            generated = generated and expression in definition
+            cursor.execute("PRAGMA index_list(agent_bot_call_record)")
+            index = next((row for row in cursor.fetchall()
+                          if row["name"] == "idx_call_knowledge_review"), None)
+            cursor.execute("PRAGMA index_info(idx_call_knowledge_review)")
+            columns = tuple(row["name"] for row in sorted(
+                cursor.fetchall(), key=lambda row: row["seqno"],
+            ))
+            valid = index and not index["unique"] and not index["partial"]
+        else:
+            cursor.execute(
+                "SELECT EXTRA AS extra,COLUMN_TYPE AS column_type,"
+                "GENERATION_EXPRESSION AS expression FROM information_schema.columns "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='agent_bot_call_record' "
+                "AND COLUMN_NAME='knowledge_review_status'"
+            )
+            column = cursor.fetchone()
+            # MySQL information_schema 在部分版本会把生成列表达式中的引号返回为
+            # 反斜杠转义；这些转义不属于实际表达式，核验时统一去除。
+            expression = (re.sub(r"\s+|`|_utf8mb4|\\", "", column["expression"]).lower()
+                          if column else "")
+            generated = column and column["extra"] == "VIRTUAL GENERATED" and (
+                column["column_type"].lower() == "varchar(16)" and expression ==
+                "json_unquote(json_extract(data,'$.knowledge_review.status'))"
+            )
+            cursor.execute(
+                "SELECT INDEX_NAME AS index_name,NON_UNIQUE AS non_unique,"
+                "SEQ_IN_INDEX AS position,COLUMN_NAME AS column_name,SUB_PART AS sub_part "
+                "FROM information_schema.statistics "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s", ("agent_bot_call_record",),
+            )
+            rows = [row for row in cursor.fetchall()
+                    if row["index_name"] == "idx_call_knowledge_review"]
+            columns = tuple(row["column_name"] for row in sorted(
+                rows, key=lambda row: row["position"],
+            ))
+            valid = rows and all(row["non_unique"] and row["sub_part"] is None for row in rows)
+        if not generated:
+            raise UpgradeError("知识审核生成列结构不匹配，停止启动；请核对审核索引增量。")
+        if not columns and statements:
+            cursor.execute(statements[1])
+        elif not valid or columns != ("knowledge_review_status", "id"):
+            raise UpgradeError("知识审核索引结构不匹配，停止启动；请核对审核索引增量。")
+
+
 def upgrade_database(
     params: DatabaseParams,
     *,
@@ -597,7 +662,8 @@ def upgrade_database(
                 cursorclass=pymysql.cursors.DictCursor,
                 autocommit=False,
                 connect_timeout=10,
-                read_timeout=10,
+                # 启动建索引需要扫描历史归档，独立于在线业务的十秒读超时预算。
+                read_timeout=300,
                 write_timeout=10,
             )
         ) as connection:
@@ -630,7 +696,7 @@ def upgrade_database(
                         name: columns
                         - ({"personality_prompt"} if name == "agent_bot_agent" else set())
                         - ({"user_agent"} if name == "agent_bot_ai_provider" else set())
-                        - ({"system_kind", "is_failure_explanation"}
+                        - ({"system_kind", "is_failure_explanation", "knowledge_review_status"}
                            if name == "agent_bot_call_record" else set())
                         - (
                             {"agent_code", "execution_context", "schedule_id",
@@ -700,6 +766,8 @@ def upgrade_database(
                         _upgrade_call_classification(connection, params.backend, script)
                     elif item.name == "call-record-read-indexes-v1":
                         _ensure_call_read_indexes(connection, params.backend, script)
+                    elif item.name == "knowledge-review-index-v1":
+                        _ensure_knowledge_review_index(connection, params.backend, script)
                     elif item.name == 'job-recurring-v1':
                         _ensure_job_recurring(connection, params.backend, script)
                     elif (
@@ -747,6 +815,8 @@ def upgrade_database(
                 _validate(_schema(connection, params.backend), expected)
                 if any(item.name == "call-record-read-indexes-v1" for item in active):
                     _ensure_call_read_indexes(connection, params.backend)
+                if any(item.name == "knowledge-review-index-v1" for item in active):
+                    _ensure_knowledge_review_index(connection, params.backend)
                 if any(item.name == "job-agent-execution-v1" for item in active):
                     _validate_job_execution(connection, params.backend)
                 if any(item.name == 'job-recurring-v1' for item in active):

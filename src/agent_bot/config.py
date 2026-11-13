@@ -47,21 +47,6 @@ class PluginConfig(BaseModel):
     chat_python_agent_code: str | None = Field(
         default=None, pattern=r"^[a-z][a-z0-9_-]{0,63}$"
     )
-    chat_model: str = Field(
-        default="Qwen/Qwen3-8B",
-        min_length=1,
-        max_length=255,
-    )
-    chat_vision_model: str = Field(
-        default="Qwen/Qwen2.5-VL-7B-Instruct",
-        min_length=1,
-        max_length=255,
-    )
-    chat_image_model: str = Field(
-        default="gpt-image-1",
-        min_length=1,
-        max_length=255,
-    )
     chat_system_prompt: str = Field(
         default="请直接、友好地回应用户。",
         max_length=20_000,
@@ -490,15 +475,13 @@ class PluginConfig(BaseModel):
         return value
 
     @field_validator(
-        "chat_model",
-        "chat_vision_model",
-        "chat_image_model",
         "chat_memory_embedding_model",
         "chat_auto_speak_decision_model",
         "chat_auto_decision_model",
     )
     @classmethod
     def validate_model_id(cls, value: str) -> str:
+        """独立系统模型仍需拒绝控制字符，聊天模型由 Agent 目录管理。"""
         if any(unicodedata.category(character) in {"Cc", "Cs"} for character in value):
             raise ValueError("model ID contains unsupported control characters")
         return value
@@ -881,9 +864,6 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "agent_bot_comfy_args": "ComfyUI 附加启动参数 (JSON 字符串数组，重启生效)",
     # AI 服务
     "chat_python_agent_code": "角色 选择",
-    "chat_model": "聊天模型 (供应商 / 模型)",
-    "chat_vision_model": "图片理解模型 (供应商 / 模型)",
-    "chat_image_model": "图片生成模型 (供应商 / 模型)",
     "chat_system_prompt": "系统提示词(可留空)",
     "chat_llm_max_tokens": "LLM 最大生成 Token 数",
     "chat_llm_context_max_chars": "LLM 上下文最大字符数",

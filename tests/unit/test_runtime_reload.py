@@ -54,10 +54,11 @@ async def test_failed_runtime_publish_restores_previous_auto_speak(chat_plugin, 
 
 
 def runtime_config(*, model: str = "model-v1") -> RuntimeConfig:
+    """使用提示词区分不同快照，不再构造已移除的全局模型字段。"""
     return RuntimeConfig(
         onebot_v11_access_token="runtime-reload-onebot-token-with-enough-entropy",
         chat_session_secret="runtime-reload-session-secret-with-enough-entropy",
-        chat_model=model,
+        chat_system_prompt=model,
     )
 
 
@@ -219,13 +220,12 @@ async def test_refresh_loop_logs_safe_stage_type_and_validation_reason(
 def test_effective_runtime_config_hot_reloads_chat_but_keeps_startup_fields(
     chat_plugin,
 ) -> None:
+    """角色选择与业务参数可热刷新，启动字段仍保留当前进程值。"""
     current = chat_plugin.plugin_config
     values = runtime_config_to_plain_values(current)
     values.update(
         {
-            "chat_model": "hot-model-v2",
-            "chat_vision_model": "hot-vision-model-v2",
-            "chat_image_model": "hot-image-model-v2",
+            "chat_python_agent_code": "hot-agent-v2",
             "chat_system_prompt": "数据库热更新后的唯一系统提示词",
             "chat_auto_speak_prompt": "热更新后的主动回复指令",
             "chat_auto_speak_laya_prompt": "热更新后的 Laya 判断指令",
@@ -257,9 +257,7 @@ def test_effective_runtime_config_hot_reloads_chat_but_keeps_startup_fields(
 
     effective, restart_fields = chat_plugin._effective_runtime_config(candidate, current)
 
-    assert effective.chat_model == "hot-model-v2"
-    assert effective.chat_vision_model == "hot-vision-model-v2"
-    assert effective.chat_image_model == "hot-image-model-v2"
+    assert effective.chat_python_agent_code == "hot-agent-v2"
     assert effective.chat_system_prompt == "数据库热更新后的唯一系统提示词"
     assert effective.chat_auto_speak_prompt == "热更新后的主动回复指令"
     assert effective.chat_auto_speak_laya_prompt == "热更新后的 Laya 判断指令"
@@ -396,13 +394,12 @@ async def test_runtime_state_builds_gpt_sovits_client_from_database_settings(
 async def test_runtime_state_routes_each_content_category_to_hot_reloaded_model(
     chat_plugin,
 ) -> None:
+    """重建时保留角色目录解析，语音继续使用独立热更新模型配置。"""
     current = chat_plugin._runtime_state
     values = runtime_config_to_plain_values(current.config)
     values.update(
         {
-            "chat_model": "hot-text-model",
-            "chat_vision_model": "hot-vision-model",
-            "chat_image_model": "hot-image-model",
+            "chat_python_agent_code": "helper",
             "chat_tts_model": "hot-audio-model",
         }
     )
@@ -411,10 +408,10 @@ async def test_runtime_state_routes_each_content_category_to_hot_reloaded_model(
     replacement = chat_plugin._build_runtime_state(candidate, current)
     try:
         router = replacement.chat_service.model_router
-        assert router.model_for(ContentCategory.TEXT) == "hot-text-model"
-        assert router.model_for(ContentCategory.IMAGE_UNDERSTANDING) == "hot-vision-model"
-        assert router.model_for(ContentCategory.IMAGE_GENERATION) == "hot-image-model"
-        assert router.model_for(ContentCategory.AUDIO_GENERATION) == "hot-audio-model"
+        assert await router.resolve(ContentCategory.TEXT) == "model:1"
+        assert await router.resolve(ContentCategory.IMAGE_UNDERSTANDING) == "model:1"
+        assert await router.resolve(ContentCategory.IMAGE_GENERATION) == "model:1"
+        assert await router.resolve(ContentCategory.AUDIO_GENERATION) == "hot-audio-model"
     finally:
         await chat_plugin._close_runtime_state(replacement)
 
@@ -616,11 +613,12 @@ async def test_apply_runtime_settings_atomically_publishes_new_chat_state(
     chat_plugin,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """提示词和访问权限一同发布到新快照，旧资源在切换后释放。"""
     original_state = chat_plugin._runtime_state
     values = runtime_config_to_plain_values(original_state.config)
     values.update(
         {
-            "chat_model": "hot-model-v3",
+            "chat_system_prompt": "hot-model-v3",
             "chat_allowed_users": ["940000000000013"],
         }
     )
@@ -641,7 +639,7 @@ async def test_apply_runtime_settings_atomically_publishes_new_chat_state(
     try:
         await chat_plugin._apply_runtime_settings(VersionedSettings(config=candidate, revision=2))
 
-        assert chat_plugin.plugin_config.chat_model == "hot-model-v3"
+        assert chat_plugin.plugin_config.chat_system_prompt == "hot-model-v3"
         assert chat_plugin.access_policy.allowed_users == frozenset({"940000000000013"})
         stop_auto.assert_awaited_once_with()
         start_auto.assert_awaited_once_with()
@@ -687,9 +685,10 @@ async def test_apply_runtime_settings_waits_for_in_flight_message(
     chat_plugin,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """提示词热刷新等待在途对话归还租约，避免提前释放旧客户端。"""
     original_state = chat_plugin._runtime_state
     values = runtime_config_to_plain_values(original_state.config)
-    values["chat_model"] = "hot-model-after-in-flight-message"
+    values["chat_system_prompt"] = "hot-model-after-in-flight-message"
     candidate = RuntimeConfig.model_validate(values)
     replacement_state = replace(original_state, config=candidate)
     entered = asyncio.Event()

@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING
 
 from agent_bot.content_classifier import ContentCategory
-from agent_bot.model_router import ContentModelRouter
+from agent_bot.model_router import AgentContentModelRouter, ContentModelRouter
 from agent_bot.models import ChatContext, ChatMediaResponse, ChatMessage, MediaOutputType
 from agent_bot.services.chat.contracts import ChatClient
 from agent_bot.services.chat.prompting import ChatPromptBuilder
@@ -29,7 +29,7 @@ class ChatMediaGenerator:
         store: ConversationStoreProtocol,
         prompt_builder: ChatPromptBuilder,
         request_coordinator: ChatRequestCoordinator,
-        model_router: ContentModelRouter,
+        model_router: ContentModelRouter | AgentContentModelRouter,
         model_guard: RoutedModelGuard | None,
         context_provider: Callable[..., Awaitable[ConversationContext]] | None = None,
     ) -> None:
@@ -96,7 +96,7 @@ class ChatMediaGenerator:
                 if output_type == "IMAGE"
                 else ContentCategory.AUDIO_GENERATION
             )
-            model_id = self._model_router.model_for(category)
+            model_id = await self._model_router.resolve(category)
             if self._model_guard is not None:
                 # 媒体预检按输出类型检查模型能力。
                 from agent_bot.ai.routing import RoutedModelGuard

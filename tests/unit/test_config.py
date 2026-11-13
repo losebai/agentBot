@@ -38,13 +38,12 @@ def test_robot_system_prompt_may_be_empty(prompt: str) -> None:
 
 
 def test_config_has_safe_operational_defaults() -> None:
-    """保留模型与群背景默认值，会话上下文不再暴露过期配置。"""
+    """保留群背景和会话默认值，聊天模型配置统一由角色目录提供。"""
     config = make_config()
 
-    assert config.chat_model == "Qwen/Qwen3-8B"
-    assert config.chat_vision_model == "Qwen/Qwen2.5-VL-7B-Instruct"
-    assert config.chat_image_model == "gpt-image-1"
-    assert config.chat_image_model != config.chat_vision_model
+    assert {"chat_model", "chat_vision_model", "chat_image_model"}.isdisjoint(
+        type(config).model_fields,
+    )
     assert config.chat_history_turns == 6
     assert "chat_history_ttl_seconds" not in type(config).model_fields
     assert config.chat_group_recent_context_enabled is False
@@ -823,12 +822,6 @@ def test_runtime_config_accepts_large_persistent_memory_windows() -> None:
         ("chat_config_refresh_interval_seconds", 0.5),
         ("chat_config_refresh_interval_seconds", 301),
         ("chat_system_prompt", "x" * 20_001),
-        ("chat_vision_model", ""),
-        ("chat_vision_model", "x" * 256),
-        ("chat_vision_model", "vision\0model"),
-        ("chat_image_model", ""),
-        ("chat_image_model", "x" * 256),
-        ("chat_image_model", "image\0model"),
     ],
 )
 def test_config_rejects_invalid_bounds(field: str, value: object) -> None:

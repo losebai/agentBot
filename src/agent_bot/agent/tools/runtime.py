@@ -179,7 +179,11 @@ class ToolRuntime:
             if authority.entry == "admin" and set(authority.allowed_tools) & ADMIN_MEDIA_TOOLS:
                 if self.admin_media_tools is None or media_scope is None:
                     raise AgentError("MEDIA_NOT_READY", status_code=503)
-                session = self.admin_media_tools.bind(media_scope, images)
+                session = self.admin_media_tools.bind(
+                    media_scope, images,
+                    model=(f"model:{snapshot.agent.model_id}" if snapshot.agent
+                           else snapshot.resolved.model.reference),
+                )
                 definitions.extend(session.definitions)
                 for tool in session.definitions:
                     if tool.name in handlers:

@@ -46,6 +46,22 @@ def test_removed_search_binding_is_ignored_and_cleaned_on_save(
     assert "chat_python_search_mcp_code" not in admin_store.load_values()[0]
 
 
+@pytest.mark.parametrize("name", ["chat_model", "chat_vision_model", "chat_image_model"])
+def test_retired_model_settings_are_ignored_removed_and_rejected(
+    admin_store, admin_runtime, fake_mysql, name,
+):
+    """旧原始文本不阻止加载；API 拒绝旧字段，正常保存后清除历史行。"""
+    fake_mysql.table.append({"config_key": name, "config_value": "retired-raw-model"})
+    fake_mysql.commit()
+    manager = service(admin_store, admin_runtime)
+    assert name not in {field.name for field in manager.read().fields}
+    with pytest.raises(ValidationError):
+        update(1, **{name: "replacement"})
+    manager.update(update(1, chat_llm_temperature=0.4))
+    assert name not in admin_store.load_values()[0]
+    assert all(row["config_key"] != name for row in fake_mysql.table)
+
+
 def test_structured_values_use_json_kind_without_confusing_generic_element_types(
     admin_store, admin_runtime,
 ):

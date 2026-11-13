@@ -32,7 +32,7 @@ it('机器人配置将模型和 Agent 归入 LLM，提及授权归入 QQ，端�
   expect(await screen.findByLabelText('监听端口')).toBeDisabled();
   for (const field of agentFields) expect(screen.queryByLabelText(field.description)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'LLM设置' }));
-  expect(screen.getByLabelText('聊天模型')).toBeVisible();
+  expect(screen.queryByLabelText('聊天模型')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('搜索 MCP 服务')).not.toBeInTheDocument();
   for (const field of agentFields.filter(field => !['chat_mention_tool_enabled', 'chat_web_search_max_steps', 'chat_llm_context_max_chars'].includes(field.name))) {
     expect(screen.getByLabelText(field.description)).toBeVisible();
@@ -64,8 +64,8 @@ it('在机器人配置修改 Agent 运行字段，保存保留原有版本边界
   for (const field of agentFields.filter(field => !['chat_mention_tool_enabled', 'chat_web_search_max_steps', 'chat_llm_context_max_chars'].includes(field.name))) {
     expect(screen.getByLabelText(field.description)).toBeVisible();
   }
-  expect(screen.getByLabelText('聊天模型')).toBeVisible();
-  await chooseSelect(screen.getByLabelText('角色 选择'), '默认：使用当前聊天模型与提示词');
+  expect(screen.queryByLabelText('聊天模型')).not.toBeInTheDocument();
+  await chooseSelect(screen.getByLabelText('角色 选择'), '未选择角色');
   fireEvent.change(screen.getByLabelText('Agent 工具调用次数'), { target: { value: '50' } });
   expect(screen.getByLabelText('LLM 上下文限制 (K)')).toHaveValue(120);
   expect(screen.getByLabelText('上下文压缩阈值 (%)')).toHaveValue(80);

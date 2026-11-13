@@ -99,22 +99,23 @@ class AdminMediaTools:
             names.add("tts_generate")
         return frozenset(names)
 
-    def bind(self, scope, images):
-        """管理执行与会话归属来自服务器，QQ 入口不可借用此适配器。"""
+    def bind(self, scope, images, *, model: str):
+        """管理执行与模型来自执行快照，QQ 入口不可借用此适配器。"""
         if scope.owner.entry != "admin":
             raise AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)
-        return AdminMediaToolSession(self, scope, images)
+        return AdminMediaToolSession(self, scope, images, model=model)
 
 
 class AdminMediaToolSession:
     """一次执行只允许一张图片与一段语音，失败调用同样占用额度。"""
 
-    def __init__(self, owner, scope, images):
-        """为当前执行构造独立额度与有限工具说明。"""
+    def __init__(self, owner, scope, images, *, model: str):
+        """为当前执行固定模型、独立额度与有限工具说明。"""
         self.owner, self.scope, self.images, self.used = owner, scope, images, set()
+        self.model = model
         descriptions = {
             "image_generate": (
-                "直接使用管理员配置的图片生成模型生成一张图片，无需 Comfy 工作流。"
+                "使用当前 Agent 模型的生图能力生成一张图片，无需 Comfy 工作流。"
                 "prompt 写完整画面要求，start_reply 写开画文案；结果保存为当前会话附件。"
                 "只支持文生图，不能把当前附图作为编辑输入。与工作流生图共享一次额度。"
             ),
@@ -218,7 +219,7 @@ class AdminMediaToolSession:
         """模型、预算和会话身份来自服务端，附件关联当前 Agent 执行以供历史查询。"""
         config = self.owner.config
         request = ChatMediaRequest(
-            model=config.chat_image_model, session_id=self.scope.owner.session_id,
+            model=self.model, session_id=self.scope.owner.session_id,
             request_id=f"agent-{self.scope.execution_id}", user="admin", output_type="IMAGE",
             prompt=parsed.prompt, image_format=config.chat_image_response_format,
             timeout_seconds=max(1, int(min(120, config.chat_image_timeout_seconds))),

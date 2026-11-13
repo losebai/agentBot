@@ -54,7 +54,8 @@ class AgentRunStore(AiDatabase):
                     tuple(values.values()),
                 )
             if table == "agent_bot_agent_run":
-                insert_record(connection, python_record(values, "agent", record.request_context))
+                insert_record(connection, python_record(values, "agent", record.request_context,
+                                                        knowledge_review_enabled=False))
 
         await self.run(write, write=True)
 

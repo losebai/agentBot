@@ -89,7 +89,7 @@ async def test_auth_mode_and_management_password_boundary(admin_store, admin_run
         assert mode.status_code == 200
         assert mode.json() == {"password_required": bool(password)}
         assert mode.headers["cache-control"] == "no-store"
-        update = {"expected_revision": 1, "values": {"chat_model": "new-model"}}
+        update = {"expected_revision": 1, "values": {"chat_system_prompt": "new-model"}}
         read = await client.get("/api/v1/settings")
         write = await client.patch("/api/v1/settings", json=update)
         assert read.status_code == (401 if password else 200)
@@ -121,7 +121,7 @@ async def test_settings_conflict_and_secret_validation_are_safe(api):
         headers=HEADERS,
         json={
             "expected_revision": 1,
-            "values": {"chat_model": "new-model"},
+            "values": {"chat_system_prompt": "new-model"},
         },
     )
     assert response.status_code == 200
@@ -133,7 +133,7 @@ async def test_settings_conflict_and_secret_validation_are_safe(api):
         headers=HEADERS,
         json={
             "expected_revision": 1,
-            "values": {"chat_model": "stale-model"},
+            "values": {"chat_system_prompt": "stale-model"},
         },
     )
     assert conflict.status_code == 409
@@ -181,10 +181,10 @@ async def test_chat_only_calls_plain_ai_and_returns_real_reply(
         200, json={"message": {"role": "assistant", "content": "actual reply"}, "done": True},
     ))
     admin_runtime.ai_service = service
-    admin_runtime.config = admin_runtime.config.model_copy(update={"chat_model": "local"})
     try:
         response = await api.post(
-            "/api/v1/chat", headers=HEADERS, json={"prompt": "hello", "session_id": "web-test"}
+            "/api/v1/chat", headers=HEADERS,
+            json={"prompt": "hello", "session_id": "web-test", "model": "local"},
         )
         assert response.status_code == 200, response.text
         assert response.json()["content"] == "actual reply"
@@ -203,15 +203,57 @@ async def test_ai_timeout_is_safe_and_not_a_success(
 
     service = await make_service(catalog, ai_params, ai_database, timeout)
     admin_runtime.ai_service = service
-    admin_runtime.config = admin_runtime.config.model_copy(update={"chat_model": "local"})
     try:
         response = await api.post(
-            "/api/v1/chat", headers=HEADERS, json={"prompt": "hello", "session_id": "web-test"}
+            "/api/v1/chat", headers=HEADERS,
+            json={"prompt": "hello", "session_id": "web-test", "model": "local"},
         )
         assert response.status_code == 504
         assert "private-upstream-token" not in response.text
     finally:
         await service.aclose()
+
+
+async def test_default_chat_requires_a_selected_agent(api):
+    """移除全局模型后，未指定测试模型也未选角色时返回可操作的配置错误。"""
+    response = await api.post(
+        "/api/v1/chat", headers=HEADERS, json={"prompt": "hello", "session_id": "web-test"},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "AGENT_REQUIRED"
+
+
+async def test_chat_probe_uses_latest_agent_binding_unless_model_is_explicit(
+    admin_runtime, seeded_model, agent_database, agent_params,
+):
+    """默认测试读取角色最新主模型；显式选择测试模型仍保持独立。"""
+    from types import SimpleNamespace
+
+    from agent_bot.admin.chat import ChatProbe
+    from agent_bot.admin.models import ChatRequest
+    from agent_bot.agent.catalog import AgentCatalog
+    from agent_bot.agent.contracts import AgentCreate, AgentUpdate
+    from agent_bot.ai.contracts import ModelCreate
+
+    models, provider, model = seeded_model
+    other = await models.create_model(ModelCreate(
+        provider_id=provider.id, upstream_model="other", enabled=True,
+    ))
+    agents = AgentCatalog(agent_params, connect=agent_database.connect)
+    agent = await agents.create_agent(AgentCreate(
+        name="助手", code="helper", enabled=True, model_id=model.id,
+    ))
+    admin_runtime.agent_service = SimpleNamespace(catalog=agents)
+    admin_runtime.config = admin_runtime.config.model_copy(
+        update={"chat_python_agent_code": "helper"},
+    )
+    probe = ChatProbe(admin_runtime)
+    request = ChatRequest(prompt="hello", session_id="test")
+    assert (await probe.text_request(request, "first", [])).model == model.reference
+    await agents.update_agent(agent.id, AgentUpdate(expected_revision=1, model_id=other.id))
+    assert (await probe.text_request(request, "second", [])).model == other.reference
+    explicit = request.model_copy(update={"model": model.reference})
+    assert (await probe.text_request(explicit, "explicit", [])).model == model.reference
 
 
 async def test_chat_refuses_browser_selected_tools_or_target(api):

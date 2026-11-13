@@ -38,7 +38,7 @@ async def test_admin_h3_requires_owned_image_and_saves_video_attachment(
             },
         )
         image = SimpleNamespace(media_type="image/png", data=b"original")
-        session = tools.bind(SCOPE, (image,))
+        session = tools.bind(SCOPE, (image,), model="model:1")
         result = await session.call(call)
         assert result.attachments[0].mime_type == "video/mp4"
         asset = result.attachments[0]

@@ -29,6 +29,7 @@ _COMBINATION_FIELDS = {
         'CHAT_AUTO_SPEAK_GROUPS',
         'CHAT_AUTO_SPEAK_MCP_CODE',
     ),
+    "Laya auto-speak requires registered MCP code": ("CHAT_AUTO_SPEAK_MCP_CODE",),
     "chat_db_user is required for mysql": ("CHAT_DB_USER",),
     "chat_db_password is required for mysql": ("CHAT_DB_PASSWORD",),
 }

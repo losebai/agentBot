@@ -117,6 +117,7 @@ class ConversationHandler:
         group_members_refresher: GroupMemberProvider,
         reply_service: OneBotReplyService,
         material_receiver_provider: Callable[[], MaterialReceiver | None] = lambda: None,
+        video_asset_receiver_provider: Callable[[], object | None] = lambda: None,
     ) -> None:
         """保存聊天编排需要的热更新依赖。"""
 
@@ -134,6 +135,7 @@ class ConversationHandler:
         self._group_members_refresher = group_members_refresher
         self._reply_service = reply_service
         self._material_receiver_provider = material_receiver_provider
+        self._video_asset_receiver_provider = video_asset_receiver_provider
 
     def material_registrar(self, bot: Bot, event: MessageEvent):
         """接收和引用绑定同一真实会话，模型不能指定素材归属。"""
@@ -144,6 +146,22 @@ class ConversationHandler:
 
         async def register(segment):
             """嵌套引用沿用外层请求授权，不相信转发内伪造的身份。"""
+            return await receiver.register(
+                bot, owner, segment,
+                group_id=event.group_id if isinstance(event, GroupMessageEvent) else None,
+            )
+
+        return register
+
+    def video_asset_registrar(self, bot: Bot, event: MessageEvent):
+        """只为已授权的 B 站投稿会话登记视频，归属仍由真实 QQ 事件绑定。"""
+        receiver = self._video_asset_receiver_provider()
+        if receiver is None:
+            return None
+        owner = MediaOwner(entry="qq", session_id=self._session_id_provider(bot, event))
+
+        async def register(segment):
+            """视频下载和 MP4 校验由媒体接收器执行，模型不能指定远程地址。"""
             return await receiver.register(
                 bot, owner, segment,
                 group_id=event.group_id if isinstance(event, GroupMessageEvent) else None,
@@ -247,19 +265,32 @@ class ConversationHandler:
                 max_images=config.chat_max_images_per_message,
             )
             register = self.material_registrar(bot, event)
-            if register is None:
+            video_register = self.video_asset_registrar(bot, event)
+            if register is None and video_register is None:
                 return parsed
             segments = [segment for segment in message if segment.type in {"image", "file"}]
             if len(segments) > 16:
                 raise ValueError("一次最多接收十六个素材")
-            assets = [await register(segment) for segment in segments]
+            assets = [await register(segment) for segment in segments] if register else []
             labels = "\n".join(
                 f"[{'图片' if asset.kind == 'image' else '文件'} 素材ID={asset.id} "
                 f"名称={asset.name}]" for asset in assets
             )
+            video_labels: list[str] = []
+            if (
+                video_register is not None
+                and "bilibili_publish_video" in self._available_tools_provider(event)
+            ):
+                for segment in (item for item in message if item.type == "video"):
+                    asset = await video_register(segment)
+                    video_labels.append(f"[视频 投稿资产ID={asset.id}]")
             return replace(
-                parsed, prompt="\n".join(value for value in (parsed.prompt, labels) if value),
-                image_urls=(), material_ids=tuple(dict.fromkeys(asset.id for asset in assets)),
+                parsed,
+                prompt="\n".join(
+                    value for value in (parsed.prompt, labels, *video_labels) if value
+                ),
+                image_urls=() if register else parsed.image_urls,
+                material_ids=tuple(dict.fromkeys(asset.id for asset in assets)),
                 image_material_ids=tuple(dict.fromkeys(
                     asset.id for asset, segment in zip(assets, segments, strict=True)
                     if segment.type == "image"
@@ -534,6 +565,11 @@ class ConversationHandler:
                     max_videos=MAX_VIDEOS_PER_MESSAGE,
                     max_prompt_chars=config.chat_max_input_chars,
                     register_material=self.material_registrar(bot, event),
+                    register_video=(
+                        self.video_asset_registrar(bot, event)
+                        if "bilibili_publish_video" in self._available_tools_provider(event)
+                        else None
+                    ),
                 )
             except ImageRecognitionDisabledError:
                 await self._finish_reply(

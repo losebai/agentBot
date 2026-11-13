@@ -145,10 +145,22 @@ def install_admin(app: FastAPI, store, runtime, admin: AdminConfig) -> None:
         async with runtime.lease(read_only=True):
             config = runtime.config
             service = getattr(runtime, "ai_service", None)
-            python_ai = (
-                await service.readiness(config.chat_model) if service is not None else None
-            )
             agent_service = getattr(runtime, "agent_service", None)
+            configured_model = ""
+            model_error = None
+            if agent_service is not None and config.chat_python_agent_code:
+                try:
+                    configured_model = await agent_service.catalog.model_reference(
+                        config.chat_python_agent_code,
+                    )
+                except AiError as error:
+                    # 独立保留目录错误码，状态页不能把解析失败展示成正常的空模型。
+                    model_error = error.code
+            python_ai = (
+                await service.readiness(configured_model or None) if service is not None else None
+            )
+            if python_ai is not None and model_error:
+                python_ai = python_ai.model_copy(update={"code": model_error})
             python_agent = (
                 await agent_service.readiness(config.chat_python_agent_code)
                 if agent_service
@@ -196,7 +208,7 @@ def install_admin(app: FastAPI, store, runtime, admin: AdminConfig) -> None:
             database_revision=snapshot.database_revision,
             applied_revision=snapshot.applied_revision,
             restart_required_fields=snapshot.restart_required_fields,
-            configured_model=config.chat_model,
+            configured_model=configured_model,
             python_ai=python_ai,
             configured_agent=config.chat_python_agent_code,
             python_agent=python_agent,

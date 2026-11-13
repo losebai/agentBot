@@ -130,6 +130,7 @@ class AgentService:
         maximum = self.maximum_tool_calls
         messages = [TurnMessage(
             role=m.role, text=m.content, current_context=m.current_context,
+            history_request_id=m.history_request_id,
         ) for m in request.messages]
         if not messages or messages[-1].role != "user":
             messages.append(TurnMessage(role="user", text=request.prompt))

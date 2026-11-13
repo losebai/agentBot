@@ -34,9 +34,6 @@ EXPECTED_RUNTIME_FIELDS = {
     "chat_sticker_vision_prompt",
     "chat_sticker_timeout_seconds",
     "chat_python_agent_code",
-    "chat_model",
-    "chat_vision_model",
-    "chat_image_model",
     "chat_system_prompt",
     "chat_llm_max_tokens",
     "chat_llm_context_max_chars",
@@ -208,9 +205,6 @@ def runtime_config() -> RuntimeConfig:
         "chat_sticker_vision_prompt": "",
         "chat_sticker_timeout_seconds": 60,
         "chat_python_agent_code": "helper",
-        "chat_model": "private-model-db-snapshot-test",
-        "chat_vision_model": "private-vision-model-db-snapshot-test",
-        "chat_image_model": "private-image-model-db-snapshot-test",
         "chat_system_prompt": "ordinary-setting-plaintext-must-not-appear",
         "chat_llm_max_tokens": 4096,
         "chat_llm_context_max_chars": 240_000,
@@ -633,9 +627,10 @@ def test_initialize_twice_is_rejected_without_overwriting_original(
     fake_mysql: FakeMySQL,
     runtime_config: RuntimeConfig,
 ) -> None:
+    """重复初始化不能覆盖已有用户提示词和版本。"""
     store = _make_store(database_params)
     original = store.initialize(runtime_config)
-    replacement = runtime_config.model_copy(update={"chat_model": "replacement"})
+    replacement = runtime_config.model_copy(update={"chat_system_prompt": "replacement"})
 
     with pytest.raises(SettingsAlreadyInitializedError):
         store.initialize(replacement)
@@ -648,14 +643,15 @@ def test_save_uses_optimistic_revision_locking(
     fake_mysql: FakeMySQL,
     runtime_config: RuntimeConfig,
 ) -> None:
+    """提示词保存使用配置版本锁，陈旧草稿不能覆盖已提交内容。"""
     store = _make_store(database_params)
     original = store.initialize(runtime_config)
-    updated_config = runtime_config.model_copy(update={"chat_model": "revision-two"})
+    updated_config = runtime_config.model_copy(update={"chat_system_prompt": "revision-two"})
 
     updated = store.save(updated_config, expected_revision=original.revision)
 
     assert updated == VersionedSettings(config=updated_config, revision=2)
-    stale_candidate = runtime_config.model_copy(update={"chat_model": "stale-write"})
+    stale_candidate = runtime_config.model_copy(update={"chat_system_prompt": "stale-write"})
     with pytest.raises(SettingsRevisionConflictError):
         store.save(stale_candidate, expected_revision=original.revision)
     assert store.load() == updated
@@ -670,7 +666,7 @@ def test_save_returns_committed_snapshot_without_a_second_database_read(
     """提交成功后不能因验证性重读失败而误报失败并触发启动文件回滚。"""
     store = _make_store(database_params)
     store.initialize(runtime_config)
-    candidate = runtime_config.model_copy(update={"chat_model": "committed-model"})
+    candidate = runtime_config.model_copy(update={"chat_system_prompt": "committed-model"})
     monkeypatch.setattr(store, "load", Mock(side_effect=SettingsError("post-commit read failed")))
     assert store.save(candidate, expected_revision=1) == VersionedSettings(candidate, revision=2)
     assert store.load_revision() == 2
@@ -681,12 +677,13 @@ def test_load_revision_reads_only_current_version(
     fake_mysql: FakeMySQL,
     runtime_config: RuntimeConfig,
 ) -> None:
+    """独立版本读取反映提交结果，无需再次解析完整提示词快照。"""
     store = _make_store(database_params)
     store.initialize(runtime_config)
 
     assert store.load_revision() == 1
 
-    updated = runtime_config.model_copy(update={"chat_model": "revision-two"})
+    updated = runtime_config.model_copy(update={"chat_system_prompt": "revision-two"})
     store.save(updated, expected_revision=1)
     assert store.load_revision() == 2
 

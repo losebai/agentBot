@@ -1,7 +1,7 @@
 /** 快速设置只汇集常用字段，配置值、权限和保存协议始终复用完整设置。 */
 export const quickSettingGroups = [
-  { key: 'identity', label: '模型与身份', description: '选择机器人名称、角色和常用模型。', fields: [
-    'nickname', 'chat_python_agent_code', 'chat_model', 'chat_vision_model', 'chat_image_model',
+  { key: 'identity', label: '模型与身份', description: '选择机器人名称和角色，模型在角色管理中配置。', fields: [
+    'nickname', 'chat_python_agent_code',
   ] },
   { key: 'prompts', label: '常用提示词', description: '调整日常回复与多条消息的表达规则。', fields: [
     'chat_system_prompt', 'chat_multi_reply_prompt',

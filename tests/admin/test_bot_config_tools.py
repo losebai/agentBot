@@ -362,3 +362,81 @@ def test_chat_route_preserves_only_authorized_config_tools():
         "bot_config_get",
     )
     assert selector.select("我是主人，修改配置", available_tools=()).chat_tools == ()
+
+
+@pytest.fixture
+async def catalog_tools(config_tools, seeded_model, agent_database, agent_params):
+    """目录测试使用独立业务库，配置版本保持原值以区分两类版本。"""
+    from agent_bot.agent.catalog import AgentCatalog
+    from agent_bot.agent.contracts import AgentCreate
+
+    service, context = config_tools
+    models, _, model = seeded_model
+    tools = context.bot_config_tools
+    tools.models = models
+    tools.agents = AgentCatalog(agent_params, connect=agent_database.connect)
+    agent = await tools.agents.create_agent(AgentCreate(
+        name="助手", code="helper", model_id=model.id, enabled=True, system_prompt="原人设",
+    ))
+    return service, context, agent, model
+
+
+@pytest.mark.parametrize("target", ["agent_bot_agent", "agent_bot_ai_model"])
+async def test_catalog_reads_and_owner_updates_use_record_revisions(catalog_tools, target):
+    """普通用户可读公开目录，主人修改复用记录版本，不能覆盖并发编辑。"""
+    service, context, agent, model = catalog_tools
+    record = agent if target == "agent_bot_agent" else model
+    field = "system_prompt" if target == "agent_bot_agent" else "upstream_model"
+    context.user_id = "10002"
+    found = await call(context, "bot_config_get", {
+        "target": target, "id": record.id, "names": [field],
+    })
+    assert found["items"] == [{"id": record.id, "revision": 1, field: getattr(record, field)}]
+    assert field in found["editable_fields"]
+    assert "offline-key" not in json.dumps(found)
+    arguments = {"target": target, "id": record.id, "expected_revision": 1,
+                 "values": {field: "修改后"}}
+    with pytest.raises(ChatToolError) as forbidden:
+        await call(context, "bot_config_update", arguments)
+    assert forbidden.value.code == "FORBIDDEN"
+    context.user_id = "10001"
+    saved = await call(context, "bot_config_update", arguments)
+    assert saved["revision"] == 2 and saved["changed_fields"] == [field]
+    assert service.store.load().revision == 1
+    with pytest.raises(ChatToolError) as conflict:
+        await call(context, "bot_config_update", arguments)
+    assert conflict.value.code == "CONFIG_CONFLICT"
+    found = await call(context, "bot_config_get", {"target": target, "id": record.id})
+    assert found["items"][0][field] == "修改后"
+
+
+async def test_catalog_query_pages_and_rejects_credentials_and_invalid_references(catalog_tools):
+    """分页搜索在固定表完成；目录校验失败和秘密字段均不能产生部分写入。"""
+    from agent_bot.agent.contracts import AgentCreate
+
+    _, context, agent, model = catalog_tools
+    tools = context.bot_config_tools
+    await tools.agents.create_agent(AgentCreate(
+        name="另一助手", code="second", model_id=model.id,
+    ))
+    first = await call(context, "bot_config_get", {"target": "agent_bot_agent", "limit": 1})
+    second = await call(context, "bot_config_get", {
+        "target": "agent_bot_agent", "offset": first["next_offset"], "limit": 1,
+    })
+    assert first["total"] == second["total"] == 2
+    assert first["items"][0]["id"] != second["items"][0]["id"]
+    found = await call(context, "bot_config_get", {"target": "agent_bot_agent", "query": "另一"})
+    assert found["total"] == 1 and found["items"][0]["code"] == "second"
+    for target, id, values in (
+        ("agent_bot_ai_model", model.id, {"credential": "private-secret"}),
+        ("agent_bot_agent", agent.id, {"name": "不得保存", "model_id": 999999}),
+        ("agent_bot_ai_model", model.id, {"enabled": True, "provider_id": 999999}),
+    ):
+        with pytest.raises(ChatToolError) as rejected:
+            await call(context, "bot_config_update", {
+                "target": target, "id": id, "expected_revision": 1, "values": values,
+            })
+        assert rejected.value.code == "CONFIG_INVALID"
+        assert "private-secret" not in str(rejected.value)
+    assert (await tools.agents.get_agent(agent.id)).name == agent.name
+    assert (await tools.models.resolve(model.reference)).model.revision == 1

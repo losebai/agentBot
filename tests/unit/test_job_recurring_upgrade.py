@@ -8,6 +8,7 @@ from tests.unit.test_database_upgrade import (
     query,
     resource,
     without_job_recurring,
+    without_knowledge_review_index,
 )
 from tests.unit.test_database_upgrade_mysql import mysql_factory
 
@@ -18,7 +19,8 @@ from agent_bot.settings import DatabaseParams
 def old_resource(name):
     """完整旧 0.6.3 尚未包含周期字段，其他已发布结构均保留。"""
     script = resource(name)
-    return without_job_recurring(script) if name == 'agent_bot_init.sqlite.sql' else script
+    return (without_job_recurring(without_knowledge_review_index(script))
+            if name == 'agent_bot_init.sqlite.sql' else script)
 
 
 def test_existing_063_recurring_upgrade_preserves_oneshot_and_matches_new_database(
@@ -36,7 +38,8 @@ def test_existing_063_recurring_upgrade_preserves_oneshot_and_matches_new_databa
             "VALUES ('old','owner','old','10001','s','10002','private','model:1',"
             "'原提示','原任务','SUCCEEDED','2026-11-01','2026-11-01','原结果')")
     result = upgrade_database(legacy_database, read_resource=resource)
-    assert result.previous_version == '0.6.3' and result.applied == ('job-recurring-v1',)
+    assert result.previous_version == '0.6.3'
+    assert result.applied == ('job-recurring-v1', 'knowledge-review-index-v1')
     assert query(legacy_database, 'SELECT prompt,result,schedule_id,repeat_interval_seconds,'
                  'repeat_enabled FROM agent_bot_job') == [('原任务', '原结果', None, None, 0)]
     with sqlite3.connect(legacy_database.sqlite_path) as upgraded, sqlite3.connect(
@@ -62,7 +65,7 @@ def test_mysql_recurring_upgrade_resumes_each_committed_statement(
     with pytest.raises(UpgradeError, match='job-recurring-v1'):
         upgrade_database(params, connect=connect, read_resource=resource)
     assert upgrade_database(params, connect=connect, read_resource=resource).applied == (
-        'job-recurring-v1',)
+        'job-recurring-v1', 'knowledge-review-index-v1')
     for column in ('schedule_id', 'repeat_interval_seconds', 'repeat_enabled'):
         assert sum(f'ADD COLUMN {column} ' in event for event in state.events) == 1
     assert sum(event.startswith('CREATE UNIQUE INDEX uk_job_schedule_run')

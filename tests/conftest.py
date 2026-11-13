@@ -82,8 +82,11 @@ def chat_plugin(
     after_nonebot_init: None,
     monkeypatch: pytest.MonkeyPatch,
 ):
+    """插件集成只替换外部目录读取，实际模型绑定由隔离数据库测试覆盖。"""
+    from agent_bot.agent.catalog import AgentCatalog
     from agent_bot.plugin import application as chat_plugin_module
 
+    monkeypatch.setattr(AgentCatalog, "model_reference", AsyncMock(return_value="model:1"))
     # 入队预检同样访问目录；普通插件测试使用显式替身，配置失败另有定向测试。
     monkeypatch.setattr(
         chat_plugin_module.chat_service, "_model_guard",

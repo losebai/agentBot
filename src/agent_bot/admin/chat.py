@@ -3,6 +3,7 @@
 from contextlib import aclosing
 
 from agent_bot.admin.models import ChatRequest, ChatResponse
+from agent_bot.agent.errors import AgentError
 from agent_bot.ai.contracts import TextRequest
 from agent_bot.models import ChatMessage, LlmRequestOptions
 
@@ -15,11 +16,10 @@ class ChatProbe:
         self.runtime = runtime
 
     async def complete(self, request: ChatRequest, request_id: str) -> ChatResponse:
-        """按可选的机器人提示词构造消息，通过模型目录完成普通对话。"""
+        """先校验模型选择，再借用当前 AI 服务完成独立普通对话。"""
         async with self.runtime.lease():
-            result = await self.runtime.ai_service.complete(
-                self.text_request(request, request_id, self.build_messages(request))
-            )
+            body = await self.text_request(request, request_id, self.build_messages(request))
+            result = await self.runtime.ai_service.complete(body)
             return ChatResponse(
                 content=result.content, request_id=request_id, metadata=result.metadata()
             )
@@ -32,9 +32,16 @@ class ChatProbe:
         messages.append(ChatMessage(role="user", content=request.prompt))
         return messages
 
-    def text_request(self, request: ChatRequest, request_id: str, messages) -> TextRequest:
-        """只允许模型引用和有界历史，由服务端配置生成协议参数。"""
+    async def text_request(self, request: ChatRequest, request_id: str, messages) -> TextRequest:
+        """显式模型优先，未指定时读取已选角色的主模型，不保留旧的全局默认。"""
         config = self.runtime.config
+        model = request.model
+        if model is None:
+            if not config.chat_python_agent_code:
+                raise AgentError("AGENT_REQUIRED", status_code=422)
+            model = await self.runtime.agent_service.catalog.model_reference(
+                config.chat_python_agent_code,
+            )
         options = LlmRequestOptions(
             **{
                 name: getattr(config, f"chat_llm_{name}")
@@ -42,7 +49,7 @@ class ChatProbe:
             }
         )
         return TextRequest(
-            model=request.model or config.chat_model,
+            model=model,
             session_id=f"admin_{request.session_id}",
             request_id=request_id,
             prompt=request.prompt,
@@ -55,8 +62,9 @@ class ChatProbe:
         """整个流式响应持有同一运行时，断开时关闭模型输出迭代器。"""
         async with self.runtime.lease():
             messages = self.build_messages(request)
+            body = await self.text_request(request, request_id, messages)
             async with aclosing(
-                self.runtime.ai_service.stream(self.text_request(request, request_id, messages))
+                self.runtime.ai_service.stream(body)
             ) as events:
                 async for event in events:
                     yield event

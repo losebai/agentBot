@@ -58,7 +58,7 @@ async def test_admin_generates_one_image_and_one_speech(
     """每种生成额度最多一次，重复调用不产生第二次上游副作用。"""
     async with storage(media_database, agent_params, tmp_path / "media", media_clock) as store:
         tools, workflow, tts, _ = adapters(store, tmp_path)
-        session = tools.bind(SCOPE, ())
+        session = tools.bind(SCOPE, (), model="model:1")
         assert {tool.name for tool in session.definitions} == {
             "local_workflow_list",
             "local_workflow_generate_image",
@@ -88,7 +88,7 @@ async def test_admin_rejects_invalid_args_and_image_count(
     """工作流键、任意路径、QQ 专属工具和多图在副作用之前失败。"""
     async with storage(media_database, agent_params, tmp_path / "media", media_clock) as store:
         tools, workflow, _, _ = adapters(store, tmp_path)
-        session = tools.bind(SCOPE, ())
+        session = tools.bind(SCOPE, (), model="model:1")
         for call in [
             workflow_call("../secret"),
             ToolCall(call_id="x", name="local_workflow_tasks", arguments={}),
@@ -103,7 +103,7 @@ async def test_admin_rejects_invalid_args_and_image_count(
         image = ImagePreparer().prepare(picture(), None)
         for images in [(), (image, image)]:
             with pytest.raises(AgentError, match="MEDIA_IMAGE_REQUIRED"):
-                await tools.bind(SCOPE, images).call(workflow_call())
+                await tools.bind(SCOPE, images, model="model:1").call(workflow_call())
         workflow.prepare_request.assert_not_called()
 
 
@@ -122,7 +122,7 @@ async def test_admin_cancel_only_owns_current_prompt(
             await asyncio.Event().wait()
 
         workflow.generate.side_effect = generate
-        task = asyncio.create_task(tools.bind(SCOPE, ()).call(workflow_call()))
+        task = asyncio.create_task(tools.bind(SCOPE, (), model="model:1").call(workflow_call()))
         await asyncio.wait_for(ready.wait(), 2)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

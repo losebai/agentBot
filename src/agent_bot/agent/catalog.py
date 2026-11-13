@@ -218,6 +218,26 @@ class AgentCatalog(AiDatabase):
     async def get_agent(self, id):
         return await self.run(lambda c: self._get(c, "agent", id))
 
+    async def model_reference(self, code: str | None, *, vision: bool = False) -> str:
+        """按已选择角色读取模型绑定；未选角色或缺少视觉模型时明确拒绝。"""
+        if not code:
+            raise AgentError("AGENT_REQUIRED", status_code=422)
+
+        def read(connection):
+            """仅查询当前绑定，不隐式选择其他角色、模型或供应商。"""
+            agent = query(connection, "SELECT model_id,vision_model_id,enabled "
+                          "FROM agent_bot_agent WHERE code=%s", (code,), one=True)
+            if agent is None:
+                raise AgentError("AGENT_CONFIG_NOT_FOUND", status_code=404)
+            if not agent["enabled"]:
+                raise AgentError("AGENT_CONFIG_DISABLED", status_code=409)
+            model_id = agent["vision_model_id"] if vision else agent["model_id"]
+            if model_id is None:
+                raise AgentError("AGENT_VISION_MODEL_REQUIRED", status_code=422)
+            return f"model:{model_id}"
+
+        return await self.run(read)
+
     async def list_agents(self, *, limit=10, cursor=None, preferred_code=None, page=None):
         """实际启用预设置顶，游标固定已显示的置顶身份，保持其他角色分页完整且顺序稳定。"""
         if page is not None:

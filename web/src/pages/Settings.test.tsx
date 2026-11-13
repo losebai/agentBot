@@ -472,8 +472,11 @@ describe('配置编辑', () => {
     expect(await screen.findByLabelText('最大会话数')).toBeInTheDocument();
     expect(screen.getByLabelText('新配置')).toBeInTheDocument();
     fireEvent.click(within(navigation).getByRole('button', { name: 'LLM设置' }));
-    // 生图模型由模型供应商提供，应与其他模型一起配置。
-    for (const label of ['角色 选择', '图片理解模型', '图片生成模型名称', '图片识别', '图片生成']) {
+    // 旧模型字段不再显示，模型绑定统一在角色管理中配置。
+    for (const label of ['图片理解模型', '图片生成模型名称']) {
+      expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    }
+    for (const label of ['角色 选择', '图片识别', '图片生成']) {
       expect(screen.getByLabelText(label)).toBeInTheDocument();
     }
     for (const label of ['会话记忆', '标签记忆', '历史保留轮数', '记忆压缩 Token']) {

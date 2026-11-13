@@ -60,6 +60,7 @@ from agent_bot.jobs.contracts import JobRecord
 from agent_bot.materials.onebot import install_material_receivers
 from agent_bot.materials.receiver import MaterialReceiver
 from agent_bot.media.config import MediaConfig
+from agent_bot.media.receiver import VideoAssetReceiver
 from agent_bot.media.resources import MediaResources
 from agent_bot.memory_store import (
     ChatMemoryStoreError,
@@ -174,6 +175,7 @@ _media_resources = (_context.runtime.media_resources if _context is not None els
                     MediaResources(MediaConfig.from_environment(), _database_params,
                                    connect=_database_pool.connect))
 _material_receiver = MaterialReceiver(_media_resources.materials)
+_video_asset_receiver = VideoAssetReceiver(_media_resources.store)
 _session_delivery_store = SessionDeliveryStore(
     lambda: conversation_store, receipts_provider=lambda: _tool_operations(),
     live_receipts_provider=lambda: _outgoing_recorder.confirmed_receipts,
@@ -1020,6 +1022,7 @@ group_recent_context = _matchers.group_recent_context
 
 _conversation_handler = ConversationHandler(
     material_receiver_provider=lambda: _material_receiver,
+    video_asset_receiver_provider=lambda: _video_asset_receiver,
     reply_service=_reply_service,
     config_provider=lambda: plugin_config,
     chat_service_provider=lambda: chat_service,

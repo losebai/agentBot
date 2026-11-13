@@ -105,6 +105,10 @@ class FakeDatabase:
         self.connection.executescript(
             Path('sql/call-record-read-indexes.sqlite.sql').read_text(encoding='utf-8')
         )
+        # 审核队列由生成列投影状态，离线替身也使用实际迁移验证自动更新。
+        self.connection.executescript(
+            Path('sql/knowledge-review-index.sqlite.sql').read_text(encoding='utf-8')
+        )
 
     def connect(self, **kwargs):
         return Connection(self)

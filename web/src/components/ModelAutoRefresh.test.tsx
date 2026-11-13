@@ -17,12 +17,12 @@ it.each(['Agent', '设置', '对话', '媒体'] as const)('%s 每次打开模型
         media_initialized: true, media: { vision_enabled: true, image_api_profile: 'gpt-image', audio_chat_enabled: true } }], next_cursor: null });
     }
     if (path.endsWith('/settings')) return Response.json({ database_revision: 1, applied_revision: 1,
-      restart_required_fields: [], fields: [{ name: 'chat_model', description: '聊天模型', kind: 'string',
+      restart_required_fields: [], fields: [{ name: 'chat_tts_model', description: '语音模型', kind: 'string',
         value: 'model:1', nullable: false, secret_is_set: false, restart_required: false }] });
     if (path.endsWith('/status')) return Response.json({ configured_model: 'model:1', python_media: { storage_available: true } });
     return Response.json({ items: [], next_cursor: null });
   }));
-  const label = page === 'Agent' ? '默认模型' : page === '设置' ? '聊天模型' : page === '对话' ? '测试模型' : '生成模型';
+  const label = page === 'Agent' ? '默认模型' : page === '设置' ? '语音模型' : page === '对话' ? '测试模型' : '生成模型';
   render(page === 'Agent' ? <AgentModelSelect token="offline" value={1} onChange={changed} />
     : page === '设置' ? <Settings token="offline" embedded categoryKeys={['llm']} />
     : page === '对话' ? <Chat token="offline" /> : <MediaGenerator token="offline" />);

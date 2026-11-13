@@ -20,6 +20,7 @@ class CustomBuildHook(BuildHookInterface):
                          'agent-portrait.sql', 'agent-portrait.sqlite.sql',
                          'job-agent-execution.sql', 'job-agent-execution.sqlite.sql',
                          'call-record-read-indexes.sql', 'call-record-read-indexes.sqlite.sql',
+                         'knowledge-review-index.sql', 'knowledge-review-index.sqlite.sql',
                          'call-record-classification.sql', 'call-record-classification.sqlite.sql',
                          'job-recovery.sql', 'job-recovery.sqlite.sql',
                          'stickers-init.sql', 'stickers-init.sqlite.sql',

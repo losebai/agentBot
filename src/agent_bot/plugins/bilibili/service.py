@@ -112,6 +112,20 @@ class BilibiliService:
             raise AgentError('BILIBILI_NOT_LOGGED_IN', status_code=409)
         return account
 
+    async def _publish_asset(self, asset_id: str, owner: MediaOwner, *, media_store,
+                             material_store):
+        """按当前会话解析媒体或持久素材，越权和过期不会切换到另一存储。"""
+        stores = tuple(store for store in (media_store, material_store) if store is not None)
+        if not stores:
+            raise AgentError('MEDIA_NOT_INITIALIZED', status_code=503)
+        for store in stores:
+            try:
+                return store, await store.describe(asset_id, owner=owner)
+            except MediaError as error:
+                if error.code not in {'MEDIA_NOT_FOUND', 'MATERIAL_NOT_FOUND'}:
+                    raise
+        raise AgentError('BILIBILI_INVALID_MEDIA', status_code=422)
+
     async def write(self, tool: str,
                     args: PublishArguments | ReplyArguments | DynamicPublishArguments, *,
                     owner: MediaOwner, request_id: str,
@@ -133,10 +147,14 @@ class BilibiliService:
             if cached is not None:
                 return cached
             if tool == 'bilibili_publish_video':
-                if media_store is None:
-                    raise AgentError('MEDIA_NOT_INITIALIZED', status_code=503)
-                video = await media_store.describe(args.video_asset_id, owner=owner)
-                cover = await media_store.describe(args.cover_asset_id, owner=owner)
+                video_store, video = await self._publish_asset(
+                    args.video_asset_id, owner, media_store=media_store,
+                    material_store=material_store,
+                )
+                cover_store, cover = await self._publish_asset(
+                    args.cover_asset_id, owner, media_store=media_store,
+                    material_store=material_store,
+                )
                 if video.mime_type != 'video/mp4' or cover.mime_type not in {
                     'image/png', 'image/jpeg', 'image/webp',
                 }:
@@ -167,8 +185,8 @@ class BilibiliService:
                         raise AgentError('BILIBILI_RESULT_UNKNOWN', status_code=409) from None
                     raise
             elif tool == 'bilibili_publish_video' and isinstance(args, PublishArguments):
-                async with media_store.open_content(args.video_asset_id, owner=owner) as stream:
-                    async with media_store.open_content(args.cover_asset_id, owner=owner) as image:
+                async with video_store.open_content(args.video_asset_id, owner=owner) as stream:
+                    async with cover_store.open_content(args.cover_asset_id, owner=owner) as image:
                         cover_data = await finish_database_write(image.read)
                     result = await publish_video(self.client, account, args, stream,
                                                  video.size_bytes, cover_data, cover.mime_type)

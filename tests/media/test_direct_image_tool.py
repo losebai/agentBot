@@ -41,7 +41,7 @@ def runtime_config(**values):
 
 
 def image_call(**arguments):
-    """模型只传图片描述及开画文案，服务地址和模型由管理员配置。"""
+    """工具只传画面描述及开画文案，模型使用服务器固定的当前执行配置。"""
     return ToolCall(
         call_id="image-1", name="image_generate",
         arguments={"prompt": "一只猫", "start_reply": "我来画一只猫。", **arguments},
@@ -117,7 +117,7 @@ async def test_admin_agent_direct_image_uses_configured_model_and_binds_attachme
         media_model, media_database, agent_params, tmp_path,
     )
     config = runtime_config(
-        chat_image_generation_enabled=True, chat_image_model=media_model[2].alias,
+        chat_image_generation_enabled=True,
     )
     adapter = AdminMediaTools(
         config, None, None, resources.store, resources=resources, image_service=generation,
@@ -133,7 +133,7 @@ async def test_admin_agent_direct_image_uses_configured_model_and_binds_attachme
         )
         assert result.attachments[0].status == "ready"
         request = provider.generate.await_args.args[0]
-        assert request.model == config.chat_image_model and request.prompt == "一只猫"
+        assert request.model == media_model[2].reference and request.prompt == "一只猫"
         detail = await service.records.get_run(result.execution_id)
         assert detail.attachments == result.attachments
     finally:
@@ -162,11 +162,11 @@ async def test_admin_image_tools_share_quota_and_cannot_override_model(
     try:
         adapter, workflow, _, _ = adapters(resources.store, tmp_path)
         adapter.config = runtime_config(
-            chat_image_generation_enabled=True, chat_image_model=media_model[2].alias,
+            chat_image_generation_enabled=True,
             chat_local_workflow_enabled=True, chat_mcp_enabled=True,
         )
         adapter.image_service = generation
-        session = adapter.bind(SCOPE, ())
+        session = adapter.bind(SCOPE, (), model="model:1")
         with pytest.raises(AgentError, match="AGENT_TOOL_ARGUMENTS_INVALID"):
             await session.call(image_call(model="untrusted", user="other"))
         provider.generate.assert_not_called()

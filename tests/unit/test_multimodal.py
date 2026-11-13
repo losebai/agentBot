@@ -50,6 +50,19 @@ def test_image_only_message_uses_a_default_recognition_prompt() -> None:
     assert result.image_urls == ("https://gchat.qpic.cn/only.jpg",)
 
 
+def test_extracts_direct_qq_video_url_without_treating_it_as_an_image() -> None:
+    """直接视频消息保留投稿 URL，不能静默丢给普通文字流程。"""
+    result = parse_multimodal_input(
+        Message(MessageSegment.video("https://multimedia.nt.qq.com.cn/video.mp4")),
+        enabled=True,
+        max_images=4,
+    )
+
+    assert result.prompt == "请处理这段视频。"
+    assert result.image_urls == ()
+    assert result.video_urls == ("https://multimedia.nt.qq.com.cn/video.mp4",)
+
+
 def test_rejects_disabled_or_excessive_image_recognition() -> None:
     message = Message(image_segment("https://gchat.qpic.cn/one.jpg"))
     with pytest.raises(ImageRecognitionDisabledError):

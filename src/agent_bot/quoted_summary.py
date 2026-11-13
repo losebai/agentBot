@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
 
 from agent_bot.materials.contracts import MaterialView
+from agent_bot.media.contracts import MediaAssetView
 from agent_bot.multimodal import (
     MAX_IMAGES_PER_MESSAGE,
     MAX_REPORTED_VIDEO_BYTES,
@@ -78,6 +79,7 @@ class _MaterialCollector:
     max_images: int
     max_videos: int
     register_material: Callable[[MessageSegment], Awaitable[MaterialView]] | None = None
+    register_video: Callable[[MessageSegment], Awaitable[MediaAssetView]] | None = None
     material_ids: list[str] = field(default_factory=list)
     image_material_ids: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
@@ -134,7 +136,7 @@ class _MaterialCollector:
             self.image_urls.append(image_url)
         return f"[图片 {index}]"
 
-    def add_video(self, segment: MessageSegment) -> str:
+    async def add_video(self, segment: MessageSegment) -> str:
         self._reported_videos += 1
         if self._reported_videos > self.max_videos:
             raise TooManyVideosError(
@@ -148,15 +150,32 @@ class _MaterialCollector:
                 raise InvalidVideoAttachmentError("video size is invalid") from exc
             if normalized_size < 0 or normalized_size > MAX_REPORTED_VIDEO_BYTES:
                 raise InvalidVideoAttachmentError("video is too large")
-        candidate = segment.data.get("url") or segment.data.get("file")
-        if not isinstance(candidate, str):
-            raise InvalidVideoAttachmentError("video segment does not contain a remote URL")
-        video_url = validate_qq_video_url(candidate)
-        index = self._video_indexes.get(video_url)
+        candidate = segment.data.get("url")
+        if candidate is None:
+            file_value = segment.data.get("file")
+            candidate = (
+                file_value
+                if isinstance(file_value, str) and file_value.startswith(("http://", "https://"))
+                else None
+            )
+        if candidate is None:
+            file_id = segment.data.get("file_id") or segment.data.get("id")
+            if not isinstance(file_id, str) or not file_id:
+                raise InvalidVideoAttachmentError("video segment does not contain a remote URL")
+            video_key = "file:" + file_id
+            video_url = None
+        else:
+            video_url = validate_qq_video_url(candidate)
+            video_key = video_url
+        index = self._video_indexes.get(video_key)
         if index is None:
-            index = len(self.video_urls) + 1
-            self._video_indexes[video_url] = index
-            self.video_urls.append(video_url)
+            index = len(self._video_indexes) + 1
+            self._video_indexes[video_key] = index
+            if video_url is not None:
+                self.video_urls.append(video_url)
+        if self.register_video is not None:
+            asset = await self.register_video(segment)
+            return f"[视频 {index} 投稿资产ID={asset.id}]"
         return f"[视频 {index}]"
 
     def render(self) -> str:
@@ -227,6 +246,7 @@ async def build_quoted_chat_input(
     max_videos: int,
     max_prompt_chars: int,
     register_material: Callable[[MessageSegment], Awaitable[MaterialView]] | None = None,
+    register_video: Callable[[MessageSegment], Awaitable[MediaAssetView]] | None = None,
 ) -> MultimodalInput:
     """分别标记引用背景和当前正文，避免引用或第三人称提及变成本轮操作授权。"""
 
@@ -250,6 +270,7 @@ async def build_quoted_chat_input(
         max_images=max_images,
         max_videos=max_videos,
         register_material=register_material,
+        register_video=register_video,
     )
     await _collect_message(
         bot,
@@ -336,7 +357,7 @@ async def _collect_message(
         elif segment.type == "image":
             tokens.append(collector.add_image(segment))
         elif segment.type == "video":
-            tokens.append(collector.add_video(segment))
+            tokens.append(await collector.add_video(segment))
         elif segment.type == "forward":
             await flush_tokens()
             label = f"{sender}: [合并转发记录]" if sender else "[合并转发记录]"

@@ -39,12 +39,12 @@ def test_persist_only_dynamic_settings_and_ignore_legacy_static_rows(tmp_path: P
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "bot.db"))
     initialize_database(params)
     store = SettingsStore(params, static_config=config(port=8765))
-    store.initialize(config(port=8765, chat_model="saved-model"))
+    store.initialize(config(port=8765, chat_auto_speak_decision_model="saved-model"))
     with closing(connect_database(params, cursorclass=pymysql.cursors.DictCursor)) as db:
         with db.cursor() as cursor:
             cursor.execute("SELECT config_key FROM chat_setting")
             names = {row["config_key"] for row in cursor.fetchall()}
-            assert "chat_model" in names
+            assert "chat_auto_speak_decision_model" in names
             assert "port" not in names
             assert "onebot_v11_access_token" not in names
             assert "chat_session_secret" not in names
@@ -55,7 +55,7 @@ def test_persist_only_dynamic_settings_and_ignore_legacy_static_rows(tmp_path: P
         db.commit()
     loaded = store.load()
     assert loaded.config.port == 8765
-    assert loaded.config.chat_model == "saved-model"
+    assert loaded.config.chat_auto_speak_decision_model == "saved-model"
 
 
 def test_static_api_update_is_rejected_before_persistence() -> None:
@@ -100,11 +100,12 @@ def test_cli_initializes_defaults_without_importing_dynamic_environment(
         "ONEBOT_V11_ACCESS_TOKEN", config().onebot_v11_access_token.get_secret_value()
     )
     monkeypatch.setenv("CHAT_SESSION_SECRET", config().chat_session_secret.get_secret_value())
-    monkeypatch.setenv("CHAT_MODEL", "must-not-import")
+    monkeypatch.setenv("CHAT_AUTO_SPEAK_DECISION_MODEL", "must-not-import")
     assert main(["database", "init"]) == 0
     assert run(["init"]) == 0
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "bot.db"))
-    assert SettingsStore(params, static_config=config()).load().config.chat_model == "Qwen/Qwen3-8B"
+    loaded = SettingsStore(params, static_config=config()).load()
+    assert loaded.config.chat_auto_speak_decision_model == ""
     assert run(["init"]) == 1
     assert "offline-onebot-token" not in capsys.readouterr().out
 
@@ -118,7 +119,7 @@ def test_concurrent_revision_writers_do_not_overwrite_each_other(tmp_path: Path)
 
     def save(model: str) -> str:
         """每次操作独立事务，不共享游标。"""
-        candidate = config(chat_model=model)
+        candidate = config(chat_auto_speak_decision_model=model)
         try:
             store.save(candidate, expected_revision=1)
             return "saved"
@@ -139,7 +140,9 @@ def test_startup_static_environment_and_database_dynamic_values(
 
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "bot.db"))
     initialize_database(params)
-    SettingsStore(params, static_config=config()).initialize(config(chat_model="saved-model"))
+    SettingsStore(params, static_config=config()).initialize(
+        config(chat_auto_speak_decision_model="saved-model"),
+    )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CHAT_DB_BACKEND", "sqlite")
     monkeypatch.setenv("CHAT_DB_SQLITE_PATH", params.sqlite_path)
@@ -148,10 +151,10 @@ def test_startup_static_environment_and_database_dynamic_values(
     )
     monkeypatch.setenv("CHAT_SESSION_SECRET", config().chat_session_secret.get_secret_value())
     monkeypatch.setenv("PORT", "8765")
-    monkeypatch.setenv("CHAT_MODEL", "environment-model")
+    monkeypatch.setenv("CHAT_AUTO_SPEAK_DECISION_MODEL", "environment-model")
     loaded = load_startup_settings()
     assert loaded.config.port == 8765
-    assert loaded.config.chat_model == "saved-model"
+    assert loaded.config.chat_auto_speak_decision_model == "saved-model"
 
 
 def test_onebot_connection_addresses_load_from_database_not_environment(

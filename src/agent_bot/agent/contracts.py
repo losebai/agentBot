@@ -291,6 +291,8 @@ class TurnMessage(AiModel):
     """用户消息持有私有图片，仅供应商协议显式读取和编码。"""
 
     role: Literal["system", "user", "assistant", "tool"]
+    # 仅供执行层识别可裁切的持久历史，不进入模型协议或外部记录。
+    history_request_id: str | None = Field(default=None, exclude=True, repr=False)
     # 保留本轮宿主状态的位置标记，不改变 system 角色的信任级别或工具授权。
     current_context: bool = Field(default=False, exclude_if=lambda value: not value)
     text: str = ""

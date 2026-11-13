@@ -42,7 +42,9 @@ async def test_python_status_settings_and_text_probe(
         fields = {field["name"]: field for field in settings.json()["fields"]}
         assert "chat_job_enabled" in fields and "chat_auto_speak_mcp_code" in fields
         assert fields["chat_auto_speak_bot_id"]["kind"] == "secret"
-        result = await api.post("/api/v1/chat", json={"prompt": "测试", "session_id": "s"})
+        result = await api.post("/api/v1/chat", json={
+            "prompt": "测试", "session_id": "s", "model": "model:1",
+        })
         assert result.status_code == 200 and result.json()["content"] == "Python 回复"
         admin_runtime.ai_service.complete.assert_awaited_once()
         assert (await api.get("/health/ready", headers={"Authorization": ""})).status_code == 200

@@ -166,7 +166,10 @@ def python_record(row, type, context=None, *, knowledge_review_enabled=False):
         if timings := timing_snapshot(row['execution_id']):
             # 放在兼容包装之外，超长正文也能直接按请求 ID 读取诊断；不补写历史记录。
             result['data']['timings'] = timings
-    if (knowledge_review_enabled and not automatic_decision_action.get()
+    # 管理端识图、检索等内部 Agent 调用只服务图库管理，不属于可复用知识来源。
+    # entry 由 AgentService 绑定真实入口，不能根据 session_id 推断权限边界。
+    if (knowledge_review_enabled and row.get("entry") != "admin"
+            and not automatic_decision_action.get()
             and row['status'] in {'completed', 'failed'}):
         # 标记放在有界记录最外层，超长正文的兼容包装不能使待收录状态丢失。
         result['data']['knowledge_review'] = {'status': 'pending'}

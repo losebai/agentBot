@@ -24,7 +24,7 @@ from agent_bot.memory_store import (
     GroupContextPolicy,
     MySqlRecentGroupContextStore,
 )
-from agent_bot.model_router import ContentModelRouter
+from agent_bot.model_router import AgentContentModelRouter
 from agent_bot.models import ChatToolName
 from agent_bot.runtime_fields import RESTART_REQUIRED_FIELDS
 from agent_bot.sent_messages import SentMessageStore
@@ -100,12 +100,6 @@ def build_runtime_state(
         blocked_users=config.chat_blocked_users,
         allow_all=config.chat_allow_all,
     )
-    model_router = ContentModelRouter(
-        text_model=config.chat_model,
-        vision_model=config.chat_vision_model,
-        image_model=config.chat_image_model,
-        audio_model=config.chat_tts_model,
-    )
     owns_core = core_state is None
     if core_state is None:
         # 直接加载旧 NoneBot 入口时显式构造兼容资源；正式宿主始终提供公共快照。
@@ -123,6 +117,9 @@ def build_runtime_state(
     comfy_client, workflow_service = core_state.comfy_client, core_state.workflow_service
     tts_client = core_state.tts_client
     agent_catalog, mcp_connector = core_state.agent_catalog, core_state.mcp_connector
+    model_router = AgentContentModelRouter(
+        agent_catalog, config.chat_python_agent_code, config.chat_tts_model,
+    )
     conversation_policy = SessionContextPolicy(
         history_turns=config.chat_history_turns,
         max_history_chars=config.chat_history_max_chars,

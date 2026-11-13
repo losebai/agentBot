@@ -377,7 +377,7 @@ class SettingsStore:
         return value
 
     def _read_values(self, cursor: Any, *, static_only: bool = False) -> dict[str, Any]:
-        """普通加载只解析动态行；显式迁移只解析静态行，不受动态损坏影响。"""
+        """仅解析仍受支持的字段，删除的旧模型配置不再因历史原始文本阻止启动。"""
         cursor.execute(f"SELECT config_key, config_value FROM `{self._table}` ORDER BY config_key")
         values: dict[str, Any] = {}
         for row in cursor.fetchall():
@@ -386,6 +386,8 @@ class SettingsStore:
             if not isinstance(key, str) or len(key) > _MAX_KEY_LENGTH:
                 raise SettingsSchemaError("settings database row is invalid")
             if (key in STATIC_SETTING_NAMES) != static_only:
+                continue
+            if not static_only and key not in STORED_SETTING_NAMES:
                 continue
             if raw is None:
                 values[key] = None

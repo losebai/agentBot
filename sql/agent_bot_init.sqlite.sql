@@ -744,6 +744,10 @@ CREATE TABLE IF NOT EXISTS agent_bot_call_record (
   is_failure_explanation INTEGER GENERATED ALWAYS AS (
   CASE WHEN COALESCE(JSON_EXTRACT(data, '$.call_origin'), '')
     IN ('failure_explanation', '"failure_explanation"') THEN 1 ELSE 0 END
+  ) VIRTUAL,
+  -- 知识审核状态投影；无审核标记时为空。
+  knowledge_review_status TEXT GENERATED ALWAYS AS (
+    json_extract(data, '$.knowledge_review.status')
   ) VIRTUAL
 );
 -- 来源内唯一，重复导入不得覆盖新记录。
@@ -760,6 +764,9 @@ CREATE INDEX IF NOT EXISTS idx_call_system_time ON agent_bot_call_record(system_
 -- 可见性与分类支持覆盖索引计数和稳定分页，不解析历史大 JSON。
 CREATE INDEX IF NOT EXISTS idx_call_visible_system_time ON agent_bot_call_record
 (is_failure_explanation, system_kind, create_time, id);
+-- 按知识审核状态领取和分页，避免逐行解析调用 JSON。
+CREATE INDEX IF NOT EXISTS idx_call_knowledge_review
+    ON agent_bot_call_record (knowledge_review_status, id);
 -- 同会话请求身份精确定位原调用与失败说明，不扫描整个会话或跨会话关联。
 CREATE INDEX IF NOT EXISTS idx_call_session_request ON agent_bot_call_record(session_Id, request_id);
 

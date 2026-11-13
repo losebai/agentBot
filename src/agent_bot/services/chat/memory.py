@@ -9,7 +9,7 @@ import uuid
 
 from agent_bot.content_classifier import ContentCategory
 from agent_bot.database_pool import finish_database_write
-from agent_bot.model_router import ContentModelRouter
+from agent_bot.model_router import AgentContentModelRouter, ContentModelRouter
 from agent_bot.models import ChatMessage, LlmRequestOptions
 from agent_bot.services.chat.contracts import ChatClient
 from agent_bot.state import ConversationStoreProtocol, MemoryCompression, MemorySummary
@@ -47,7 +47,7 @@ class ChatMemoryCompressor:
         *,
         client: ChatClient,
         store: ConversationStoreProtocol,
-        model_router: ContentModelRouter,
+        model_router: ContentModelRouter | AgentContentModelRouter,
         max_tokens: int,
         automatic_decision=None,
     ) -> None:
@@ -103,7 +103,7 @@ class ChatMemoryCompressor:
         )
         try:
             summary = await self._client.complete(
-                model=self._model_router.model_for(ContentCategory.TEXT),
+                model=await self._model_router.resolve(ContentCategory.TEXT),
                 session_id=f"{compression.session_id}:memory",
                 prompt=prompt,
                 messages=(ChatMessage(role="user", content=prompt),),
@@ -136,7 +136,7 @@ class ChatMemoryCompressor:
         prompt = f"{_STRUCTURED_COMPRESSION_INSTRUCTION}\n[资料开始]\n{source}\n[资料结束]"
         try:
             response = await self._client.complete(
-                model=self._model_router.model_for(ContentCategory.TEXT),
+                model=await self._model_router.resolve(ContentCategory.TEXT),
                 session_id=f"{compression.session_id}:memory", prompt=prompt,
                 messages=(ChatMessage(role="user", content=prompt),),
                 request_id=f"qq-memory-{uuid.uuid4().hex}", user=None, image_urls=(),

@@ -427,11 +427,14 @@ def parse_multimodal_input(
     *,
     enabled: bool,
     max_images: int,
+    max_videos: int = MAX_VIDEOS_PER_MESSAGE,
 ) -> MultimodalInput:
-    """提取文本和当前消息的多张图片 URL，不下载或持久化图片。"""
+    """提取文本及当前消息的图片、视频 URL，不下载或持久化媒体。"""
 
     if not 1 <= max_images <= MAX_IMAGES_PER_MESSAGE:
         raise ValueError("max_images is outside the supported range")
+    if not 1 <= max_videos <= MAX_VIDEOS_PER_MESSAGE:
+        raise ValueError("max_videos is outside the supported range")
 
     image_segments = [segment for segment in message if segment.type == "image"]
     if image_segments and not enabled:
@@ -458,7 +461,42 @@ def parse_multimodal_input(
             seen_urls.add(image_url)
             image_urls.append(image_url)
 
+    video_segments = [segment for segment in message if segment.type == "video"]
+    if len(video_segments) > max_videos:
+        raise TooManyVideosError(f"a message can contain at most {max_videos} videos")
+    video_urls: list[str] = []
+    seen_video_urls: set[str] = set()
+    for segment in video_segments:
+        reported_size = segment.data.get("file_size")
+        if reported_size is not None:
+            try:
+                normalized_size = int(reported_size)
+            except (TypeError, ValueError) as exc:
+                raise InvalidVideoAttachmentError("video size is invalid") from exc
+            if normalized_size < 0 or normalized_size > MAX_REPORTED_VIDEO_BYTES:
+                raise InvalidVideoAttachmentError("video is too large")
+        candidate = segment.data.get("url")
+        if candidate is None:
+            file_value = segment.data.get("file")
+            if isinstance(file_value, str) and file_value.startswith(("http://", "https://")):
+                candidate = file_value
+            elif segment.data.get("file_id") or segment.data.get("id"):
+                # NapCat 可能只提供 file_id；接收器会在可信 Bot API 中解析真实 URL。
+                continue
+        if not isinstance(candidate, str):
+            raise InvalidVideoAttachmentError("video segment does not contain a remote URL")
+        video_url = validate_qq_video_url(candidate)
+        if video_url not in seen_video_urls:
+            seen_video_urls.add(video_url)
+            video_urls.append(video_url)
+
     prompt = message.extract_plain_text().strip()
     if image_urls and not prompt:
         prompt = DEFAULT_IMAGE_PROMPT
-    return MultimodalInput(prompt=prompt, image_urls=tuple(image_urls))
+    if video_segments and not prompt:
+        prompt = "请处理这段视频。"
+    return MultimodalInput(
+        prompt=prompt,
+        image_urls=tuple(image_urls),
+        video_urls=tuple(video_urls),
+    )

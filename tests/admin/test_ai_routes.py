@@ -242,7 +242,6 @@ async def python_api(admin_store, admin_runtime):
         },
     )
     admin_runtime.ai_service = service
-    admin_runtime.config = admin_runtime.config.model_copy(update={"chat_model": "local"})
     app = FastAPI()
     install_admin(app, admin_store, admin_runtime, AdminConfig(token=TOKEN))
     async with httpx.AsyncClient(
@@ -401,7 +400,7 @@ async def test_management_refresh_returns_public_error_without_waiting(python_ap
         assert response.json()["request_id"]
     response = await api.post(
         "/api/v1/chat/stream", headers=HEADERS,
-        json={"prompt": "离线测试", "session_id": "refresh", "messages": []},
+        json={"prompt": "离线测试", "session_id": "refresh", "messages": [], "model": "local"},
     )
     assert response.status_code == 503
     assert response.json()["code"] == "RUNTIME_REFRESHING"
@@ -427,7 +426,8 @@ async def test_management_reads_remain_available_during_model_drain(python_api, 
                 assert (await api.get("/api/v1/" + path)).status_code == 401
             response = await api.post(
                 "/api/v1/chat/stream", headers=HEADERS,
-                json={"prompt": "离线测试", "session_id": "refresh", "messages": []},
+                json={"prompt": "离线测试", "session_id": "refresh",
+                      "messages": [], "model": "local"},
             )
             assert response.status_code == 503
             assert response.json()["code"] == "RUNTIME_REFRESHING"

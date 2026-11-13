@@ -30,7 +30,7 @@ async def test_chat_stream_asgi_disconnect_releases_lease(python_api):
             return {
                 "type": "http.request",
                 "body": json.dumps(
-                    {"prompt": "hi", "session_id": "disconnect", "messages": []}
+                    {"prompt": "hi", "session_id": "disconnect", "messages": [], "model": "local"}
                 ).encode(),
             }
         await disconnect.wait()

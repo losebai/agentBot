@@ -43,12 +43,13 @@ export function SettingsAgentSelect({ token, id, value, readOnly, onChange }: {
   return <>
     <ChoiceSelect id={id} value={value} disabled={readOnly} loading={busy} onChange={onChange}
       onOpenChange={open => { if (open) void load(); }}>
-      <option value="">默认：使用当前聊天模型与提示词</option>
+      <option value="">未选择角色</option>
       {value && !selected && <option value={value} disabled>保留当前配置（{value}）</option>}
       {items.map(agent => <option key={agent.id} value={agent.code} disabled={!agent.enabled}>
         {`${agent.name}（${agent.code}）${agent.enabled ? '' : ' · 已停用'}`}</option>)}
     </ChoiceSelect>
-    {!busy && !error && value && !selected?.enabled && <small>当前角色已停用或不存在，请选择已启用的角色或默认配置。</small>}
+    {!busy && !error && value && !selected?.enabled && <small>当前角色已停用或不存在，请选择已启用的角色。</small>}
+    {!value && <small>请先选择角色，聊天与识图模型在角色管理中配置。</small>}
     {error && <Alert type="error" showIcon message={error} />}
   </>;
 }

@@ -88,7 +88,7 @@ def test_first_run_creates_valid_local_settings_and_preserves_changes(tmp_path: 
     assert loaded.config.driver == "~fastapi+~websockets"
     assert str(loaded.config.host) == "127.0.0.1"
     assert loaded.config.port == 8080
-    assert loaded.config.chat_model != "should-not-import"
+    assert not hasattr(loaded.config, "chat_model")
     changed = loaded.config.model_copy(update={"chat_system_prompt": "保留用户设置"})
     store.save(changed, expected_revision=1)
     prepare_first_run(tmp_path)

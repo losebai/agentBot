@@ -6,6 +6,7 @@ from agent_bot.ai.errors import AiError
 def classify_api_error(error: AiError) -> tuple[int, str, str]:
     """稳定中文错误文案不回显上游响应、文件路径或凭据。"""
     messages = {
+        "AGENT_REQUIRED": "请先在机器人配置中选择角色，并在角色管理中配置模型",
         'JOB_STATE_CONFLICT': '任务状态已变化，请刷新后再操作',
         'JOB_NOT_FOUND': '定时任务不存在',
         'JOB_INVALID_ID': '任务标识无效',

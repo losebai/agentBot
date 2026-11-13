@@ -275,6 +275,76 @@ async def test_pending_claim_is_owned_and_cancellation_records_interruption(revi
     assert await setup.reviews.claim(30) is None
 
 
+async def test_admin_agent_calls_are_not_sent_to_knowledge_review(review_setup, store):
+    """管理端贴纸识图使用 admin 入口，完成后不得创建知识审核待处理项。"""
+    from agent_bot.agent.contracts import RunFinish, RunStart
+    from agent_bot.agent.records import AgentRunStore
+
+    runs = AgentRunStore(store.params, connect=store.connect,
+                         knowledge_review_enabled=True)
+    await runs.begin(RunStart(
+        execution_id='f' * 32, session_id='admin_stickers', request_id='sticker-admin',
+        entry='admin', model='model:1', prompt='识别贴纸', created_at=datetime.now(),
+    ))
+    await runs.finish(RunFinish(
+        execution_id='f' * 32, status='completed', content='识别完成',
+    ))
+    detail = await setup.records.get_call(
+        (await setup.records.list_calls(session_id='admin_stickers')).items[0].id,
+    )
+    assert 'knowledge_review' not in detail.data
+    assert await setup.reviews.claim(30) is None
+
+
+async def test_claim_uses_status_index_before_locking_one_row(review_setup, monkeypatch):
+    """候选查询按两个状态索引定位，实际加锁只按主键读取且避开请求快照大字段。"""
+    from agent_bot.knowledge import review
+
+    await save_call(review_setup)
+    original = review.query
+    plans, locked = [], []
+
+    def inspect(connection, sql, parameters=(), **kwargs):
+        """在真实离线数据库上检查执行计划，不依赖查询耗时阈值。"""
+        if sql.startswith('SELECT MIN(id)'):
+            plans.extend(original(connection, 'EXPLAIN QUERY PLAN ' + sql, parameters))
+        if 'FOR UPDATE' in sql:
+            locked.append(sql)
+        return original(connection, sql, parameters, **kwargs)
+
+    monkeypatch.setattr(review, 'query', inspect)
+    assert await review_setup.reviews.claim(30)
+    details = [row['detail'] for row in plans]
+    assert sum('idx_call_knowledge_review' in detail for detail in details) == 2
+    assert not any('SCAN agent_bot_call_record' in detail for detail in details)
+    assert len(locked) == 1 and 'WHERE id=%s FOR UPDATE' in locked[0]
+    assert 'request_context' not in locked[0] and 'SELECT *' not in locked[0]
+
+
+async def test_claim_rechecks_candidate_finished_before_lock(review_setup, monkeypatch):
+    """两阶段查询之间若候选已收尾，不能重新领取或覆盖终态。"""
+    from agent_bot.knowledge import review
+
+    await save_call(review_setup)
+    original = review.query
+
+    def finish_candidate(connection, sql, parameters=(), **kwargs):
+        """在候选读取后改变真实记录，重现锁内看到更新状态的竞争边界。"""
+        result = original(connection, sql, parameters, **kwargs)
+        if sql.startswith('SELECT MIN(id)') and result['id'] is not None:
+            with connection.cursor() as cursor:
+                cursor.execute('UPDATE agent_bot_call_record SET data=%s WHERE id=%s',
+                               ('{"knowledge_review":{"status":"rejected"}}', result['id']))
+        return result
+
+    monkeypatch.setattr(review, 'query', finish_candidate)
+    assert await review_setup.reviews.claim(30) is None
+    source = (await review_setup.records.list_calls()).items[0]
+    assert (await review_setup.records.get_call(source.id)).data['knowledge_review'] == {
+        'status': 'rejected',
+    }
+
+
 async def test_only_opted_in_terminal_calls_enqueue_and_agent_finishes_enqueue(review_setup, store):
     """默认关闭、取消和决策调用不入队；Agent成功终态与普通调用一样授权判断。"""
     setup = review_setup

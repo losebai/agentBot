@@ -18,7 +18,13 @@ Job 执行字段、调用记录读取索引和周期任务资源；0.6.4 会按�
    `call-record-read-indexes-v1` 增加失败说明分类列及读取索引；`job-recurring-v1`
    增加周期调度字段和唯一索引。三项迁移保留旧任务、调用正文、JSON、配置和密钥，
    不重建表、不删除数据；旧一次性任务保持不启用周期执行。
-6. 核对 `agent_bot_schema_version` 为 `0.6.4`，所有登记流水为 `applied`；再次启动
+6. 执行 `knowledge-review-index-v1`，使用 `knowledge-review-index.sql` 或
+   `knowledge-review-index.sqlite.sql`，新增知识审核状态虚拟生成列及 `(knowledge_review_status,id)`
+   索引。已有 0.6.4 但缺少该流水的部署也会补执行；保留调用正文、用量、审核状态和全部历史。
+   首次建索引需要扫描既有调用数据，应安排在停止旧实例后的升级阶段；不会清理历史或重建业务表。
+   启动升级连接的单次读取超时为 300 秒，给历史索引构建留出时间；在线业务连接超时不受影响。
+   MySQL 中断后只补缺失的列或索引，已成功流水仍会核验实际结构。
+7. 核对 `agent_bot_schema_version` 为 `0.6.4`，所有登记流水为 `applied`；再次启动
    应报告零项变更。新数据库直接执行完整初始化脚本即可获得相同结构。
 
 ## 更新失败与回退

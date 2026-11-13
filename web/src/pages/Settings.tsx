@@ -28,7 +28,7 @@ type Category = typeof categories[number]['key'];
 // null 仅表示显式清除可空密钥，空字符串仍是表单输入或静态密钥的保留操作。
 type DraftValue = string | boolean | null;
 const llmSettingNames = new Set([
-  'chat_model', 'chat_vision_model', 'chat_image_model', 'chat_system_prompt', 'chat_mcp_services',
+  'chat_system_prompt', 'chat_mcp_services',
   'chat_image_recognition_enabled', 'chat_max_images_per_message',
 ]);
 const qqSettingNames = new Set([
@@ -39,8 +39,9 @@ const replySettingNames = new Set([
   'chat_priority', 'chat_reset_priority', 'chat_keyword_at_replies',
   'chat_cooldown_seconds', 'chat_chunk_chars', 'chat_max_reply_chars',
 ]);
-// 兼容旧服务端快照：菜单开关和内部搜索绑定均不能作为设置字段编辑或提交。
-const hiddenSettingNames = new Set(['app_enabled_plugins', 'chat_web_search_max_steps', 'chat_auto_decision_prompt']);
+// 兼容旧服务端快照：菜单开关、内部搜索预算和旧全局模型均不能编辑或提交。
+const hiddenSettingNames = new Set(['app_enabled_plugins', 'chat_web_search_max_steps', 'chat_auto_decision_prompt',
+  'chat_model', 'chat_vision_model', 'chat_image_model']);
 
 /** 仅展示当前决策方式的依赖，切换方式时不删除另一方式的草稿或已存值。 */
 function visibleDecisionField(name: string, backend: string, unified = false): boolean {

@@ -217,6 +217,49 @@ async def test_accumulated_tool_results_use_configured_context_budget(maximum):
     assert invoked == [f"lookup-{i}" for i in range(4)]
 
 
+async def test_initial_history_is_trimmed_for_agent_prompt_overhead():
+    """历史正文低于预算但协议元数据超限时，保留当前问题并裁掉最旧历史。"""
+    from agent_bot.agent.graph import build_agent_graph
+    from agent_bot.agent.tools.langchain import LangChainTools
+
+    calls = []
+
+    class Provider:
+        """记录首轮完整请求，验证历史裁剪发生在上游调用前。"""
+
+        async def stream_turn(self, call):
+            """直接返回正文，避免工具轮次影响本测试的预算边界。"""
+            calls.append(call)
+            yield ModelEvent(kind="text_delta", delta="完成")
+            yield ModelEvent(kind="turn_end", turn=ModelTurn(model="actual", content="完成"))
+
+    history = tuple(
+        TurnMessage(
+            role="user",
+            text=f"历史消息 {index}: " + "x" * 90,
+            history_request_id=f"history-{index}",
+        )
+        for index in range(900)
+    )
+    run = prepared(1)
+    run.maximum_context_chars = 120_000
+    run.call = run.call.model_copy(update={
+        "messages": (*history, TurnMessage(role="user", text="当前问题")),
+    })
+    bound = BoundTools(
+        (ToolDefinition(name="lookup", source="builtin", input_schema={"type": "object"}),),
+        {"lookup": lambda call: None},
+    )
+    graph = build_agent_graph(Provider(), run, LangChainTools(bound))
+
+    events = [event async for event in graph.astream({}, stream_mode="custom")]
+
+    assert events[-1].kind == "done"
+    assert len(calls) == 1
+    assert calls[0].messages[-1].text == "当前问题"
+    assert len(calls[0].messages) < len(history) + 1
+
+
 async def test_cancel_joins_graph_before_tools_close():
     """关闭图事件流会取消并等待正在运行的模型节点。"""
     from agent_bot.agent.graph import build_agent_graph

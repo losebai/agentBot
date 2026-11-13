@@ -5,11 +5,13 @@ from types import SimpleNamespace
 
 import httpx
 from fastapi import APIRouter, FastAPI
+from nonebot.adapters.onebot.v11 import MessageSegment
 from starlette.responses import JSONResponse
 
 from agent_bot.admin.media_routes import install_media_routes
 from agent_bot.media.contracts import MediaOwner
 from agent_bot.media.errors import MediaError
+from agent_bot.media.receiver import QQVideoDownloader, VideoAssetReceiver
 from media.test_store import storage
 from unit.test_comfy_video import MP4
 
@@ -45,3 +47,27 @@ async def test_video_upload_creates_owned_input_asset(
             bad = await client.post('/api/v1/media/video/uploads?session_id=test',
                                     content=b'not mp4', headers={'Content-Type': 'video/mp4'})
             assert bad.status_code == 422
+
+
+async def test_qq_video_receiver_downloads_and_registers_mp4_asset():
+    """QQ 视频先落入当前会话媒体库，投稿工具随后只接收资产 ID。"""
+    saved = {}
+
+    class Store:
+        async def put(self, **kwargs):
+            saved.update(kwargs)
+            return SimpleNamespace(id="a" * 32)
+
+    downloader = QQVideoDownloader(transport=httpx.MockTransport(lambda request: httpx.Response(
+        200, content=MP4, headers={"Content-Length": str(len(MP4))}
+    )))
+    receiver = VideoAssetReceiver(Store(), downloader=downloader)
+    owner = MediaOwner(entry="qq", session_id="qq-session")
+    asset = await receiver.register(
+        SimpleNamespace(), owner,
+        MessageSegment.video("https://multimedia.nt.qq.com.cn/input.mp4"),
+        group_id=None,
+    )
+    assert asset.id == "a" * 32
+    assert saved["owner"] == owner and saved["purpose"] == "input"
+    assert saved["mime_type"] == "video/mp4" and saved["data"] == MP4

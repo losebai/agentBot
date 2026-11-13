@@ -93,6 +93,8 @@ path = "tools/build_hook.py"
 [tool.hatch.build.targets.wheel.force-include]
 "sql/job-recurring.sql" = "agent_bot/resources/job-recurring.sql"
 "sql/job-recurring.sqlite.sql" = "agent_bot/resources/job-recurring.sqlite.sql"
+"sql/knowledge-review-index.sql" = "agent_bot/resources/knowledge-review-index.sql"
+"sql/knowledge-review-index.sqlite.sql" = "agent_bot/resources/knowledge-review-index.sqlite.sql"
 "sql/call-record-read-indexes.sql" = "agent_bot/resources/call-record-read-indexes.sql"
 "sql/call-record-read-indexes.sqlite.sql" = "agent_bot/resources/call-record-read-indexes.sqlite.sql"
 "sql/agent-portrait.sql" = "agent_bot/resources/agent-portrait.sql"

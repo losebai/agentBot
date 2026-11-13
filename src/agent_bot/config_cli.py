@@ -8,7 +8,7 @@ import json
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from agent_bot.bootstrap import (
     database_params,
@@ -28,8 +28,10 @@ from agent_bot.static_config import STATIC_SETTING_NAMES, StaticSettingError, st
 
 _FIELD_BY_ENV_NAME = {name.upper(): name for name in RuntimeConfig.model_fields}
 _ENV_NAME_BY_FIELD = {field: env_name for env_name, field in _FIELD_BY_ENV_NAME.items()}
+# 可空性由类型决定；有默认预算的可空字段也允许明确清除为不限次数。
 _OPTIONAL_SETTING_NAMES = frozenset(
-    name for name, field in RuntimeConfig.model_fields.items() if field.default is None
+    name for name, field in RuntimeConfig.model_fields.items()
+    if type(None) in get_args(field.annotation)
 )
 
 

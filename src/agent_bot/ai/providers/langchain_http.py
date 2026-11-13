@@ -2,7 +2,7 @@
 
 import json
 from asyncio import CancelledError, sleep
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from time import monotonic
@@ -14,6 +14,50 @@ from agent_bot.ai.errors import AiError
 from agent_bot.ai.providers.parsing import parse_ndjson, parse_sse
 from agent_bot.services.llm_timing import record_timing
 from agent_bot.services.request_deadline import remaining_timeout
+
+# 只接受固定阶段名；httpcore 的 info 包含地址、请求头和异常正文，不能直接输出。
+_HTTP_PHASES = {
+    'connection.connect_tcp', 'connection.start_tls',
+    'http11.send_request_headers', 'http11.send_request_body',
+    'http11.receive_response_headers', 'http11.response_closed',
+    'http2.send_connection_init', 'http2.send_request_headers', 'http2.send_request_body',
+    'http2.receive_response_headers', 'http2.response_closed',
+}
+
+
+def _http_trace(attempt: int, dispatched: float) -> Callable[[str, dict], Awaitable[None]]:
+    """细分连接、上传和响应头等待，复用 HTTP 传输公开追踪钩子，不发额外请求。"""
+    pending: dict[str, float] = {}
+    first_phase = True
+
+    async def trace(name: str, info: dict) -> None:
+        """只记录阶段耗时与异常类型，忽略传输回调中的敏感字段。"""
+        nonlocal first_phase
+        phase, _, state = name.rpartition('.')
+        if phase not in _HTTP_PHASES:
+            return
+        if state == 'started':
+            started = monotonic()
+            if first_phase:
+                first_phase = False
+                # 包含连接分配和调度到首个网络阶段的时间，不把它等同于纯连接池排队。
+                record_timing('model_http_dispatch', None, dispatched,
+                              status='completed', attempt=attempt)
+            pending[phase] = started
+        elif state in {'complete', 'failed'}:
+            started = pending.pop(phase)
+            error = info.get('exception')
+            if state == 'complete':
+                status = 'completed'
+            elif isinstance(error, (CancelledError, GeneratorExit)):
+                status = 'cancelled'
+            else:
+                status = 'failed'
+            record_timing('model_http_phase', None, started, status=status, attempt=attempt,
+                          operation=phase.split('.', 1)[1],
+                          error_type=type(error).__name__ if error is not None else None)
+
+    return trace
 
 
 def strict_object(text: str | bytes) -> dict:
@@ -208,11 +252,12 @@ class ModelTransport(httpx.AsyncBaseTransport):
         self.deadline = self.started + state.timeout
 
     async def _send(self, request: httpx.Request) -> httpx.Response:
-        """仅在尚未收到成功响应时重试三次，沿用同一模型、正文和总截止时间。"""
+        """细分每次尝试的网络等待；仅在未收到成功响应时沿用总预算重试三次。"""
         for attempt in range(4):
             timeout = remaining_timeout(self.deadline - monotonic())
             request.extensions["timeout"] = httpx.Timeout(timeout).as_dict()
             started, status = monotonic(), "failed"
+            request.extensions['trace'] = _http_trace(attempt + 1, started)
             http_status, error_type = None, None
             try:
                 response = await self.http.send(request, stream=True)

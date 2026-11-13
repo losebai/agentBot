@@ -15,6 +15,7 @@ from pymysql.err import InterfaceError, OperationalError
 
 from agent_bot.database import database_connector
 from agent_bot.database_errors import DatabaseFailure, DatabasePoolTimeoutError
+from agent_bot.services.chat_timing import record_chat_timing
 from agent_bot.settings import DatabaseParams
 
 WriteResult = TypeVar("WriteResult")
@@ -28,9 +29,15 @@ def create_database_pool(params: DatabaseParams, **options: Any) -> MySqlConnect
 
 
 async def finish_database_write(write: Callable[[], WriteResult]) -> WriteResult:
-    """取消时等待已启动事务结束，防止调用方提前释放会话锁。"""
+    """异步调度完整 I/O 回调并记录线程排队；取消须等待事务结束再释放资源。"""
+    submitted = time.monotonic()
 
-    task = asyncio.create_task(asyncio.to_thread(write))
+    def run() -> WriteResult:
+        """在线程开始处区分调度等待与后续数据库锁及网络等待。"""
+        record_chat_timing("database_worker_wait", submitted)
+        return write()
+
+    task = asyncio.create_task(asyncio.to_thread(run))
     cancellation: asyncio.CancelledError | None = None
     while not task.done():
         try:

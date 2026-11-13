@@ -85,6 +85,49 @@ async def test_text_parts_are_recorded_once_after_platform_ack():
     assert bot.send_private_msg.await_count == 2
 
 
+async def test_send_timing_separates_claim_api_and_history(monkeypatch, caplog):
+    """三个独立等待分别计时，平台发送耗时不能包含确认前后的数据库写入。"""
+    from agent_bot.services import chat_timing
+
+    current = [0.0]
+    monkeypatch.setattr(chat_timing, "monotonic", lambda: current[0])
+    recorder, gateway, bot, journal, _, _ = setup_recorder()
+    claim, finish = journal.claim_delivery, journal.finish_delivery
+
+    async def delayed_claim(**values):
+        """模拟发送前持久占位，不真实等待数据库。"""
+        current[0] += 2
+        return await claim(**values)
+
+    async def delayed_send(**values):
+        """模拟 QQ API 等待，返回真实格式回执。"""
+        current[0] += 3
+        return {"message_id": 21}
+
+    async def delayed_finish(*args, **values):
+        """模拟发送后的历史入库。"""
+        current[0] += 4
+        return await finish(*args, **values)
+
+    journal.claim_delivery = delayed_claim
+    journal.finish_delivery = delayed_finish
+    bot.send_private_msg.side_effect = delayed_send
+    async with recorder.scope("s", "qq-timed", key="result:0", generation_id="generation-one"):
+        await gateway.send_bot_exact_part(
+            bot, scene="private", target_id="12345",
+            reply=GeneratedReply(text="回复", requestId="qq-timed"),
+        )
+    timings = {
+        record.chat_timing["stage"]: record.chat_timing
+        for record in caplog.records if hasattr(record, "chat_timing")
+    }
+    assert timings["outgoing_claim"]["duration_ms"] == 2000
+    assert timings["onebot_send"]["duration_ms"] == 3000
+    assert timings["outgoing_context"]["duration_ms"] == 4000
+    assert all(row["request_id"] == "qq-timed" for row in timings.values())
+    bot.send_private_msg.assert_awaited_once()
+
+
 async def test_picture_is_archived_and_context_contains_only_material_reference():
     """图片独立投递，原件进入素材库，历史没有 Base64 或易失链接。"""
     _, gateway, bot, journal, materials, _ = setup_recorder()

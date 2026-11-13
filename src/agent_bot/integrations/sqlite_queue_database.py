@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 from collections.abc import Callable
 from importlib.metadata import distribution
 from pathlib import Path
 from typing import TypeVar
+
+from agent_bot.database_pool import finish_database_write
+from agent_bot.services.chat_timing import chat_stage
 
 _T = TypeVar("_T")
 
@@ -44,8 +46,10 @@ def _transaction(path: str, callback: Callable[[sqlite3.Connection], _T]) -> _T:
     try:
         with connection:
             # 读改写共享同一写锁，去重、容量及取消合并不产生丢失更新。
-            connection.execute("BEGIN IMMEDIATE")
-            return callback(connection)
+            with chat_stage("queue_db_lock"):
+                connection.execute("BEGIN IMMEDIATE")
+            with chat_stage("queue_db_callback", operation=callback.__name__):
+                return callback(connection)
     except sqlite3.OperationalError as error:
         if getattr(error, "sqlite_errorcode", 0) & 0xFF in {
             sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
@@ -57,11 +61,6 @@ def _transaction(path: str, callback: Callable[[sqlite3.Connection], _T]) -> _T:
 
 
 async def run_sqlite(path: str, callback: Callable[[sqlite3.Connection], _T]) -> _T:
-    """在线程中执行完整事务，取消必须等提交或回滚结束才离开资源边界。"""
-    task = asyncio.create_task(asyncio.to_thread(_transaction, path, callback))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        # 工作线程不能被中途取消；等待它结束，避免停机后仍有隐式写入。
-        await task
-        raise
+    """异步调度数据库回调，复用取消后等待事务及线程释放的统一边界。"""
+    with chat_stage("queue_db"):
+        return await finish_database_write(lambda: _transaction(path, callback))

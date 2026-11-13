@@ -8,6 +8,8 @@ from collections.abc import Callable, Mapping
 from contextlib import aclosing, asynccontextmanager
 from datetime import datetime, timezone
 
+import anyio
+
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS
 from agent_bot.ai.contracts import (
@@ -26,8 +28,12 @@ from agent_bot.ai.errors import AiError
 from agent_bot.ai.model_discovery import discover_models
 from agent_bot.ai.providers.base import TextProvider, require_text
 from agent_bot.ai.sessions import AiSessionStore
-from agent_bot.services.llm_timing import timing_scope
-from agent_bot.services.request_deadline import remaining_timeout, request_deadline
+from agent_bot.services.llm_timing import record_timing, timing_scope
+from agent_bot.services.request_deadline import (
+    clear_request_deadline,
+    remaining_timeout,
+    request_deadline,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +135,7 @@ class AiService:
         stats: TokenUsage,
         error_code: str | None = None,
     ) -> bool:
+        """终态使用独立的有限归档预算，模型超时与取消后仍能保存失败证据。"""
         record = SessionWrite(
             execution_id=execution_id,
             session_id=request.session_id,
@@ -148,13 +155,27 @@ class AiService:
                 'options': request.options.model_dump(exclude_none=True),
             },
         )
+        record_started, record_status = time.monotonic(), "failed"
+        error_type = None
         try:
-            timeout = remaining_timeout(request.timeout_seconds)
-            await asyncio.wait_for(self.sessions.save(record), timeout)
+            # 这里只解除模型预算；归档仍限时并在返回前等待释放，不重试或派生后台保存。
+            with anyio.CancelScope(shield=True), clear_request_deadline():
+                await asyncio.wait_for(self.sessions.save(record), min(request.timeout_seconds, 10))
+            record_status = "completed"
             return True
+        except asyncio.CancelledError:
+            record_status = "cancelled"
+            raise
         except Exception as error:
-            logger.warning("AI record unavailable: %s", type(error).__name__)
+            error_type = type(error).__name__
+            logger.warning(
+                "AI record unavailable: execution_id=%s request_id=%s status=%s error_type=%s",
+                execution_id, request.request_id, status, error_type,
+            )
             return False
+        finally:
+            record_timing("ai_record", execution_id, record_started, status=record_status,
+                          operation=status, error_type=error_type)
 
     async def complete(
         self, request: TextRequest, *, validate_content: Callable[[str], object] | None = None,

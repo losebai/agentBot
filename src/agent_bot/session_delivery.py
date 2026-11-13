@@ -8,6 +8,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from agent_bot.database_pool import finish_database_write
+from agent_bot.services.chat_timing import chat_stage
 from agent_bot.services.tool_operations import DeliveryEffect, ToolOperationStore
 from agent_bot.state import ConversationContext, MemoryCompression
 
@@ -38,7 +39,14 @@ class SessionDeliveryStore:
         *,
         exclude_request_id: str | None = None,
     ) -> ConversationContext:
-        """先恢复平台已确认的占位，再从同一消息流读取排除当前用户输入的快照。"""
+        """异步读取并补记真实发送；未发生补记时直接复用首个历史快照。"""
+        with chat_stage("chat_context"):
+            return await self._context(session_id, exclude_request_id=exclude_request_id)
+
+    async def _context(
+        self, session_id: str, *, exclude_request_id: str | None,
+    ) -> ConversationContext:
+        """同步数据库回调均在线程执行，只在对账改变消息流时重新读取。"""
         store = self._store_provider()
         context = await finish_database_write(
             partial(
@@ -49,7 +57,8 @@ class SessionDeliveryStore:
         )
         if context.generation_id is None:
             return context
-        await self._reconcile(store, session_id, context.generation_id)
+        if not await self._reconcile(store, session_id, context.generation_id):
+            return context
         return await finish_database_write(
             partial(
                 store.context,
@@ -67,10 +76,13 @@ class SessionDeliveryStore:
         created_at: datetime | None = None,
         generation_id: str | None = None,
         source: dict[str, str] | None = None,
+        no_reply_reason: str | None = None,
     ) -> MemoryCompression | None:
-        """原样传递用户事件时间与代际，由仓库完成原子追加和请求去重。"""
+        """原样传递事件身份，已知沉默的群消息在一个异步事务中登记并结束。"""
         store = self._store_provider()
         source_options = {"source": source} if source is not None else {}
+        if no_reply_reason is not None:
+            source_options["no_reply_reason"] = no_reply_reason
         return await finish_database_write(
             lambda: store.record_received(
                 session_id,
@@ -205,10 +217,10 @@ class SessionDeliveryStore:
         store: SessionContextStore,
         session_id: str,
         generation_id: str,
-    ) -> None:
-        """只核对当前会话的 pending 身份；上下文确认失败时保留内存回执供重试。"""
+    ) -> bool:
+        """只核对未确认身份；返回是否补记成功，未知结果不触发发送或历史重读。"""
         if self._receipts_provider is None and self._live_receipts_provider is None:
-            return
+            return False
         identities = await finish_database_write(
             partial(
                 store.pending_deliveries,
@@ -218,6 +230,7 @@ class SessionDeliveryStore:
         )
         receipts = self._receipts_provider() if self._receipts_provider else None
         live = self._live_receipts_provider() if self._live_receipts_provider else {}
+        changed = False
         for delivery_id in identities:
             effect = live.get(delivery_id)
             if effect is None and receipts is not None:
@@ -232,3 +245,5 @@ class SessionDeliveryStore:
                     )
                 )
                 live.pop(delivery_id, None)
+                changed = True
+        return changed

@@ -35,7 +35,7 @@ def remaining_timeout(maximum: float) -> float:
 
 @contextmanager
 def clear_request_deadline() -> Iterator[None]:
-    """创建独立后台任务时显式清除请求上下文，退出后恢复原预算。"""
+    """为独立清理或派生任务暂时解除请求预算，退出后恢复原截止时间。"""
     token = _deadline.set(None)
     try:
         yield

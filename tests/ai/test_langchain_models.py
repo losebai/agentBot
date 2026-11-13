@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from unittest.mock import AsyncMock
 
+import httpcore
 import httpx
 import pytest
 
@@ -14,6 +15,88 @@ from agent_bot.ai.errors import AiError
 from agent_bot.models import ChatMessage
 from agent_bot.services.llm_timing import timing_scope
 from ai.test_providers import ByteStream, call, response, stream_body
+
+
+@pytest.mark.parametrize('mode', ['complete', 'stream', 'cancel'])
+async def test_real_httpcore_trace_separates_header_wait_without_leaking_payload(
+    mode, caplog, monkeypatch,
+):
+    """真实 HTTPX/httpcore 使用内存网络后端，区分上传、响应头等待及取消，不开服务。"""
+    from agent_bot.ai.providers.langchain import LangChainProvider
+
+    now = [0.0]
+    entered, closed = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr('agent_bot.ai.providers.langchain_http.monotonic', lambda: now[0])
+    monkeypatch.setattr('agent_bot.services.llm_timing.monotonic', lambda: now[0])
+    body = (stream_body('openai-responses') if mode == 'stream' else
+            json.dumps(response('openai-responses')).encode())
+    content_type = 'text/event-stream' if mode == 'stream' else 'application/json'
+    wire = (f'HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n'
+            f'Content-Length: {len(body)}\r\n\r\n').encode() + body
+
+    class Stream(httpcore.AsyncMockStream):
+        """用逻辑时钟模拟网关在响应头之前等待 5.2 秒，不实际休眠。"""
+
+        async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            """取消路径停在响应头阶段，确认计时钩子保留取消信息。"""
+            now[0] += 5.2
+            entered.set()
+            if mode == 'cancel':
+                await asyncio.Event().wait()
+            return await super().read(max_bytes, timeout)
+
+        async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            """上传只推进十毫秒，不能与服务端响应头等待混在一起。"""
+            now[0] += 0.01
+            await super().write(buffer, timeout)
+
+        async def aclose(self) -> None:
+            """退出前关闭内存连接，测试不得遗留在途请求。"""
+            closed.set()
+            await super().aclose()
+
+    class Backend(httpcore.AsyncMockBackend):
+        """复用公开网络后端注入点，保留真正的协议解析和 trace 事件。"""
+
+        async def connect_tcp(self, host: str, port: int, **kwargs) -> Stream:
+            """不解析域名或连接供应商，只模拟五十毫秒 TCP 建连。"""
+            now[0] += 0.05
+            return Stream([wire])
+
+    transport = httpx.AsyncHTTPTransport()
+    await transport._pool.aclose()
+    transport._pool = httpcore.AsyncConnectionPool(network_backend=Backend([]))
+    provider = LangChainProvider('openai-responses', transport=transport)
+    try:
+        with timing_scope('http-phases'):
+            if mode == 'cancel':
+                pending = asyncio.create_task(provider.complete(call('openai-responses')))
+                try:
+                    await asyncio.wait_for(entered.wait(), 2)
+                finally:
+                    pending.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await pending
+            elif mode == 'stream':
+                events = [event async for event in provider.stream(call('openai-responses'))]
+                assert any(event.content for event in events)
+            else:
+                assert (await provider.complete(call('openai-responses'))).content == '你好\n\n世界'
+        phases = [entry.llm_timing for entry in caplog.records
+                  if hasattr(entry, 'llm_timing')
+                  and entry.llm_timing['stage'] == 'model_http_phase']
+        assert {item['operation'] for item in phases} >= {
+            'connect_tcp', 'start_tls', 'send_request_headers',
+            'send_request_body', 'receive_response_headers',
+        }
+        headers = next(item for item in phases if item['operation'] == 'receive_response_headers')
+        assert headers['duration_ms'] == pytest.approx(5200)
+        assert headers['status'] == ('cancelled' if mode == 'cancel' else 'completed')
+        assert all(item['request_id'] == 'http-phases' and item['attempt'] == 1 for item in phases)
+        assert 'offline.invalid' not in caplog.text and 'Content-Length' not in caplog.text
+    finally:
+        await provider.aclose()
+    assert closed.is_set()
 
 
 async def test_unified_decision_never_inherits_responses_chat_persona():

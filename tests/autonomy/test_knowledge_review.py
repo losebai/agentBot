@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -13,8 +14,13 @@ from agent_bot.agent.contracts import RunFinish, RunStart
 from agent_bot.agent.records import AgentRunStore
 from agent_bot.ai.call_origin import automatic_decision_action, automatic_decision_scope
 from agent_bot.ai.call_records import CallRecordStore
-from agent_bot.ai.contracts import SessionWrite, TokenUsage
+from agent_bot.ai.catalog import AiCatalog
+from agent_bot.ai.contracts import ModelCreate, ProviderCreate, SessionWrite, TokenUsage
+from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.errors import AiError
+from agent_bot.ai.providers.ollama import OllamaProvider
+from agent_bot.ai.providers.transport import ProviderTransport
+from agent_bot.ai.service import AiService
 from agent_bot.ai.sessions import AiSessionStore
 from agent_bot.config import RuntimeConfig
 from agent_bot.evolution.store import EvolutionStore
@@ -151,6 +157,54 @@ async def test_model_error_keeps_original_and_does_not_retry(review_setup):
     assert detail.status == 'failed'
     assert detail.data['knowledge_review']['error_code'] == 'AI_TIMEOUT'
     assert not (await setup.knowledge.list()).items
+
+
+async def test_timed_out_review_archives_its_call_without_retry_or_recursion(review_setup, store):
+    """真实普通服务超时后保留审核失败记录、来源关联和系统分类，不再次入队。"""
+    setup = review_setup
+    catalog = AiCatalog(store.params, connect=store.connect)
+    provider = await catalog.create_provider(ProviderCreate(
+        name='offline', protocol='ollama', base_url='https://offline.invalid', enabled=True,
+    ))
+    model = await catalog.create_model(ModelCreate(
+        upstream_model='offline-review', provider_id=provider.id, enabled=True,
+    ))
+    config = setup.config.model_copy(update={
+        'chat_auto_decision_model': model.reference,
+        'chat_auto_decision_timeout_seconds': 0.1,
+    })
+    sent = []
+
+    async def wait_for_headers(request):
+        """仅使用内存传输等待超时，不接触外部模型或真实网关。"""
+        sent.append(request)
+        await asyncio.Event().wait()
+
+    ai = AiService(catalog, setup.sessions, CredentialResolver(), {
+        'ollama': OllamaProvider(ProviderTransport(httpx.MockTransport(wait_for_headers))),
+    })
+    await save_call(setup)
+    original = (await setup.records.list_calls()).items[0]
+    try:
+        assert await review_once(setup.reviews, ai, config)
+        assert not await review_once(setup.reviews, ai, config)
+        calls = (await setup.records.list_calls()).items
+        assert len(calls) == 2 and len(sent) == 1
+        review = next(row for row in calls if row.id != original.id)
+        assert review.request_id == f'knowledge-review-{original.id}'
+        assert review.status == 'failed' and review.system_kind == 'command'
+        detail = await setup.records.get_call(review.id)
+        assert detail.data['error_code'] == 'AI_TIMEOUT'
+        assert detail.data['call_origin'] == 'automatic_decision'
+        assert detail.data['decision_action'] == 'knowledge_admission'
+        assert 'knowledge_review' not in detail.data
+        source = await setup.records.get_call(original.id)
+        assert source.status == 'completed' and source.replay_context == 'SQLite支持事务原子提交。'
+        assert source.data['knowledge_review'] == {'status': 'failed', 'error_code': 'AI_TIMEOUT'}
+        assert not (await setup.knowledge.list()).items
+        assert ai.active_requests == 0
+    finally:
+        await ai.aclose()
 
 
 async def test_knowledge_judgment_does_not_block_original_or_next_call(review_setup):

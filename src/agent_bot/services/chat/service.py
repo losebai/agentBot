@@ -154,8 +154,9 @@ class ChatService:
         created_at: datetime | None = None, chat_context: ChatContext | None = None,
         generation_id: str | None = None,
         source: dict[str, str] | None = None,
+        no_reply_reason: str | None = None,
     ) -> None:
-        """在生成之前登记原用户输入，保留事件时间和代际；未注入 facade 的旧调用不变。"""
+        """登记原输入并保留身份；已知不回复时合并终态写入，减少群共享行的锁竞争。"""
         if self._session_delivery is None:
             return
         normalized = self._prompt_builder.normalize(prompt)
@@ -182,6 +183,7 @@ class ChatService:
             session_id, content, request_id=request_id, created_at=created_at,
             generation_id=generation_id,
             **({"source": source} if source is not None else {}),
+            **({"no_reply_reason": no_reply_reason} if no_reply_reason is not None else {}),
         )
         if compression is not None:
             self._compression_queue.submit(compression)
@@ -203,14 +205,11 @@ class ChatService:
         created_at: datetime | None = None, chat_context: ChatContext | None = None,
         generation_id: str | None = None,
     ) -> None:
-        """未入正文队列的消息也保存输入和宿主状态，幂等身份沿用平台事件。"""
-        try:
-            await self.receive_queued(
-                session_id, prompt, request_id=request_id, created_at=created_at,
-                chat_context=chat_context, generation_id=generation_id,
-            )
-        finally:
-            await self.finish_received(session_id, request_id, no_reply_reason=reason)
+        """未入队群消息一次写入输入及宿主状态，不再两次锁住同一会话行。"""
+        await self.receive_queued(
+            session_id, prompt, request_id=request_id, created_at=created_at,
+            chat_context=chat_context, generation_id=generation_id, no_reply_reason=reason,
+        )
 
     async def record_failure(
         self, session_id: str, prompt: str, *, request_id: str, error_code: str,

@@ -20,6 +20,7 @@ from agent_bot.ai.call_origin import (
 from agent_bot.ai.contracts import AiModel, Page, TokenUsage
 from agent_bot.ai.database import AiDatabase, page_limit, query, sql_columns
 from agent_bot.ai.errors import AiError
+from agent_bot.services.llm_timing import timing_snapshot
 
 CallType = Literal["ordinary", "agent", "auto_speak", "unknown"]
 CallCategory = Literal["conversation", "system"]
@@ -112,7 +113,7 @@ def source_record_time(value: datetime | str) -> datetime:
 
 
 def python_record(row, type, context=None, *, knowledge_review_enabled=False):
-    """归档输入输出及分类，可选标记终态供后台判断知识价值，决策调用不再触发判断。"""
+    """归档输入输出、分类和安全计时，终态可入知识判断，决策调用不递归入队。"""
     data = {
         key: json_value(row[key]) if key in {"usage", "revisions"} else row[key]
         for key in ("usage", "revisions", "configured_model", "backend", "entry", "error_code")
@@ -161,6 +162,10 @@ def python_record(row, type, context=None, *, knowledge_review_enabled=False):
                if type in {"ordinary", "auto_speak"} else {}),
         }
     )
+    if row['status'] in {'completed', 'failed', 'cancelled'}:
+        if timings := timing_snapshot(row['execution_id']):
+            # 放在兼容包装之外，超长正文也能直接按请求 ID 读取诊断；不补写历史记录。
+            result['data']['timings'] = timings
     if (knowledge_review_enabled and not automatic_decision_action.get()
             and row['status'] in {'completed', 'failed'}):
         # 标记放在有界记录最外层，超长正文的兼容包装不能使待收录状态丢失。

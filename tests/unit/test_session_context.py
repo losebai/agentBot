@@ -52,6 +52,183 @@ def contents(store, session="s", **kwargs):
             for message in store.context(session, **kwargs).messages]
 
 
+def test_existing_generation_and_history_read_do_not_wait_for_writer(context_store):
+    """已有代际和历史读取不能抢写锁，其他连接正写入时仍可读取已提交版本。"""
+    store, params, _, _ = context_store
+    store.record_received("s", "已提交输入", request_id="r")
+    generation = store.ensure_generation("s")
+    connect = store.connect
+
+    def short_wait_connection(**options):
+        """用短数据库超时暴露错误的写锁申请，不用墙钟断言制造测试抖动。"""
+        options["read_timeout"] = 0.01
+        return connect(**options)
+
+    store.connect = short_wait_connection
+    with sqlite3.connect(params.sqlite_path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert store.ensure_generation("s") == generation
+        assert contents(store) == [("user", "已提交输入")]
+        assert store.pending_deliveries("s", generation) == ()
+    store.clear("s")
+    assert store.ensure_generation("s") != generation
+
+
+def test_idempotent_operations_do_not_rewrite_history_receipts(context_store):
+    """恢复重复任务仍校验身份，但不能把大 JSON 原样重新入库。"""
+    store, params, _, _ = context_store
+    generation = store.ensure_generation("s")
+    store.record_received("s", "问题", request_id="r")
+    store.claim_delivery("s", generation, "a" * 64, "r", None, "回复", ())
+    store.finish_delivery("s", "a" * 64, "42")
+    store.commit_exchange("s", "问题", "回复", request_id="r")
+    with sqlite3.connect(params.sqlite_path) as connection:
+        connection.execute("""
+            CREATE TRIGGER reject_redundant_history_write
+            BEFORE UPDATE OF messages_json,deliveries_json ON chat_session_context
+            BEGIN SELECT RAISE(ABORT, 'unexpected history rewrite'); END
+        """)
+    assert store.ensure_generation("s") == generation
+    store.record_received("s", "问题", request_id="r")
+    assert store.claim_delivery(
+        "s", generation, "a" * 64, "r", None, "回复", (),
+    ).message_id == "42"
+    store.finish_delivery("s", "a" * 64, "42")
+    store.commit_exchange("s", "问题", "回复", request_id="r")
+    store.finish_request("s", "r")
+    store.compact("s")
+    assert contents(store) == [("user", "问题"), ("assistant", "回复")]
+    with pytest.raises(ValueError, match="identity conflicts"):
+        store.record_received("s", "被替换的正文", request_id="r")
+
+
+def test_model_context_does_not_read_accumulated_receipts(context_store):
+    """通过数据库列授权验证模型历史无需读取回执，避免只验证函数内部调用次数。"""
+    store, _, _, _ = context_store
+    store.record_received("s", "问题", request_id="r")
+    connect = store.connect
+
+    def receipt_guard_connection(**options):
+        """禁止此读取连接访问回执列，其他历史及代际列正常可读。"""
+        connection = connect(**options)
+
+        def authorize(action, table, column, database, trigger):
+            """一旦投影整行就拒绝，确保优化对数据库实际生效。"""
+            if action == sqlite3.SQLITE_READ and column == "deliveries_json":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        connection._db.set_authorizer(authorize)
+        return connection
+
+    store.connect = receipt_guard_connection
+    assert contents(store) == [("user", "问题")]
+    assert store.ensure_generation("s")
+
+
+def test_duplicate_receive_reads_committed_receipt_without_waiting_for_writer(context_store):
+    """同会话正在写入时，投递准备的重复接收可读已提交回执并继续校验正文。"""
+    store, params, _, _ = context_store
+    store.record_received("s", "原输入", request_id="r")
+    connect = store.connect
+
+    def short_wait_connection(**options):
+        """短数据库期限让错误申请写锁直接失败，不依赖机器运行速度。"""
+        options["read_timeout"] = 0.01
+        return connect(**options)
+
+    store.connect = short_wait_connection
+    with sqlite3.connect(params.sqlite_path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        store.record_received("s", "原输入", request_id="r")
+        with pytest.raises(ValueError, match="identity conflicts"):
+            store.record_received("s", "冲突输入", request_id="r")
+
+
+def test_large_receipt_history_is_preserved_without_uploading_it_on_each_send(
+    context_store, monkeypatch,
+):
+    """历史超过一兆时，发送只上传当前回执；旧身份、null、布尔及特殊请求键均保留。"""
+    from agent_bot import session_context
+
+    store, params, _, _ = context_store
+    generation = store.ensure_generation("s")
+    request_id = 'request.with."quote\\slash'
+    store.record_received("s", "原输入", request_id=request_id)
+    with sqlite3.connect(params.sqlite_path) as connection:
+        metadata = json.loads(connection.execute(
+            "SELECT deliveries_json FROM chat_session_context",
+        ).fetchone()[0])
+        archived = {f"old-{index}": {
+            "generation_id": generation, "user_hash": "a" * 64, "active": False,
+            "committed": True, "source": {"source_text": "历史来源" * 40},
+        } for index in range(2500)}
+        metadata["requests"].update(archived)
+        payload = json.dumps(metadata, ensure_ascii=False)
+        assert len(payload.encode()) > 1_000_000
+        connection.execute("UPDATE chat_session_context SET deliveries_json=?", (payload,))
+        # 占位只改变回执；数据库级触发器禁止重复写入未变的历史与摘要列。
+        connection.execute("""
+            CREATE TRIGGER reject_claim_history_rewrite
+            BEFORE UPDATE OF messages_json,memory_summary ON chat_session_context
+            BEGIN SELECT RAISE(ABORT, 'unchanged history rewritten'); END
+        """)
+    query = session_context.query
+    uploaded = []
+
+    def limited_query(connection, sql, args=(), **options):
+        """执行真实离线 SQL，并限制每次 UPDATE 的实际参数字节数。"""
+        if sql.startswith("UPDATE chat_session_context"):
+            size = sum(len(str(value).encode()) for value in args)
+            uploaded.append(size)
+            assert size < 4096
+        return query(connection, sql, args, **options)
+
+    monkeypatch.setattr(session_context, "query", limited_query)
+    store.claim_delivery("s", generation, "b" * 64, request_id, None, "真实回复", ())
+    with sqlite3.connect(params.sqlite_path) as connection:
+        connection.execute("DROP TRIGGER reject_claim_history_rewrite")
+    store.finish_delivery("s", "b" * 64, None)
+    store.commit_exchange("s", "原输入", "真实回复", request_id=request_id)
+    assert len(uploaded) == 3
+    store.record_received("s", "原输入", request_id=request_id)
+    assert len(uploaded) == 3
+    with sqlite3.connect(params.sqlite_path) as connection:
+        final = json.loads(connection.execute(
+            "SELECT deliveries_json FROM chat_session_context",
+        ).fetchone()[0])
+    assert all(final["requests"][key] == value for key, value in archived.items())
+    assert final["requests"][request_id]["active"] is False
+    assert final["requests"][request_id]["committed"] is True
+    assert final["deliveries"]["b" * 64]["message_id"] is None
+    assert "content" not in final["deliveries"]["b" * 64]
+    assert contents(store) == [("user", "原输入"), ("assistant", "真实回复")]
+
+
+def test_rollback_failure_preserves_original_database_timeout(context_store):
+    """MySQL 超时后断开连接，回滚的 InterfaceError 不得掩盖 2013 或泄漏驱动正文。"""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pymysql
+
+    from agent_bot.database_errors import DatabaseFailure
+    from agent_bot.memory_store import ChatMemoryStoreError
+
+    store, _, _, _ = context_store
+    primary = pymysql.OperationalError(2013, "private driver details")
+    connection = SimpleNamespace(
+        begin=Mock(), rollback=Mock(side_effect=pymysql.InterfaceError(0, "closed")),
+        close=Mock(),
+    )
+    store.connect = lambda **options: connection
+    with pytest.raises(ChatMemoryStoreError) as result:
+        store._transaction(Mock(side_effect=primary))
+    assert result.value.__cause__ is primary
+    assert DatabaseFailure.from_error(result.value).code == 2013
+    connection.close.assert_called_once()
+
+
 def test_unanswered_context_survives_restart_without_fake_assistant_or_duplicates(context_store):
     """沉默只给原输入加宿主状态，重启可读、重复终态幂等且旧代际不复活。"""
     from agent_bot.session_context import SessionContextStore
@@ -91,7 +268,7 @@ def test_sent_or_uncertain_delivery_is_never_marked_unanswered(context_store):
 async def test_unanswered_state_is_persisted_once_for_private_and_group(
     context_store, group, failed,
 ):
-    """策略沉默或失败产生的未回复状态可幂等保存，不调用生成或发送。"""
+    """策略沉默及输入只需一次更新，重复事件不增加写入，也不调用生成或发送。"""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -107,7 +284,13 @@ async def test_unanswered_state_is_persisted_once_for_private_and_group(
     from agent_bot.services.chat import ChatService
     from agent_bot.session_delivery import SessionDeliveryStore
 
-    store, _, _, _ = context_store
+    store, params, _, _ = context_store
+    with sqlite3.connect(params.sqlite_path) as connection:
+        connection.executescript("""
+            CREATE TABLE context_writes (value INTEGER);
+            CREATE TRIGGER count_context_write AFTER UPDATE OF messages_json
+            ON chat_session_context BEGIN INSERT INTO context_writes VALUES (1); END;
+        """)
     config = valid_config(chat_auto_decision_enabled=True, chat_auto_decision_model="model:1")
     service = ChatService(
         client=SimpleNamespace(), store=store,
@@ -142,6 +325,8 @@ async def test_unanswered_state_is_persisted_once_for_private_and_group(
         assert "本条消息未回复" in rows[0][1]
         assert ("AI_RESPONSE_INVALID" if failed else "决策选择不回复") in rows[0][1]
         assert not contents(store, "private" if group else "group")
+        with sqlite3.connect(params.sqlite_path) as connection:
+            assert connection.execute("SELECT COUNT(*) FROM context_writes").fetchone()[0] == 1
     finally:
         await service.aclose()
 

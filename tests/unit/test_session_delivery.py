@@ -151,6 +151,19 @@ async def test_context_reconciles_confirmed_receipt_before_reading_same_stream()
     assert receipts.completed.await_args_list[0].args == ("pending", "outgoing_message")
 
 
+@pytest.mark.parametrize("pending", [[], ["unknown"]])
+async def test_context_reuses_snapshot_when_no_receipt_can_be_confirmed(pending):
+    """无待确认回执或仅有未知结果时不重复读取历史，也不伪造已发送事件。"""
+    store = ContextStore()
+    store.pending = pending
+    store.context = Mock(wraps=store.context)
+    receipts = SimpleNamespace(completed=AsyncMock(return_value=None))
+    facade = SessionDeliveryStore(lambda: store, receipts_provider=lambda: receipts)
+    assert (await facade.context("s")).messages == ()
+    store.context.assert_called_once_with("s", exclude_request_id=None)
+    assert store.finished == []
+
+
 async def test_live_receipts_are_consumed_only_after_successful_finish():
     """仅平台明确确认的内存回执能恢复上下文，完成后释放内存占用。"""
     store = ContextStore()

@@ -9,6 +9,7 @@ import pytest
 from agent_bot.agent.contracts import ExecutionAuthority, ModelEvent, ModelTurn
 from agent_bot.agent.errors import AgentError
 from agent_bot.agent.records import AgentRunStore
+from agent_bot.ai.call_records import CallRecordStore
 
 from .test_service import request, service_for
 
@@ -21,7 +22,7 @@ def timings(caplog):
 async def test_timing_includes_model_start_archive_and_ignores_empty_deltas(
     agent_database, agent_params, seeded_model, caplog, monkeypatch,
 ):
-    """首正文和尝试总耗时包括 model_start 记录等待，空增量不算首正文。"""
+    """记录首正文和归档等待，并在既有终态写入中保存本执行的阶段快照。"""
     now = [0.0]
     clock = SimpleNamespace(monotonic=lambda: now[0])
     monkeypatch.setattr("agent_bot.agent.service.time", clock)
@@ -85,6 +86,19 @@ async def test_timing_includes_model_start_archive_and_ignores_empty_deltas(
     assert total["duration_ms"] == pytest.approx(210)
     assert "private-prompt" not in caplog.text and "private-response" not in caplog.text
     assert "private-upstream" not in caplog.text
+    unified = CallRecordStore(agent_params, connect=agent_database.connect)
+    calls = (await unified.list_calls()).items
+    assert len(calls) == 1
+    archived = (await unified.get_call(calls[0].id)).data["timings"]
+    assert {item["stage"] for item in archived} >= {
+        "agent_prepare", "agent_tools_prepare", "model_attempt",
+    }
+    assert all(item["request_id"] == result.execution_id for item in archived)
+    assert [item["operation"] for item in archived if item["stage"] == "agent_record"] == [
+        "begin", "append_step",
+    ]
+    assert "agent_total" not in {item["stage"] for item in archived}
+    assert "private-response" not in str(archived) and "private-prompt" not in str(archived)
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

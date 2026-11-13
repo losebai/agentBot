@@ -8,7 +8,8 @@ import math
 import re
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import closing
+from contextlib import closing, suppress
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypeVar
@@ -21,6 +22,7 @@ from agent_bot.database import database_connector
 from agent_bot.memory_store import ChatMemoryStoreError
 from agent_bot.models import ChatMessage
 from agent_bot.sent_messages import SentMessageUncertainError
+from agent_bot.services.chat_timing import chat_stage
 from agent_bot.settings import DatabaseParams
 from agent_bot.state import (
     ConversationContext,
@@ -88,6 +90,7 @@ class _Session:
         default_factory=lambda: json.loads(EMPTY_MEMORY_FACTS_JSON),
     )
     legacy_memory_summary: str = ""
+    changed: bool = False
     metadata: dict[str, Any] = field(default_factory=lambda: {
         "deliveries": {}, "requests": {}, "next_sequence": 0,
     })
@@ -130,13 +133,13 @@ class SessionContextStore:
     def context(
         self, session_id: str, *, exclude_request_id: str | None = None,
     ) -> ConversationContext:
-        """读取一致快照，仅排除当前请求已登记的用户事件，保留真实助手通知。"""
+        """读取当前历史，仅排除本请求已登记的用户事件，保留真实助手通知。"""
         _validate_session(session_id)
         validate_request_id(exclude_request_id)
 
         def read(connection: Any) -> ConversationContext:
             """只读当前一行，历史窗口裁切仅作用于此次模型副本。"""
-            session = self._read(connection, session_id)
+            session = self._read(connection, session_id, include_metadata=False)
             if session is None:
                 return ConversationContext(memory="", messages=())
             messages = []
@@ -164,18 +167,29 @@ class SessionContextStore:
                 messages=tuple(messages), generation_id=session.generation_id,
             )
 
-        return self._transaction(read)
+        return self._transaction(read, read_only=True)
 
     def ensure_generation(self, session_id: str) -> str:
-        """确保会话行存在，任何时长后读取都不会自动更换代际。"""
+        """已有会话只读代际，避免每次生成和发送前锁住并重写全部历史回执。"""
+        _validate_session(session_id)
+        row = self._transaction(
+            lambda connection: query(
+                connection, f"SELECT generation_id FROM {_TABLE} WHERE session_id=%s",
+                (session_id,), one=True,
+            ), read_only=True,
+        )
+        if row is not None:
+            return row["generation_id"]
+        # 首次创建仍由唯一键仲裁，不能用进程缓存覆盖其他实例刚创建的代际。
         return self._merge(session_id, lambda session: session.generation_id)
 
     def record_received(
         self, session_id: str, content: str, *, request_id: str,
         created_at: datetime | None = None, generation_id: str | None = None,
         source: dict[str, str] | None = None,
+        no_reply_reason: str | None = None,
     ) -> MemoryCompression | None:
-        """模型执行前登记接收原文；相同请求保留首个时间，迟到事件按 UTC 排序。"""
+        """登记原文；已确定不回复时同事务结束保护，重复登记只读已提交回执。"""
         _validate_content(content)
         validate_request_id(request_id)
         if request_id is None:
@@ -184,16 +198,46 @@ class SessionContextStore:
             _validate_generation(generation_id)
         at = _utc(created_at) if created_at is not None else self._now()
         bound_source = _validate_source(source)
+        if no_reply_reason is not None and (
+            not no_reply_reason.strip() or len(no_reply_reason) > 200
+        ):
+            raise ValueError("invalid no reply reason")
+        identity = _digest(content)
+
+        def existing(connection: Any) -> bool:
+            """发送准备重复登记时只读单个回执，不排队等待同会话写锁。"""
+            with chat_stage("session_received_lookup"):
+                row = query(connection, f"SELECT generation_id,"
+                            f"JSON_EXTRACT(deliveries_json,%s) AS receipt FROM {_TABLE} "
+                            "WHERE session_id=%s",
+                            (_json_path("requests", request_id), session_id), one=True)
+            if row is None:
+                return False
+            if generation_id is not None and generation_id != row["generation_id"]:
+                return True
+            if row["receipt"] is None:
+                return False
+            receipt = json.loads(row["receipt"])
+            if receipt["user_hash"] != identity or receipt.get("source", {}) != bound_source:
+                raise ValueError("received message identity conflicts")
+            return no_reply_reason is None
+
+        _validate_session(session_id)
+        if self._transaction(existing, read_only=True):
+            return None
 
         def append(session: _Session) -> MemoryCompression | None:
             """接收去重独立于消息窗口，裁切或清空不能恢复旧请求的写入权限。"""
             if generation_id is not None and generation_id != session.generation_id:
                 return None
             receipt = session.metadata["requests"].get(request_id)
-            identity = _digest(content)
             if receipt is not None:
                 if receipt["user_hash"] != identity or receipt.get("source", {}) != bound_source:
                     raise ValueError("received message identity conflicts")
+                if no_reply_reason is not None:
+                    return self._finish_request(
+                        session, request_id, no_reply_reason=no_reply_reason,
+                    )
                 return None
             session.metadata["requests"][request_id] = {
                 "generation_id": session.generation_id, "user_hash": identity,
@@ -201,6 +245,8 @@ class SessionContextStore:
                 "source": bound_source,
             }
             self._append(session, "user", content, request_id, at, source=bound_source)
+            if no_reply_reason is not None:
+                return self._finish_request(session, request_id, no_reply_reason=no_reply_reason)
             return self._compact(session)
 
         return self._merge(session_id, append)
@@ -237,6 +283,7 @@ class SessionContextStore:
                 if request_id is not None:
                     receipts[request_id] = receipt
             receipt.update(committed=True, commit_hash=identity, active=False)
+            session.changed = True
             tracked_delivery = any(
                 delivery["generation_id"] == session.generation_id
                 and delivery["request_id"] == request_id
@@ -276,6 +323,7 @@ class SessionContextStore:
             ))
             session.memory = _render_memory(structured.entries, self._policy.max_memory_chars)
             session.metadata.pop("compression_pending", None)
+            session.changed = True
             return True
 
         return self._merge(
@@ -293,6 +341,7 @@ class SessionContextStore:
             session.legacy_memory_summary = ""
             session.memory_revision += 1
             session.metadata.pop("compression_pending", None)
+            session.changed = True
             return True
 
         return self._merge(session_id, reset, create=False, missing=False)
@@ -320,29 +369,44 @@ class SessionContextStore:
 
         def finish(session: _Session) -> MemoryCompression | None:
             """只标记已登记请求，旧代际的终态不能重新创建消息或摘要。"""
-            if failure_reason is not None:
-                for event in session.messages:
-                    if event["request_id"] == request_id and event["role"] == "user":
-                        event.setdefault("failure_reason", failure_reason)
-            if no_reply_reason is not None and not any(
-                delivery["request_id"] == request_id
-                and delivery["generation_id"] == session.generation_id
-                for delivery in session.metadata["deliveries"].values()
-            ) and not any(
-                event["request_id"] == request_id and event["role"] == "assistant"
-                for event in session.messages
-            ):
-                # 仅给已有本代际用户事件加状态；重复结束不追加行，重置后也不会复活旧输入。
-                for event in session.messages:
-                    if event["request_id"] == request_id and event["role"] == "user":
-                        event.setdefault("no_reply_reason", no_reply_reason)
-            receipt = session.metadata["requests"].get(request_id)
-            if receipt is None:
-                return None
-            receipt["active"] = False
-            return self._compact(session)
+            return self._finish_request(
+                session, request_id, no_reply_reason=no_reply_reason, failure_reason=failure_reason,
+            )
 
         return self._merge(session_id, finish, create=False)
+
+    def _finish_request(
+        self, session: _Session, request_id: str, *, no_reply_reason: str | None = None,
+        failure_reason: str | None = None,
+    ) -> MemoryCompression | None:
+        """接收即沉默与后续终态共用状态变更，普通群消息只需一次写事务。"""
+        if failure_reason is not None:
+            for event in session.messages:
+                if (event["request_id"] == request_id and event["role"] == "user"
+                        and "failure_reason" not in event):
+                    event["failure_reason"] = failure_reason
+                    session.changed = True
+        if no_reply_reason is not None and not any(
+            delivery["request_id"] == request_id
+            and delivery["generation_id"] == session.generation_id
+            for delivery in session.metadata["deliveries"].values()
+        ) and not any(
+            event["request_id"] == request_id and event["role"] == "assistant"
+            for event in session.messages
+        ):
+            # 仅给已有本代际用户事件加状态；重复结束不追加行，重置后也不会复活旧输入。
+            for event in session.messages:
+                if (event["request_id"] == request_id and event["role"] == "user"
+                        and "no_reply_reason" not in event):
+                    event["no_reply_reason"] = no_reply_reason
+                    session.changed = True
+        receipt = session.metadata["requests"].get(request_id)
+        if receipt is None:
+            return None
+        if receipt.get("active") is not False:
+            receipt["active"] = False
+            session.changed = True
+        return self._compact(session)
 
     def claim_delivery(
         self, session_id: str, generation_id: str, delivery_id: str,
@@ -373,6 +437,7 @@ class SessionContextStore:
                 "identity": identity, "status": "pending", "content": content,
                 "created_at": self._now().isoformat(timespec="microseconds"),
             }
+            session.changed = True
             return None
 
         return self._merge(session_id, claim)
@@ -396,6 +461,7 @@ class SessionContextStore:
             content = delivery.pop("content")
             delivery.update(status="sent", message_id=message_id,
                             created_at=self._now().isoformat(timespec="microseconds"))
+            session.changed = True
             if delivery["generation_id"] == session.generation_id:
                 self._remove_exchange(session, delivery["request_id"])
                 self._append(
@@ -459,15 +525,21 @@ class SessionContextStore:
         _validate_generation(generation_id)
 
         def read(connection: Any) -> tuple[str, ...]:
-            """保持占位插入顺序，旧代际可确认回执但不影响当前消息流。"""
-            session = self._read(connection, session_id)
-            if session is None:
+            """只取回执列并在线程解码，避免服务器再次解析整个大 JSON 文档。"""
+            with chat_stage("session_pending_read"):
+                row = query(
+                    connection, f"SELECT deliveries_json FROM {_TABLE} WHERE session_id=%s",
+                    (session_id,), one=True,
+                )
+            if row is None:
                 return ()
-            return tuple(identity for identity, delivery in session.metadata["deliveries"].items()
-                         if delivery["generation_id"] == generation_id
-                         and delivery["status"] == "pending")
+            with chat_stage("session_pending_decode"):
+                deliveries = json.loads(row["deliveries_json"])["deliveries"]
+                return tuple(identity for identity, delivery in deliveries.items()
+                             if delivery["generation_id"] == generation_id
+                             and delivery["status"] == "pending")
 
-        return self._transaction(read)
+        return self._transaction(read, read_only=True)
 
     def list_messages(
         self, session_id: str, generation_id: str, limit: int = 100,
@@ -487,7 +559,7 @@ class SessionContextStore:
                       if event.get("delivery_id")]
             return tuple(self._delivery(session, event["delivery_id"]) for event in events[-limit:])
 
-        return self._transaction(read)
+        return self._transaction(read, read_only=True)
 
     def import_history(
         self, session_id: str, *, generation_id: str, memory_summary: str,
@@ -587,18 +659,27 @@ class SessionContextStore:
             """首次创建使用唯一键排他仲裁，避免 MySQL 读空行后升级锁死锁。"""
             if create:
                 now = self._now()
-                query(connection, f"INSERT INTO {_TABLE} (session_id,generation_id,messages_json,"
-                      "memory_summary,memory_revision,deliveries_json,create_time,update_time,"
-                      "memory_facts_json,legacy_memory_summary) "
-                      "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE "
-                      "session_id=VALUES(session_id)",
-                      (session_id, uuid.uuid4().hex, "[]", "", 0,
-                       _json(_Session(session_id, "").metadata), now, now,
-                       EMPTY_MEMORY_FACTS_JSON, ""))
+                with chat_stage("session_db_lock", operation="ensure_row"):
+                    query(connection, f"INSERT INTO {_TABLE} "
+                          "(session_id,generation_id,messages_json,"
+                          "memory_summary,memory_revision,deliveries_json,create_time,update_time,"
+                          "memory_facts_json,legacy_memory_summary) "
+                          "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE "
+                          "session_id=VALUES(session_id)",
+                          (session_id, uuid.uuid4().hex, "[]", "", 0,
+                           _json(_Session(session_id, "").metadata), now, now,
+                           EMPTY_MEMORY_FACTS_JSON, ""))
             session = self._read(connection, session_id, lock=True)
             if session is None:
                 return missing
+            before = _session_values(session)
+            # 对可变回执保存事务内副本，只把本次变化的条目发回数据库。
+            # 不删除旧回执，历史裁切或重启后仍可判断已发送身份。
+            metadata_before = deepcopy(session.metadata)
             result = operation(session)
+            # 返回值为 None 也可能已经追加用户消息；显式变更标记区分它与幂等命中。
+            if not session.changed:
+                return result
             if validate_memory and result:
                 entries = tuple(session.memory_facts["entries"])
                 if self._summary_filter is not None:
@@ -607,22 +688,37 @@ class SessionContextStore:
                     entries = tuple(entry for entry in entries if not entry.get("memory_refs"))
                 session.memory_facts["entries"] = list(entries)
                 session.memory = _render_memory(entries, self._policy.max_memory_chars)
-            session.messages.sort(key=_event_order)
-            query(connection, f"UPDATE {_TABLE} SET generation_id=%s,messages_json=%s,"
-                  "memory_summary=%s,memory_revision=%s,deliveries_json=%s,update_time=%s,"
-                  "memory_facts_json=%s,legacy_memory_summary=%s "
-                  "WHERE session_id=%s", (session.generation_id, _json(session.messages),
-                  session.memory, session.memory_revision, _json(session.metadata),
-                  self._now(), _json(session.memory_facts), session.legacy_memory_summary,
-                  session_id))
+            with chat_stage("session_db_serialize"):
+                session.messages.sort(key=_event_order)
+                changed = {key: value for key, value in _session_values(session).items()
+                           if value != before[key]}
+                assignments = [f"{key}=%s" for key in changed]
+                values = list(changed.values())
+                expression, parameters = _metadata_update(metadata_before, session.metadata)
+                if parameters:
+                    assignments.append(f"deliveries_json={expression}")
+                    values.extend(parameters)
+                assignments.append("update_time=%s")
+                values.extend((self._now(), session_id))
+            with chat_stage("session_db_write"):
+                query(connection, f"UPDATE {_TABLE} SET {','.join(assignments)} "
+                      "WHERE session_id=%s", tuple(values))
             return result
 
         return self._transaction(write)
 
-    def _read(self, connection: Any, session_id: str, *, lock: bool = False) -> _Session | None:
-        """所有写分支在同一事务读取最新 JSON；数据损坏明确报错而不重建上下文。"""
-        row = query(connection, f"SELECT * FROM {_TABLE} WHERE session_id=%s"
-                    + (" FOR UPDATE" if lock else ""), (session_id,), one=True)
+    def _read(
+        self, connection: Any, session_id: str, *, lock: bool = False,
+        include_metadata: bool = True,
+    ) -> _Session | None:
+        """写入读取最新完整行；模型历史不加载持续增长的请求及发送回执。"""
+        columns = ("session_id,generation_id,messages_json,memory_summary,memory_revision,"
+                   "memory_facts_json,legacy_memory_summary")
+        if include_metadata:
+            columns += ",deliveries_json"
+        with chat_stage("session_db_lock" if lock else "session_db_read", operation="read_row"):
+            row = query(connection, f"SELECT {columns} FROM {_TABLE} WHERE session_id=%s"
+                        + (" FOR UPDATE" if lock else ""), (session_id,), one=True)
         if row is None:
             return None
         return _Session(session_id=row["session_id"], generation_id=row["generation_id"],
@@ -633,26 +729,34 @@ class SessionContextStore:
                         else json.loads(EMPTY_MEMORY_FACTS_JSON),
                         legacy_memory_summary=row["legacy_memory_summary"]
                         if row["legacy_memory_summary"] is not None else "",
-                        metadata=json.loads(row["deliveries_json"]))
+                        metadata=json.loads(row["deliveries_json"]) if include_metadata else {})
 
-    def _transaction(self, operation: Callable[[Any], _T]) -> _T:
-        """SQLite BEGIN IMMEDIATE 与 MySQL 显式事务复用同一连接包装，失败完整回滚。"""
+    def _transaction(self, operation: Callable[[Any], _T], *, read_only: bool = False) -> _T:
+        """只读操作不抢 SQLite 写锁；写入仍保留事务，阶段日志区分连接及提交等待。"""
         try:
-            with closing(self.connect(
-                host=self.params.host, port=self.params.port, user=self.params.user,
-                password=self.params.password, database=self.params.database, charset="utf8mb4",
-                cursorclass=pymysql.cursors.DictCursor, autocommit=False,
-                connect_timeout=5, read_timeout=10, write_timeout=10,
-            )) as connection:
-                connection.begin()
+            with chat_stage("session_db_connect"):
+                connection = self.connect(
+                    host=self.params.host, port=self.params.port, user=self.params.user,
+                    password=self.params.password, database=self.params.database, charset="utf8mb4",
+                    cursorclass=pymysql.cursors.DictCursor, autocommit=read_only,
+                    connect_timeout=5, read_timeout=10, write_timeout=10,
+                )
+            with closing(connection):
+                if not read_only:
+                    with chat_stage("session_db_begin"):
+                        connection.begin()
                 try:
                     result = operation(connection)
-                    connection.commit()
+                    if not read_only:
+                        with chat_stage("session_db_commit"):
+                            connection.commit()
                     return result
                 except BaseException:
-                    connection.rollback()
+                    # 读取超时会由驱动关闭连接；清理失败不能覆盖最初的 2013 等错误码。
+                    with suppress(pymysql.Error):
+                        connection.rollback()
                     raise
-        except pymysql.DatabaseError as error:
+        except (pymysql.DatabaseError, pymysql.InterfaceError) as error:
             raise ChatMemoryStoreError("session context database operation failed") from error
 
     def _now(self) -> datetime:
@@ -665,6 +769,7 @@ class SessionContextStore:
     ) -> None:
         """锁内分配单调序号作为同一事件时间的确定次序，助手通知不虚构用户。"""
         sequence = session.metadata["next_sequence"]
+        session.changed = True
         session.metadata["next_sequence"] = sequence + 1
         session.messages.append({
             "id": uuid.uuid4().hex, "role": role, "content": content, "request_id": request_id,
@@ -748,6 +853,8 @@ class SessionContextStore:
             else:
                 remaining.append(event)
         session.messages = remaining
+        if evicted:
+            session.changed = True
         if not evicted or not self._policy.memory_enabled:
             return None
         turns = []
@@ -807,6 +914,47 @@ def _context_content(event: dict[str, Any]) -> str:
     if reason := event.get("no_reply_reason"):
         content += f"\n[宿主记录：本条消息未回复；原因：{reason}。此状态未向用户发送。]"
     return content
+
+
+def _session_values(session: _Session) -> dict[str, Any]:
+    """仅序列化有界历史和摘要，供事务比较哪些列发生变化。"""
+    return {
+        "generation_id": session.generation_id, "messages_json": _json(session.messages),
+        "memory_summary": session.memory, "memory_revision": session.memory_revision,
+        "memory_facts_json": _json(session.memory_facts),
+        "legacy_memory_summary": session.legacy_memory_summary,
+    }
+
+
+def _json_path(*keys: str) -> str:
+    """JSON 路径按对象键引用，路径与值均使用数据库参数，不拼接请求到 SQL。"""
+    return "$" + "".join("." + json.dumps(key, ensure_ascii=False) for key in keys)
+
+
+def _metadata_update(before: dict, after: dict) -> tuple[str, list[Any]]:
+    """按单个请求/投递回执生成增量；JSON_SET 保留条目内部的 null 和布尔类型。"""
+    removed, updated = [], []
+    for key in before.keys() | after.keys():
+        if key in {"requests", "deliveries"}:
+            old_items, new_items = before[key], after[key]
+            for identity in old_items.keys() - new_items.keys():
+                removed.append(_json_path(key, identity))
+            for identity, value in new_items.items():
+                if identity not in old_items or value != old_items[identity]:
+                    updated.extend((_json_path(key, identity), _json(value)))
+        elif key not in after:
+            removed.append(_json_path(key))
+        elif key not in before or before[key] != after[key]:
+            updated.extend((_json_path(key), _json(after[key])))
+    expression, parameters = "deliveries_json", []
+    if removed:
+        expression = f"JSON_REMOVE({expression},{','.join(['%s'] * len(removed))})"
+        parameters.extend(removed)
+    if updated:
+        pairs = ",".join(["%s,JSON_EXTRACT(%s,'$')"] * (len(updated) // 2))
+        expression = f"JSON_SET({expression},{pairs})"
+        parameters.extend(updated)
+    return expression, parameters
 
 
 def _json(value: Any) -> str:

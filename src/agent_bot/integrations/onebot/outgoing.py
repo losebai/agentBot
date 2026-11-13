@@ -20,6 +20,7 @@ from agent_bot.materials.contracts import MAX_FILE_BYTES
 from agent_bot.media.contracts import MediaAssetView, MediaOwner
 from agent_bot.media.errors import MediaError
 from agent_bot.memory_store import ChatMemoryStoreError
+from agent_bot.services.chat_timing import chat_stage, chat_timing_scope
 from agent_bot.services.tool_operations import DeliveryEffect
 
 
@@ -86,14 +87,18 @@ class OutgoingRecorder:
         bot_id: str | None = None,
         group_id: str | None = None,
     ) -> AsyncIterator[DeliveryScope]:
-        """队列固化会话与群目标，结束时还原；群目标只能由宿主任务提供。"""
-        generation = generation_id or await self.service_provider().history_generation(session_id)
-        value = DeliveryScope(session_id, generation, request_id, key, bot_id, group_id)
-        token = _scope.set(value)
-        try:
-            yield value
-        finally:
-            _scope.reset(token)
+        """队列固化会话与群目标；代际查询异步执行并关联原 QQ 请求的等待时间。"""
+        with chat_timing_scope(request_id):
+            with chat_stage("chat_generation", operation=key):
+                generation = generation_id or await self.service_provider().history_generation(
+                    session_id,
+                )
+            value = DeliveryScope(session_id, generation, request_id, key, bot_id, group_id)
+            token = _scope.set(value)
+            try:
+                yield value
+            finally:
+                _scope.reset(token)
 
     async def send(
         self, message: Message, sender: Callable[[], Awaitable[Any]], *, key: str,
@@ -184,9 +189,10 @@ class OutgoingRecorder:
             (identity, text, ids), ensure_ascii=False,
         ).encode()).hexdigest()
         cached = self._confirmed.get(delivery_id)
-        effect = cached if cached else (
-            await receipts.completed(delivery_id, "outgoing_message") if receipts else None
-        )
+        with chat_stage("outgoing_receipt_lookup"):
+            effect = cached if cached else (
+                await receipts.completed(delivery_id, "outgoing_message") if receipts else None
+            )
         if effect is not None:
             result = await self._finish_confirmed(
                 scope, delivery_id, signature, effect, None, receipts,
@@ -206,7 +212,8 @@ class OutgoingRecorder:
         if self.group_message_recorder is not None and scope.bot_id and scope.group_id and text:
             try:
                 # 主出站回执已持久化，补写失败重试只能复用回执，不能重发平台消息。
-                await self.group_message_recorder(scope, delivery_id, text)
+                with chat_stage("outgoing_group_context"):
+                    await self.group_message_recorder(scope, delivery_id, text)
             except ChatMemoryStoreError as error:
                 raise ChatAiUnavailableError(
                     "已发送消息的群聊上下文等待保存",
@@ -219,14 +226,16 @@ class OutgoingRecorder:
         signature: str, text: str, ids: tuple[str, ...], sender: Callable[[], Awaitable[Any]],
     ) -> Any:
         """只为新的投递执行平台副作用，已有的成功回执不得再次发送。"""
-        previous = await store.claim_delivery(
-            session_id=scope.session_id, generation_id=scope.generation_id,
-            delivery_id=delivery_id, request_id=scope.request_id, message_id=None,
-            content=text, material_ids=ids,
-        )
+        with chat_stage("outgoing_claim"):
+            previous = await store.claim_delivery(
+                session_id=scope.session_id, generation_id=scope.generation_id,
+                delivery_id=delivery_id, request_id=scope.request_id, message_id=None,
+                content=text, material_ids=ids,
+            )
         if previous is not None:
             return {"message_id": previous.message_id} if previous.message_id else {}
-        result = await sender()
+        with chat_stage("onebot_send"):
+            result = await sender()
         reference = None
         if isinstance(result, dict):
             value = result.get("message_id", result.get("file_id"))
@@ -245,10 +254,12 @@ class OutgoingRecorder:
             raise ValueError("outgoing delivery receipt conflicts")
         try:
             if receipts is not None:
-                await receipts.complete(delivery_id, "outgoing_message", signature, effect)
-            await self.store_provider().finish_delivery(
-                delivery_id, effect.message_id, session_id=scope.session_id,
-            )
+                with chat_stage("outgoing_receipt"):
+                    await receipts.complete(delivery_id, "outgoing_message", signature, effect)
+            with chat_stage("outgoing_context"):
+                await self.store_provider().finish_delivery(
+                    delivery_id, effect.message_id, session_id=scope.session_id,
+                )
         except AiError as error:
             if error.code == "AI_DATABASE_UNAVAILABLE":
                 raise ChatAiUnavailableError(

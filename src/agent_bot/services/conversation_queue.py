@@ -22,6 +22,7 @@ from agent_bot.memory_store import ChatMemoryStoreError
 from agent_bot.model_guard import model_configuration_error_code
 from agent_bot.models import ChatContext, ChatMediaResponse, ChatToolName, MediaOutputType
 from agent_bot.services.chat.errors import ChatBusyError, is_chat_busy_error
+from agent_bot.services.chat_timing import chat_stage, chat_timing_scope, record_chat_timing
 from agent_bot.services.image_task_context import ImageTaskCancelled, active_image_task
 from agent_bot.services.image_tasks import ImageTaskManager
 from agent_bot.services.request_deadline import remaining_timeout, request_deadline
@@ -680,6 +681,11 @@ class ConversationQueue:
         self._pending_deliveries.clear()
 
     async def enqueue(self, job: ConversationJob) -> str:
+        """按业务请求记录准入及持久化耗时，不把生成计时误当成端到端计时。"""
+        with chat_timing_scope(job.request_id), chat_stage("queue_enqueue"):
+            return await self._enqueue(job)
+
+    async def _enqueue(self, job: ConversationJob) -> str:
         """绘图持久化排队，普通聊天仍在额度用满时立即拒绝，容量由存储统一限制。"""
 
         if job.ai_job_id is not None:
@@ -796,6 +802,18 @@ class ConversationQueue:
             raise ConversationSessionBusyError("conversation session is busy")
 
     async def process_entry(self, entry: QueuedConversation) -> None:
+        """从消费者开始到任务结束持续绑定业务标识，覆盖模型计时之外的等待。"""
+        with chat_timing_scope(entry.job.request_id):
+            # created_at 是宿主创建任务的时间；此项包含入队 I/O 与消费者领取等待。
+            started = time.monotonic() - max(0, self._clock() - entry.job.created_at)
+            record_chat_timing("queue_job_age", started, status="started")
+            try:
+                with chat_stage("queue_process"):
+                    await self._process_entry_lifecycle(entry)
+            finally:
+                record_chat_timing("queue_total_age", started, status="ended")
+
+    async def _process_entry_lifecycle(self, entry: QueuedConversation) -> None:
         """绑定图片取消上下文；定时投递暂停时释放运行时租约并休眠。"""
 
         execution = self.image_tasks.execution(entry.job.job_id) if self.image_tasks else None
@@ -894,7 +912,8 @@ class ConversationQueue:
     async def _process_attempts(self, entry: QueuedConversation) -> None:
         """恢复生成及逐段投递进度，重试退避时释放对应执行额度。"""
 
-        state = await self.store.load_state(entry.stream_id)
+        with chat_stage("queue_load_state"):
+            state = await self.store.load_state(entry.stream_id)
         if state.available_at > self._clock():
             await asyncio.sleep(state.available_at - self._clock())
         while True:
@@ -906,12 +925,15 @@ class ConversationQueue:
                     if await execution.finished():
                         await self.store.complete(entry.stream_id)
                         return
+                slot_started = time.monotonic()
                 async with self._execution_slot(entry.job):
+                    record_chat_timing("queue_execution_slot", slot_started)
                     execution = active_image_task.get()
                     if execution is not None:
                         await execution.transition("running")
                     self._remaining_seconds(entry)
-                    result = await self.store.load_result(entry.stream_id)
+                    with chat_stage("queue_load_result"):
+                        result = await self.store.load_result(entry.stream_id)
                     if (
                         entry.job.image_start_reply is not None
                         and not state.image_start_delivered
@@ -947,14 +969,18 @@ class ConversationQueue:
                         self._remaining_seconds(entry)
                         if execution is not None:
                             await execution.check_cancelled()
-                        result = await self.processor.generate(entry.job)
+                        with chat_stage("queue_generate"):
+                            result = await self.processor.generate(entry.job)
                         if execution is not None:
                             await execution.check_cancelled()
                         self._remaining_seconds(entry)
-                        if entry.job.ai_job_id is not None:
-                            await self.store.save_result(entry.stream_id, result, persistent=True)
-                        else:
-                            await self.store.save_result(entry.stream_id, result)
+                        with chat_stage("queue_save_result"):
+                            if entry.job.ai_job_id is not None:
+                                await self.store.save_result(
+                                    entry.stream_id, result, persistent=True,
+                                )
+                            else:
+                                await self.store.save_result(entry.stream_id, result)
                         state = QueueState(
                             attempt=state.attempt,
                             available_at=state.available_at,
@@ -963,7 +989,8 @@ class ConversationQueue:
                             image_start_delivery_index=state.image_start_delivery_index,
                             image_start_delivered=state.image_start_delivered,
                         )
-                    delivery_count = await self.processor.delivery_count(entry.job, result)
+                    with chat_stage("queue_delivery_prepare"):
+                        delivery_count = await self.processor.delivery_count(entry.job, result)
                     if (
                         delivery_count < 0
                         or (delivery_count == 0) != (
@@ -978,13 +1005,14 @@ class ConversationQueue:
                             # 间隔属于已生成结果；取消或期限耗尽时保留最后确认的索引。
                             await asyncio.sleep(result.delivery_interval_seconds)
                             self._remaining_seconds(entry)
-                        if execution is None:
-                            await self.processor.deliver_part(entry.job, result, index)
-                        else:
-                            await execution.transition("delivering")
-                            async with execution.delivery():
+                        with chat_stage("queue_deliver", operation=str(index)):
+                            if execution is None:
                                 await self.processor.deliver_part(entry.job, result, index)
-                                await execution.delivered(index + 1)
+                            else:
+                                await execution.transition("delivering")
+                                async with execution.delivery():
+                                    await self.processor.deliver_part(entry.job, result, index)
+                                    await execution.delivered(index + 1)
                         await self.store.save_delivery_index(entry.stream_id, index + 1)
                         state = QueueState(
                             attempt=state.attempt,
@@ -997,10 +1025,12 @@ class ConversationQueue:
                     self._remaining_seconds(entry)
                     if execution is not None:
                         await execution.check_cancelled()
-                    await self.processor.commit(entry.job, result)
+                    with chat_stage("queue_commit"):
+                        await self.processor.commit(entry.job, result)
                     if execution is not None:
                         await execution.finish("completed")
-                    await self.store.complete(entry.stream_id)
+                    with chat_stage("queue_complete"):
+                        await self.store.complete(entry.stream_id)
                 return
             except asyncio.CancelledError:
                 raise

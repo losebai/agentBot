@@ -40,6 +40,7 @@ from agent_bot.model_guard import (
 from agent_bot.models import ChatContext, ChatMediaItem, ChatMediaResponse, ChatToolName
 from agent_bot.services.chat import ChatService
 from agent_bot.services.chat.errors import ChatRateLimitedError, is_chat_busy_error
+from agent_bot.services.chat_timing import chat_stage, record_chat_timing
 from agent_bot.services.chat_tools import ChatToolContext
 from agent_bot.services.conversation_queue import (
     ConversationDeliveryPausedError,
@@ -279,11 +280,13 @@ class ConversationQueueProcessor:
                     prompt_append,
                     build_multi_reply_prompt(reply_config) if multi_reply else PLAIN_REPLY_PROMPT,
                 )))
-            await self._receive_original(job)
+            with chat_stage("chat_receive"):
+                await self._receive_original(job)
             if reply_config.chat_autonomy_capture_enabled and has_user_memory_source(job):
-                identity_context = await self._chat_service_provider().client.autonomy_context(
-                    job, reply_config.chat_session_secret.get_secret_value(),
-                )
+                with chat_stage("chat_autonomy_context"):
+                    identity_context = await self._chat_service_provider().client.autonomy_context(
+                        job, reply_config.chat_session_secret.get_secret_value(),
+                    )
                 prompt_append = '\n\n'.join(filter(None, (prompt_append, identity_context)))
             if (execution := active_image_task.get()) is not None:
                 await execution.check_cancelled()
@@ -316,7 +319,9 @@ class ConversationQueueProcessor:
                 response = await self._generate_media(job)
                 return ConversationResult(kind="MEDIA", media=response)
 
+            tools_started = time.monotonic()
             async with self._tool_session_provider(job) as session:
+                record_chat_timing("chat_tool_session", tools_started)
                 if isinstance(session, tuple):
                     tools, token = session
                     collector = None

@@ -30,6 +30,7 @@ from agent_bot.media.contracts import MediaOwner, MediaScope
 from agent_bot.media.inputs import ImagePreparer
 from agent_bot.media.store import finish_cleanup
 from agent_bot.models import LlmRequestOptions
+from agent_bot.services.chat_timing import chat_stage
 from agent_bot.services.llm_timing import record_timing, timing_scope
 from agent_bot.services.reply_text import contains_tool_call_markup
 from agent_bot.services.request_deadline import (
@@ -81,7 +82,8 @@ class AgentService:
 
     async def _prepare(self, request, authority, execution_id, inputs):
         """先固定并检查能力，再准备凭据和媒体，禁止静默移除未实现的预设工具。"""
-        snapshot = await self.catalog.snapshot(request)
+        with chat_stage("agent_catalog"):
+            snapshot = await self.catalog.snapshot(request)
         if (snapshot.agent and set(snapshot.agent.tools) & LEGACY_TOOLS) or any(
             s.code == "laya" for s in snapshot.mcps
         ):
@@ -140,9 +142,10 @@ class AgentService:
             )))
         if self.evolution is not None and request.interaction:
             # 本轮只读已有习惯，新来源异步学习，模型判断不能阻塞正文或传播超时。
-            habits = await self.evolution.suggestions(
-                snapshot.agent.id if snapshot.agent else None, request, authority,
-            )
+            with chat_stage("agent_habits"):
+                habits = await self.evolution.suggestions(
+                    snapshot.agent.id if snapshot.agent else None, request, authority,
+                )
         images = ()
         if has_images:
             if len(request.image_urls or request.attachment_ids or request.image_material_ids

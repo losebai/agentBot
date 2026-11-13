@@ -10,6 +10,7 @@ from agent_bot.ai.contracts import SessionWrite, TokenUsage
 from agent_bot.ai.errors import AiError
 from agent_bot.ai.sessions import AiSessionStore
 from agent_bot.record_migration import import_jsonl
+from agent_bot.services.llm_timing import record_timing, timing_scope
 
 
 @pytest.fixture
@@ -58,6 +59,37 @@ async def test_new_calls_share_table_and_keep_field_meanings(ai_params, unified_
     assert (detail.content, detail.replay_context, detail.duration) == ("输入", "回复", 15)
     assert detail.provider_name == "供应商甲"
     assert detail.data["usage"]["total_tokens"] == 4
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_terminal_call_archives_only_its_own_timings_in_existing_write(
+    ai_params, unified_db, oversized,
+):
+    """后台归档线程继承阶段快照，长正文的兼容包装也不能隐藏计时或混入父请求。"""
+    from time import monotonic
+
+    sessions = AiSessionStore(ai_params, connect=unified_db.connect)
+    execution_id = "b" * 32
+    with timing_scope("unrelated"):
+        record_timing("model_http_attempt", None, monotonic(), status="completed")
+        with timing_scope(execution_id):
+            record_timing("model_http_phase", None, monotonic(), status="completed",
+                          operation="receive_response_headers", attempt=1)
+            await sessions.save(SessionWrite(
+                execution_id=execution_id, session_id="s", request_id="timed-request",
+                configured_model="model:1", model="upstream", status="failed",
+                duration_ms=30, usage=TokenUsage(), created_at=datetime(2026, 11, 13),
+                prompt="private input" * (6000 if oversized else 1), content="",
+                error_code="AI_TIMEOUT",
+            ))
+    records = CallRecordStore(ai_params, connect=unified_db.connect)
+    page = await records.list_calls()
+    assert len(page.items) == 1
+    detail = await records.get_call(page.items[0].id)
+    phases = detail.data["timings"]
+    assert len(phases) == 1 and phases[0]["request_id"] == execution_id
+    assert phases[0]["operation"] == "receive_response_headers"
+    assert phases[0]["started_ms"] >= 0 and "private input" not in str(phases)
 
 
 async def test_overview_statistics_sum_usage_once_and_weight_only_reported_cache(

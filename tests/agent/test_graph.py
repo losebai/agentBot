@@ -217,6 +217,67 @@ async def test_accumulated_tool_results_use_configured_context_budget(maximum):
     assert invoked == [f"lookup-{i}" for i in range(4)]
 
 
+async def test_tool_round_trims_old_history_before_context_failure():
+    """工具回执使预算临界时只裁旧历史，不能因首轮整理过就直接失败或重放工具。"""
+    from agent_bot.agent.graph import build_agent_graph
+    from agent_bot.agent.tools.langchain import LangChainTools
+
+    model_calls = []
+    invoked = []
+
+    class Provider:
+        """首轮执行一次查询，收尾轮确认旧历史已被裁剪。"""
+
+        async def stream_turn(self, call):
+            """记录每轮消息数量，收尾轮不再请求工具。"""
+            model_calls.append(call)
+            if call.final_only:
+                yield ModelEvent(kind="text_delta", delta="完成")
+                yield ModelEvent(
+                    kind="turn_end", turn=ModelTurn(model="actual", content="完成")
+                )
+                return
+            yield ModelEvent(
+                kind="turn_end",
+                turn=ModelTurn(
+                    model="actual",
+                    calls=(ToolCall(call_id="lookup", name="lookup", arguments={}),),
+                ),
+            )
+
+    async def handle(call):
+        """返回会把首轮推到预算边界的固定回执。"""
+        invoked.append(call.call_id)
+        return ToolResult(call_id=call.call_id, name=call.name, content="结果" * 2_000)
+
+    history = tuple(
+        TurnMessage(
+            role="user",
+            text=f"历史消息 {index}: " + "x" * 180,
+            history_request_id=f"history-{index}",
+        )
+        for index in range(120)
+    )
+    run = prepared(1)
+    run.maximum_context_chars = 30_000
+    run.call = run.call.model_copy(update={
+        "messages": (*history, TurnMessage(role="user", text="当前问题")),
+    })
+    bound = BoundTools(
+        (ToolDefinition(name="lookup", source="builtin", input_schema={"type": "object"}),),
+        {"lookup": handle},
+    )
+    graph = build_agent_graph(Provider(), run, LangChainTools(bound))
+
+    events = [event async for event in graph.astream({}, stream_mode="custom")]
+
+    assert events[-1].kind == "done"
+    assert invoked == ["lookup"]
+    assert len(model_calls) == 2 and model_calls[-1].final_only
+    assert len(model_calls[-1].messages) < len(model_calls[0].messages) + 2
+    assert any(message.text == "当前问题" for message in model_calls[-1].messages)
+
+
 async def test_initial_history_is_trimmed_for_agent_prompt_overhead():
     """历史正文低于预算但协议元数据超限时，保留当前问题并裁掉最旧历史。"""
     from agent_bot.agent.graph import build_agent_graph

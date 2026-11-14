@@ -44,16 +44,25 @@ MAX_PARALLEL_TOOL_CALLS = 4
 def _context_size(messages: list[TurnMessage], definitions) -> int:
     """按模型实际请求结构计算上下文字符数，保留工具协议和延续字段的开销。"""
 
-    return sum(
-        len(
-            bounded_json(
-                {**message.model_dump(), "continuation": message.continuation},
-                maximum=None,
-                depth=32,
-            )
+    return sum(_message_size(message) for message in messages) + _definitions_size(definitions)
+
+
+def _message_size(message: TurnMessage) -> int:
+    """计算单条消息在模型协议中的字符开销，供预算检查和裁剪共用。"""
+
+    return len(
+        bounded_json(
+            {**message.model_dump(), "continuation": message.continuation},
+            maximum=None,
+            depth=32,
         )
-        for message in messages
-    ) + len(bounded_json([tool.model_dump() for tool in definitions], maximum=None))
+    )
+
+
+def _definitions_size(definitions) -> int:
+    """计算工具定义协议开销，避免裁剪历史时重复序列化整批 schema。"""
+
+    return len(bounded_json([tool.model_dump() for tool in definitions], maximum=None))
 
 
 def _trim_initial_history(
@@ -77,14 +86,22 @@ def _trim_initial_history(
         and not message.current_context
         and message.role != "system"
     ]
-    while _context_size(
-        [TurnMessage(role="system", text=prompt), *messages], definitions
-    ) > maximum and candidates:
-        index = candidates.pop(0)
-        messages.pop(index)
-        candidates = [
-            candidate - 1 if candidate > index else candidate for candidate in candidates
-        ]
+    # 逐条移除时维护总量，避免每删一条都重新序列化整份历史，长会话复杂度
+    # 从 O(n²) 降为 O(n)。实际消息顺序和协议字段不变，预算结果与 _context_size 一致。
+    message_sizes = [_message_size(message) for message in messages]
+    total = (
+        _message_size(TurnMessage(role="system", text=prompt))
+        + _definitions_size(definitions)
+        + sum(message_sizes)
+    )
+    removed: set[int] = set()
+    for index in candidates:
+        if total <= maximum:
+            break
+        total -= message_sizes[index]
+        removed.add(index)
+    if removed:
+        messages[:] = [message for index, message in enumerate(messages) if index not in removed]
     return messages
 
 
@@ -188,10 +205,22 @@ def build_agent_graph(
     async def model_node(state: AgentState, *, final_only: bool = False) -> AgentState:
         """模型接管和有界格式纠错仅重问当前轮，保留工具回执、授权和原总期限。"""
         turn = state.get("turn", 0) + 1
-        base = state.get("messages", initial)
+        # 工具回执会在每一轮追加到图状态；首轮整理不能覆盖后续累计增长。
+        # 复制列表后再裁剪，避免修改闭包中的 initial，保证备用模型和收尾轮次
+        # 仍从同一份固定上下文开始。历史消息本身带有 request_id，工具协议消息
+        # 没有该标记，因此只会移除旧历史，不会拆散当前轮的调用与回执。
+        base = list(state.get("messages", initial))
         prompt = AgentPromptBuilder.build(
             role, prepared.snapshot.skills, definitions, final_only=final_only,
             habits=prepared.evolution_prompt, system_context=system_context,
+        )
+        active_definitions = () if final_only else definitions
+        base = _trim_initial_history(
+            base,
+            (),
+            prompt,
+            active_definitions,
+            prepared.maximum_context_chars,
         )
         messages = [TurnMessage(role="system", text=prompt), *base]
         images = [
@@ -203,7 +232,7 @@ def build_agent_graph(
         ]
         if len(images) > 8 or sum(image.source_size_bytes for image in images) > 20 * 1024 * 1024:
             raise AgentError("MEDIA_TOO_LARGE", status_code=413)
-        size = _context_size(messages, definitions)
+        size = _context_size(messages, active_definitions)
         if size > prepared.maximum_context_chars:
             raise AgentError("AGENT_CONTEXT_TOO_LARGE", status_code=422)
         call = prepared.call.model_copy(

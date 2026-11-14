@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from agent_bot.database_pool import finish_database_write
+from agent_bot.media.speech import GeneratedSpeech, GptSoVitsError
 
 
 class _TtsRequest(BaseModel):
@@ -27,32 +27,6 @@ class _TtsRequest(BaseModel):
     speed_factor: float
     media_type: str = "wav"
     streaming_mode: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class GeneratedSpeech:
-    """已经校验并写入本地目录的语音文件。"""
-
-    path: Path
-    media_type: str
-    bytes: int
-
-
-class GptSoVitsError(RuntimeError):
-    """可安全返回给 MCP 调用方的稳定语音错误。"""
-
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        status_code: int | None = None,
-    ) -> None:
-        """保存错误码和可选 HTTP 状态，不保存上游响应正文。"""
-
-        super().__init__(message)
-        self.code = code
-        self.status_code = status_code
 
 
 class GptSoVitsClient:

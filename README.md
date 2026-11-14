@@ -79,6 +79,7 @@ uv run taobot plugin list
 uv run taobot plugin run qqbot --workdir runtime/qqbot --port 8081
 uv run taobot plugin run comfy --workdir runtime/comfy --port 8082
 uv run taobot plugin run bilibili --workdir runtime/bilibili --port 8083
+uv run taobot plugin run gpt_sovits --workdir runtime/gpt_sovits --port 8084
 ```
 
 分别在终端运行上述命令，可同时启动多个进程。`--workdir` 必须明确指定，静态配置 `.env`、
@@ -88,16 +89,16 @@ uv run taobot plugin run bilibili --workdir runtime/bilibili --port 8083
 
 独立进程只加载命令指定的插件；该选择不写回既有数据库中的全局启停列表，也不会启停其他进程。
 网页插件中心可查看目录和当前状态，启停开关只读；插件所属配置和工作流管理仍可正常保存。
-QQBot、ComfyUI、B站进程各自拥有管理 API 及所需公共 Agent 服务，关闭其中一个不会退出其他进程。
+QQBot、ComfyUI、B站和 GPT-SoVITS 进程各自拥有管理 API 及所需公共 Agent 服务，关闭其中一个不会退出其他进程。
 Comfy 本地执行仍需在其配置页开启业务开关并满足原有模型与 Chat MCP 配置校验。
 
 ### 宿主统一加载
 
-应用支持启动加载的内置插件，QQ 接入作为 `qqbot` 插件默认启用。“插件管理 → 插件中心”统一展示内置插件、安装与运行状态，并提供启停和配置入口；QQ、B站和 ComfyUI（`comfy`）都已随程序安装，停用不代表卸载。保存启停选择后，使用已有的“服务 → 重启后端”或手动重启服务生效。选择保存在所选运行配置数据库的 `app_enabled_plugins`，不通过环境变量覆盖。
+应用支持启动加载的内置插件，QQ 接入作为 `qqbot` 插件默认启用。“插件管理 → 插件中心”统一展示内置插件、安装与运行状态，并提供启停和配置入口；QQ、B站、ComfyUI（`comfy`）和 GPT-SoVITS（`gpt_sovits`）都已随程序安装，停用不代表卸载。保存启停选择后，使用已有的“服务 → 重启后端”或手动重启服务生效。选择保存在所选运行配置数据库的 `app_enabled_plugins`，不通过环境变量覆盖。
 
 插件成功启动后才开放所属工具并显示专属设置；未启用、准备中、启动失败或已停止时，只保留插件启用入口。停用插件不会删除 Agent 已保存的工具选择，重新启用并启动后恢复显示。
 
-运行中的插件拥有独立二级配置入口：“QQ 配置”集中管理 NapCat 接入、QQ 账号与访问权限和游戏资讯；“B站配置”提供扫码登录与账号状态管理；“Comfy 配置”管理连接、执行开关与工作流。基础、LLM 和自动回复设置保留在“机器人配置”，自动回复分类不依赖 QQ 插件是否运行。离开独立配置页会取消账号状态读取、二维码轮询或工作流读取，运行设置草稿保留。
+运行中的插件拥有独立二级配置入口：“QQ 配置”集中管理 NapCat 接入、QQ 账号与访问权限和游戏资讯；“B站配置”提供扫码登录与账号状态管理；“Comfy 配置”管理连接、执行开关与工作流；GPT-SoVITS 使用 `chat_tts_*` 配置固定参考音色和语音输出。基础、LLM 和自动回复设置保留在“机器人配置”，自动回复分类不依赖 QQ 插件是否运行。离开独立配置页会取消账号状态读取、二维码轮询或工作流读取，运行设置草稿保留。
 
 ComfyUI 新安装默认停用。升级时，原已启用本地工作流的部署由一次性迁移补入 `comfy`，保留其他插件选择；以后主动停用不会被再次开启。停用后保留连接配置、工作流和默认选择，关闭本地执行及工作流 HTTP 管理；模型直接生图和其他媒体能力仍可使用。升级顺序与数据影响见 [自动升级说明](sql/UPGRADE-AUTOMATIC.md)。
 
@@ -256,7 +257,8 @@ src/
   agent/            Agent、Skill、MCP 和工具执行
   media/            图片、音频、附件存储和媒体记录
   services/         聊天、记忆、工作流和任务队列等业务服务
-  integrations/     OneBot、Redis、ComfyUI 和 GPT-SoVITS 集成
+  integrations/     OneBot、Redis、ComfyUI 和底层 GPT-SoVITS 集成
+  plugins/          QQBot、ComfyUI、B站、表情包和 GPT-SoVITS 生命周期插件
   plugin/           机器人事件处理和运行生命周期
   resources/        内置工作流资源
   static/           前端构建产物
@@ -581,7 +583,7 @@ QQ 实际发送的消息和生成文件会保存到对应会话上下文，媒�
 
 图片仅在触发对话接收、LLM 发送或生成时保存，不收集未触发的普通 QQ 图片消息。直接模型生成、Agent 与 Comfy 工作流生成的图片均保存持久原件，管理端尚未发送的生成结果也可在素材库查看。同一会话内相同内容复用原件，可同时归类为“触发接收”“LLM 发送”“生成图片”“手动上传”。接收、生成和手动上传首次入库时自动附带来源标签，管理员可编辑或清空标签（最多8个，每个1–32字符）；后续流转只补充已确认分类，保留手动标签。历史素材继续保留，不猜测来源，显示为“未分类”，再次真实触发时补充本次分类。更新安装后的首次启动按登记的 `material-classification-v1` 自动新增分类及标签关联表，详见[自动升级说明](sql/UPGRADE-AUTOMATIC.md)。
 
-ComfyUI 工作流需要先在插件中心启用 ComfyUI 并重启，再配置 `chat_local_workflow_*` 并启用本地工作流执行；执行开关关闭时仍能管理工作流。GPT-SoVITS 需要配置 `chat_tts_*` 并启用 TTS。Agent 还需授权对应工具。
+ComfyUI 工作流需要先在插件中心启用 ComfyUI 并重启，再配置 `chat_local_workflow_*` 并启用本地工作流执行；执行开关关闭时仍能管理工作流。GPT-SoVITS 需要先在插件中心启用 `gpt_sovits` 并重启，再配置 `chat_tts_*` 并启用 TTS。Agent 还需授权对应工具。
 
 在“插件管理 → Comfy 配置”中，“连接设置”管理服务地址和生成参数，“工作流管理”提供列表筛选、JSON 文件导入、目录同步、启用/停用、默认工作流选择，以及名称、说明和附加提示词编辑。工作流操作单独保存；默认选择保存后会更新配置页版本并保留其他设置草稿。列表每次加载 100 条，可继续“加载更多”；筛选作用于已加载的记录。
 

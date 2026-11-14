@@ -114,6 +114,35 @@ it('只有实际运行的表情包插件开放模型配置分类与两项工具'
   expect(screen.getByText('表情包发送 · sticker_send')).toBeVisible();
 });
 
+it('GPT-SoVITS 运行时显示独立配置页并只提交语音设置', async () => {
+  let submitted: unknown;
+  const fields = [
+    { name: 'chat_tts_enabled', description: '是否授权 LLM 自主生成语音回复', kind: 'boolean', value: false },
+    { name: 'chat_tts_url', description: 'GPT-SoVITS /tts 完整接口地址', kind: 'string', value: '' },
+    { name: 'chat_tts_reference_audio_path', description: 'GPT-SoVITS 固定参考音频路径', kind: 'string', value: '' },
+    { name: 'chat_tts_reference_text', description: 'GPT-SoVITS 固定参考音频文本', kind: 'string', value: '' },
+    { name: 'chat_model', description: '普通聊天模型', kind: 'string', value: 'model:1' },
+  ].map(field => ({ ...field, nullable: false, secret_is_set: false, restart_required: false }));
+  vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/plugins')) return Response.json([plugin('gpt_sovits', 'running')]);
+    if (path.endsWith('/settings')) {
+      if (init?.method === 'PATCH') submitted = JSON.parse(String(init.body));
+      return Response.json({ database_revision: 3, applied_revision: 3,
+        startup_revision: null, restart_required_fields: [], fields });
+    }
+    return Response.json({ items: [], next_cursor: null });
+  }));
+  render(<PluginConfiguration token="offline" pluginId="gpt_sovits" />);
+  const endpoint = await screen.findByLabelText('GPT-SoVITS /tts 完整接口地址');
+  expect(screen.getByLabelText('是否授权 LLM 自主生成语音回复')).toBeVisible();
+  expect(screen.queryByLabelText('普通聊天模型')).not.toBeInTheDocument();
+  fireEvent.change(endpoint, { target: { value: 'http://127.0.0.1:9880/tts' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+  await waitFor(() => expect(submitted).toEqual({ expected_revision: 3,
+    values: { chat_tts_url: 'http://127.0.0.1:9880/tts' } }));
+});
+
 it('表情包默认显示列表，配置独立成Tab且切换保留草稿，保存仅提交编辑配置', async () => {
   let submitted: unknown;
   vi.stubGlobal('fetch', vi.fn(async (input, init) => {

@@ -23,6 +23,7 @@ const categories = [
   { key: 'games', label: '游戏资讯设置', description: '永劫无间账号凭据、服务器、赛季与查询限制。' },
   { key: 'comfy', label: 'Comfy', description: '本地 ComfyUI 连接和工作流。' },
   { key: 'stickers', label: '表情包设置', description: '图库识图模型、自定义识图要求与语境匹配超时。' },
+  { key: 'gpt_sovits', label: 'GPT-SoVITS', description: '固定参考音色、语言、语速、输出目录和请求限制。' },
 ] as const;
 type Category = typeof categories[number]['key'];
 // null 仅表示显式清除可空密钥，空字符串仍是表单输入或静态密钥的保留操作。
@@ -38,6 +39,16 @@ const qqSettingNames = new Set([
 const replySettingNames = new Set([
   'chat_priority', 'chat_reset_priority', 'chat_keyword_at_replies',
   'chat_cooldown_seconds', 'chat_chunk_chars', 'chat_max_reply_chars',
+]);
+// GPT-SoVITS 插件只接管固定音色 HTTP 客户端参数；原生音频模型、音色和格式仍属于媒体服务。
+const gptSoVitsSettingNames = new Set([
+  'chat_tts_enabled', 'chat_tts_url', 'chat_tts_speed', 'chat_tts_timeout_seconds',
+  'chat_tts_max_input_chars', 'chat_tts_max_audio_bytes', 'chat_tts_reference_audio_path',
+  'chat_tts_reference_text', 'chat_tts_reference_language', 'chat_tts_text_language',
+  'chat_tts_output_directory',
+]);
+const nativeAudioSettingNames = new Set([
+  'chat_tts_token', 'chat_tts_model', 'chat_tts_voice', 'chat_tts_response_format',
 ]);
 // 兼容旧服务端快照：菜单开关、内部搜索预算和旧全局模型均不能编辑或提交。
 const hiddenSettingNames = new Set(['app_enabled_plugins', 'chat_web_search_max_steps', 'chat_auto_decision_prompt',
@@ -69,15 +80,16 @@ function fieldCategory(field: SettingField): Category {
     || ['chat_memory_', 'chat_history_'].some(prefix => name.startsWith(prefix))) return 'memory';
   if (name.startsWith('chat_naraka_')) return 'games';
   if (name.startsWith('chat_sticker_')) return 'stickers';
+  if (gptSoVitsSettingNames.has(name)) return 'gpt_sovits';
   if (replySettingNames.has(name) || [
     'chat_auto_', 'chat_group_', 'chat_user_message_', 'chat_job_', 'chat_multi_reply_',
   ].some(prefix => name.startsWith(prefix))) return 'reply';
   if (name.startsWith('agent_bot_napcat_') || qqSettingNames.has(name) || [
     'onebot_', 'chat_allowed_', 'chat_blocked_',
   ].some(prefix => name.startsWith(prefix))) return 'qq';
-  if (llmSettingNames.has(name) || [
+  if (nativeAudioSettingNames.has(name) || llmSettingNames.has(name) || [
     'chat_llm_', 'chat_python_', 'chat_agent_', 'chat_web_search_',
-    'chat_tts_', 'chat_image_',
+    'chat_image_',
   ].some(prefix => name.startsWith(prefix))) return 'llm';
   // 启动文件字段和运行连接共用 Comfy 草稿；静态写入权限仍由服务端决定。
   if (name.startsWith('chat_local_workflow_') || name.startsWith('agent_bot_comfy_')) return 'comfy';
@@ -157,10 +169,12 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
   const [pluginsRevision, setPluginsRevision] = useState(0);
   const { runningPlugins, pluginsError } = useRunningPlugins(token, pluginsRevision);
   const qqRunning = runningPlugins.has('qqbot');
-  // 插件配置跟随实际进程状态；已保存启用选择不能授予图库管理能力。
+  const gptSoVitsRunning = runningPlugins.has('gpt_sovits');
+  // 插件配置跟随实际进程状态；已保存启用选择不能授予专属资源管理能力。
   const visibleCategories = categories.filter(item => (!categoryKeys || categoryKeys.includes(item.key))
     && (qqRunning || !['qq', 'games'].includes(item.key))
-    && (item.key !== 'stickers' || runningPlugins.has('stickers')));
+    && (item.key !== 'stickers' || runningPlugins.has('stickers'))
+    && (item.key !== 'gpt_sovits' || gptSoVitsRunning));
   const currentCategory = visibleCategories.some(item => item.key === category) ? category : visibleCategories[0]?.key;
   const [comfyTab, setComfyTab] = useState('connection');
   const [workflowBusy, setWorkflowBusy] = useState(false);

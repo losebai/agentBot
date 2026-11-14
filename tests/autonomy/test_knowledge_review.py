@@ -289,11 +289,29 @@ async def test_admin_agent_calls_are_not_sent_to_knowledge_review(review_setup, 
     await runs.finish(RunFinish(
         execution_id='f' * 32, status='completed', content='识别完成',
     ))
-    detail = await setup.records.get_call(
-        (await setup.records.list_calls(session_id='admin_stickers')).items[0].id,
+    detail = await review_setup.records.get_call(
+        (await review_setup.records.list_calls(session_id='admin_stickers')).items[0].id,
     )
     assert 'knowledge_review' not in detail.data
-    assert await setup.reviews.claim(30) is None
+    assert await review_setup.reviews.claim(30) is None
+
+
+async def test_legacy_admin_review_rows_are_skipped(review_setup):
+    """历史版本误标的管理端记录不能被新审核 worker 再次消费。"""
+    def insert_legacy(connection):
+        """只写入审核领取所需的最小历史行，模拟旧版本已归档记录。"""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'INSERT INTO agent_bot_call_record '
+                '(session_Id,request_id,type,source,source_id,status,content,data) '
+                'VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',
+                ('admin_stickers', 'sticker-old', 'agent', 'python:agent_bot_agent_run',
+                 'legacy-admin', 'completed', '识图结果',
+                 '{"entry":"admin","knowledge_review":{"status":"pending"}}'),
+            )
+
+    await review_setup.records.run(insert_legacy, write=True)
+    assert await review_setup.reviews.claim(30) is None
 
 
 async def test_claim_uses_status_index_before_locking_one_row(review_setup, monkeypatch):
@@ -357,7 +375,7 @@ async def test_only_opted_in_terminal_calls_enqueue_and_agent_finishes_enqueue(r
     assert await setup.reviews.claim(30) is None
     runs = AgentRunStore(store.params, connect=store.connect, knowledge_review_enabled=True)
     await runs.begin(RunStart(execution_id='e' * 32, session_id='s', request_id='r',
-                             entry='admin', model='m', prompt='说明事务',
+                             entry='qq', model='m', prompt='说明事务',
                              created_at=datetime.now()))
     assert await setup.reviews.claim(30) is None
     await runs.finish(RunFinish(execution_id='e' * 32, status='completed', content='结果'))

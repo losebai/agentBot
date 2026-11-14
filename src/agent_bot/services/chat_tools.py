@@ -25,7 +25,6 @@ from pydantic import (
 )
 
 from agent_bot.database_pool import finish_database_write
-from agent_bot.integrations.gpt_sovits import GeneratedSpeech, GptSoVitsError
 from agent_bot.integrations.tagged_memory_store import (
     TaggedMemoryCapacityError,
     TaggedMemoryConflictError,
@@ -33,6 +32,7 @@ from agent_bot.integrations.tagged_memory_store import (
 )
 from agent_bot.integrations.workflow_store import WorkflowNotFoundError
 from agent_bot.media.contracts import MediaOwner
+from agent_bot.media.speech import GeneratedSpeech, GptSoVitsError
 from agent_bot.mentions import (
     AmbiguousMentionTargetError,
     InvalidGroupMemberDataError,

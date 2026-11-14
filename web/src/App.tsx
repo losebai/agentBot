@@ -43,7 +43,7 @@ const workspaceTheme = {
 
 const titles: Record<string, string> = {overview:'运行概览', settings:'机器人配置',
   'plugin-center':'插件中心', 'plugin-qqbot':'QQ 配置', 'plugin-bilibili':'B站配置', 'plugin-comfy':'Comfy 配置',
-  'plugin-stickers':'表情包配置',
+  'plugin-stickers':'表情包配置', 'plugin-gpt_sovits':'GPT-SoVITS 配置',
   chat:'对话测试', providers:'供应商与模型', sessions:'会话记录', agents:'角色配置',
   'agent-evolution':'自我演进',
   autonomy: '持续智能体', 'automatic-tasks': '自动任务',
@@ -129,6 +129,8 @@ export function App() {
           {/* 表情图库按当前页面启停读取，已访问的模型配置保留未保存草稿。 */}
           {visited.includes('plugin-stickers') && <PluginConfiguration token={token} pluginId="stickers"
             active={page === 'plugin-stickers'} />}
+          {visited.includes('plugin-gpt_sovits') && <PluginConfiguration token={token} pluginId="gpt_sovits"
+            active={page === 'plugin-gpt_sovits'} />}
           <section hidden={page !== 'chat'}>{page === 'chat' && <Chat token={token} />}</section>
           <section hidden={page !== 'providers'}>{visited.includes('providers') && <Providers token={token} />}</section>
           <section hidden={page !== 'sessions'}>{page === 'sessions' && <Sessions token={token} />}</section>

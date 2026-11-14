@@ -25,7 +25,6 @@ from agent_bot.config import RuntimeConfig
 from agent_bot.database_pool import MySqlConnectionPool
 from agent_bot.evolution.service import EvolutionService
 from agent_bot.evolution.store import EvolutionStore
-from agent_bot.integrations.gpt_sovits import GptSoVitsClient
 from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
 from agent_bot.integrations.workflow_store import WorkflowStore
 from agent_bot.jobs.executor import JobAgentExecutor
@@ -47,12 +46,13 @@ from agent_bot.settings import (
 if TYPE_CHECKING:
     from agent_bot.integrations.comfy import ComfyClient
     from agent_bot.plugins.comfy.plugin import ComfyPlugin, ComfyResources
+    from agent_bot.plugins.gpt_sovits.plugin import GptSoVitsPlugin, GptSoVitsResources
     from agent_bot.services.workflow_execution import WorkflowExecutionService
 
 
 @dataclass(frozen=True, slots=True, repr=False)
 class CoreRuntimeState:
-    """宿主拥有公共客户端，Comfy 资源由插件委托管理，QQ 只借用引用。"""
+    """宿主拥有公共客户端，Comfy 与 GPT-SoVITS 资源由插件委托管理。"""
 
     config: RuntimeConfig
     ai_client: RoutingAiClient
@@ -61,9 +61,12 @@ class CoreRuntimeState:
     mcp_connector: McpConnector
     comfy_client: ComfyClient | None
     workflow_service: WorkflowExecutionService | None
-    tts_client: GptSoVitsClient | None
+    # 语音客户端由 GPT-SoVITS 插件持有，核心只保存当前快照的借用引用。
+    tts_client: object | None
     comfy_resources: ComfyResources | None = None
     comfy_owner: ComfyPlugin | None = None
+    gpt_sovits_resources: GptSoVitsResources | None = None
+    gpt_sovits_owner: GptSoVitsPlugin | None = None
 
 
 def build_core_state(
@@ -79,6 +82,9 @@ def build_core_state(
     sticker_tools=None,
     comfy_resources: ComfyResources | None = None,
     comfy_owner: ComfyPlugin | None = None,
+    gpt_sovits_resources: GptSoVitsResources | None = None,
+    gpt_sovits_owner: GptSoVitsPlugin | None = None,
+    tts_client: object | None = None,
 ) -> CoreRuntimeState:
     """装配公共服务；Responses 全局指令随本代配置固定，热更新重建后生效。"""
     chat_tool_bridge = chat_bridge
@@ -112,26 +118,8 @@ def build_core_state(
     )
     workflow_service = comfy_resources.workflow_service if comfy_resources is not None else None
 
-    tts_client: GptSoVitsClient | None = None
-    if (
-        config.chat_tts_enabled
-        and config.chat_tts_url is not None
-        and config.chat_tts_reference_audio_path is not None
-        and config.chat_tts_reference_text is not None
-    ):
-        tts_client = GptSoVitsClient(
-            url=config.chat_tts_url,
-            reference_audio_path=config.chat_tts_reference_audio_path,
-            reference_text=config.chat_tts_reference_text,
-            reference_language=config.chat_tts_reference_language,
-            text_language=config.chat_tts_text_language,
-            output_directory=config.chat_tts_output_directory,
-            speed_factor=config.chat_tts_speed,
-            timeout_seconds=config.chat_tts_timeout_seconds,
-            max_input_chars=config.chat_tts_max_input_chars,
-            max_audio_bytes=config.chat_tts_max_audio_bytes,
-            max_concurrent_requests=config.chat_queue_media_workers,
-        )
+    if gpt_sovits_resources is not None:
+        tts_client = gpt_sovits_resources.client
 
     media_service = MediaGenerationService(
         catalog, CredentialResolver(), MediaProvider(), media_resources,
@@ -228,6 +216,8 @@ def build_core_state(
         tts_client,
         comfy_resources,
         comfy_owner,
+        gpt_sovits_resources,
+        gpt_sovits_owner,
     )
 
 
@@ -246,5 +236,13 @@ async def close_core_state(state: CoreRuntimeState) -> None:
                     else:
                         await state.comfy_resources.aclose()
             finally:
-                if state.tts_client is not None:
+                resources = getattr(state, "gpt_sovits_resources", None)
+                owner = getattr(state, "gpt_sovits_owner", None)
+                if resources is not None:
+                    if owner is not None:
+                        await owner.release(resources)
+                    else:
+                        await resources.aclose()
+                elif getattr(state, "tts_client", None) is not None:
+                    # 兼容未经过插件宿主装配的旧调用方。
                     await state.tts_client.aclose()

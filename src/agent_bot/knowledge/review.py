@@ -107,14 +107,18 @@ class KnowledgeReviewStore(AiDatabase):
         """多宿主不能重复领取；过期在途判断标记失败，不自动再次消费模型。"""
         def write(connection):
             """先走两个状态索引端点，再只锁候选主键；模型请求在释放事务后进行。"""
+            entry_expression = (
+                "JSON_UNQUOTE(JSON_EXTRACT(data,'$.entry'))"
+                if self.params.backend == "mysql" else
+                "json_extract(data,'$.entry')"
+            )
+            eligible = f"COALESCE({entry_expression}, '') <> 'admin'"
             candidate = query(connection,
                 'SELECT MIN(id) AS id FROM ('
                 'SELECT MIN(id) AS id FROM agent_bot_call_record '
-                "WHERE knowledge_review_status=%s AND COALESCE("
-                "JSON_UNQUOTE(JSON_EXTRACT(data,'$.entry')), '') <> 'admin' UNION ALL "
+                f'WHERE knowledge_review_status=%s AND {eligible} UNION ALL '
                 'SELECT MIN(id) AS id FROM agent_bot_call_record '
-                "WHERE knowledge_review_status=%s AND COALESCE("
-                "JSON_UNQUOTE(JSON_EXTRACT(data,'$.entry')), '') <> 'admin') AS candidates",
+                f'WHERE knowledge_review_status=%s AND {eligible}) AS candidates',
                 ('pending', 'reviewing'), one=True)
             if candidate['id'] is None:
                 return None

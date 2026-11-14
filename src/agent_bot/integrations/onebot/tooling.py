@@ -17,7 +17,6 @@ from agent_bot.agent.tools.policy import CHAT_TOOLS
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.errors import AiError
 from agent_bot.config import RuntimeConfig
-from agent_bot.integrations.gpt_sovits import GptSoVitsClient
 from agent_bot.integrations.memory_vectors import MemoryVectorIndex
 from agent_bot.integrations.onebot.memory_source import (
     direct_memory_source,
@@ -47,6 +46,7 @@ from agent_bot.services.workflow_inputs import workflow_input_scope
 GroupMemberRefresher = Callable[[Bot, int], Awaitable[object]]
 
 if TYPE_CHECKING:
+    from agent_bot.integrations.gpt_sovits import GptSoVitsClient
     from agent_bot.services.bot_config_tools import BotConfigTools
 
 

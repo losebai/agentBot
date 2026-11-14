@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from agent_bot.agent.tools.chat import ChatToolBridge
     from agent_bot.plugins.comfy.plugin import ComfyResources
+    from agent_bot.plugins.gpt_sovits.plugin import GptSoVitsResources
     from agent_bot.plugins.manager import PluginManager
 
 
@@ -142,6 +143,7 @@ class ApplicationRuntime:
         self.bilibili_service = None
         self.sticker_service = None
         self.comfy_plugin = None
+        self.gpt_sovits_plugin = None
         self.standalone_plugin_id: str | None = None
         self._participant: RuntimeRefreshParticipant | None = None
         self._started = False
@@ -199,9 +201,13 @@ class ApplicationRuntime:
         self._participant = participant
 
     def _build(
-        self, config: RuntimeConfig, *, comfy_resources: ComfyResources | None = None,
+        self,
+        config: RuntimeConfig,
+        *,
+        comfy_resources: ComfyResources | None = None,
+        gpt_sovits_resources: GptSoVitsResources | None = None,
     ) -> CoreRuntimeState:
-        """媒体和存储按进程共享，只有调用客户端随配置替换。"""
+        """媒体和存储按进程共享，只有插件借用的调用客户端随配置替换。"""
         from agent_bot.plugins.bilibili.tools import BilibiliTools
         from agent_bot.plugins.stickers.tools import StickerTools
 
@@ -213,6 +219,8 @@ class ApplicationRuntime:
             workflow_store=self.workflow_store,
             comfy_resources=comfy_resources,
             comfy_owner=self.comfy_plugin,
+            gpt_sovits_resources=gpt_sovits_resources,
+            gpt_sovits_owner=self.gpt_sovits_plugin,
             chat_bridge=self._bridge,
             knowledge_store=self.knowledge_store,
             bilibili_tools=BilibiliTools(
@@ -222,14 +230,39 @@ class ApplicationRuntime:
         )
 
     async def _build_candidate(self, config: RuntimeConfig) -> CoreRuntimeState:
-        """插件先分配本代资源，公共构建失败时立即归还未发布的客户端。"""
-        if self.comfy_plugin is None:
-            return self._build(config)
-        resources = self.comfy_plugin.build_resources(config)
+        """插件先分配本代资源，公共构建失败时立即归还所有未发布资源。"""
+        comfy_resources = None
+        gpt_sovits_resources = None
         try:
-            return self._build(config, comfy_resources=resources)
+            comfy_resources = (
+                self.comfy_plugin.build_resources(config) if self.comfy_plugin is not None else None
+            )
+            gpt_sovits_resources = (
+                self.gpt_sovits_plugin.build_resources(config)
+                if self.gpt_sovits_plugin is not None
+                else None
+            )
+            kwargs = {}
+            if comfy_resources is not None:
+                kwargs["comfy_resources"] = comfy_resources
+            if gpt_sovits_resources is not None:
+                kwargs["gpt_sovits_resources"] = gpt_sovits_resources
+            return self._build(config, **kwargs)
         except BaseException:
-            await self.comfy_plugin.release(resources)
+            await close_actions(
+                [
+                    *(
+                        [lambda: self.comfy_plugin.release(comfy_resources)]
+                        if comfy_resources is not None and self.comfy_plugin is not None
+                        else []
+                    ),
+                    *(
+                        [lambda: self.gpt_sovits_plugin.release(gpt_sovits_resources)]
+                        if gpt_sovits_resources is not None and self.gpt_sovits_plugin is not None
+                        else []
+                    ),
+                ]
+            )
             raise
 
     async def start(self) -> None:

@@ -54,9 +54,22 @@ def _stickers_factory() -> ApplicationPlugin:
     return StickersPlugin()
 
 
+GPT_SOVITS_METADATA = PluginMetadata(
+    "gpt_sovits", "GPT-SoVITS", __version__, "固定音色语音合成与对话音频工具",
+)
+
+
+def _gpt_sovits_factory() -> ApplicationPlugin:
+    """只有启用 GPT-SoVITS 时才加载语音客户端和生命周期。"""
+    from agent_bot.plugins.gpt_sovits.plugin import GptSoVitsPlugin
+
+    return GptSoVitsPlugin()
+
+
 BUILTIN_PLUGINS = (
-    # Comfy 先启动，QQ 才能借用完整服务；退出顺序相反。
+    # Comfy 与 GPT-SoVITS 先启动，QQ 才能借用完整媒体服务；退出顺序相反。
     BuiltinPlugin(COMFY_METADATA, _comfy_factory),
+    BuiltinPlugin(GPT_SOVITS_METADATA, _gpt_sovits_factory),
     BuiltinPlugin(QQBOT_METADATA, _qqbot_factory),
     BuiltinPlugin(BILIBILI_METADATA, _bilibili_factory),
     BuiltinPlugin(STICKERS_METADATA, _stickers_factory),

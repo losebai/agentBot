@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from agent_bot.agent.tools.chat import ChatToolBridge
 from agent_bot.ai.auto_speak import AutoSpeakDecisionService
@@ -14,7 +15,6 @@ from agent_bot.config import RuntimeConfig
 from agent_bot.core.runtime import CoreRuntimeState, build_core_state
 from agent_bot.database_pool import MySqlConnectionPool
 from agent_bot.integrations.comfy import ComfyClient
-from agent_bot.integrations.gpt_sovits import GptSoVitsClient
 from agent_bot.integrations.naraka import NarakaClient
 from agent_bot.integrations.onebot.auto_speak import AutoSpeakBot, AutoSpeakService
 from agent_bot.integrations.workflow_store import WorkflowStore
@@ -42,6 +42,9 @@ from agent_bot.settings import (
 from agent_bot.state import AccessPolicy, MessageCounter
 
 ChatServiceFactory = Callable[..., ChatService]
+
+if TYPE_CHECKING:
+    from agent_bot.integrations.gpt_sovits import GptSoVitsClient
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -104,14 +107,17 @@ def build_runtime_state(
     if core_state is None:
         # 直接加载旧 NoneBot 入口时显式构造兼容资源；正式宿主始终提供公共快照。
         from agent_bot.plugins.comfy.plugin import ComfyResources
+        from agent_bot.plugins.gpt_sovits.plugin import GptSoVitsResources
 
         comfy_resources = ComfyResources(
             config, WorkflowStore(database, connect=database_pool.connect),
         ) if config.chat_local_workflow_enabled else None
+        # 旧 NoneBot 直载入口没有统一插件管理器，仍显式创建兼容的语音资源。
+        gpt_sovits_resources = GptSoVitsResources(config)
         core_state = build_core_state(
             config, database=database, database_pool=database_pool,
             media_resources=media_resources, chat_bridge=chat_tool_bridge,
-            comfy_resources=comfy_resources,
+            comfy_resources=comfy_resources, gpt_sovits_resources=gpt_sovits_resources,
         )
     ai_client, model_guard = core_state.ai_client, core_state.model_guard
     comfy_client, workflow_service = core_state.comfy_client, core_state.workflow_service

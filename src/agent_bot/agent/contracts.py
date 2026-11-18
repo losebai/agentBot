@@ -18,7 +18,7 @@ from agent_bot.multimodal import DEFAULT_IMAGE_PROMPT
 
 CODE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 # 单服务白名单、发现结果及多服务合并共用上限，容纳 Windows MCP 的完整工具集。
-MAX_MCP_TOOLS = 32
+MAX_MCP_TOOLS = 128
 
 
 class DirectoryItem(AiModel):

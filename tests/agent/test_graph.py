@@ -36,6 +36,45 @@ def prepared(rounds):
     )
 
 
+def test_initial_history_trim_uses_low_watermark_for_stable_prefix() -> None:
+    """超限后一次裁到低水位，后续少量增长不会再次移动历史开头。"""
+    from agent_bot.agent.graph import _HISTORY_LOW_WATERMARK, _context_size
+
+    definition = ToolDefinition(
+        name="lookup", source="builtin", input_schema={"type": "object"},
+    )
+    current = TurnMessage(role="user", text="当前问题")
+    history = [TurnMessage(
+        role="user", text=f"历史消息 {index}: " + "x" * 100,
+        history_request_id=f"history-{index}",
+    ) for index in range(100)]
+    messages = _trim_for_test([*history, current], definition)
+    maximum = 12_000
+    assert _context_size(messages, (definition,)) <= int(maximum * _HISTORY_LOW_WATERMARK)
+
+    old_prefix = tuple(
+        message.history_request_id for message in messages if message.history_request_id
+    )
+    grown = [
+        *messages[:-1],
+        TurnMessage(role="user", text="新增历史", history_request_id="new-history"),
+        current,
+    ]
+    grown = _trim_for_test(grown, definition)
+    assert tuple(
+        message.history_request_id
+        for message in grown
+        if message.history_request_id
+    )[:len(old_prefix)] == old_prefix
+
+
+def _trim_for_test(messages, definition):
+    """使用和执行图相同的裁剪入口，避免测试复制预算算法。"""
+    from agent_bot.agent.graph import _trim_initial_history
+
+    return _trim_initial_history(messages, (), "系统提示", (definition,), 12_000)
+
+
 @pytest.mark.parametrize("with_history", [False, True])
 async def test_current_identity_and_tag_catalog_do_not_change_system_prefix(with_history):
     """换人只改变尾部状态，图重组及模型路由后仍保留身份与目录，不污染固定前缀。"""
@@ -274,7 +313,7 @@ async def test_tool_round_trims_old_history_before_context_failure():
     assert events[-1].kind == "done"
     assert invoked == ["lookup"]
     assert len(model_calls) == 2 and model_calls[-1].final_only
-    assert len(model_calls[-1].messages) < len(model_calls[0].messages) + 2
+    assert len(model_calls[-1].messages) <= len(model_calls[0].messages) + 2
     assert any(message.text == "当前问题" for message in model_calls[-1].messages)
 
 

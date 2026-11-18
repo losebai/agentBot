@@ -728,10 +728,21 @@ class ConversationHandler:
             ConversationJobExpiredError,
         ) as exc:
             # 入口拒绝只留运维日志，不向群聊或私聊发送忙碌提示，也不追加模型负载。
+            # 只记录已知的静态忙碌原因，不直接记录异常正文或消息内容。
+            busy_reason = (
+                {
+                    "conversation queue is recovering": "queue_recovering",
+                    "conversation session has an exclusive operation": "session_exclusive",
+                    "conversation concurrency limit reached": "workers_full",
+                    "conversation job is already admitted": "duplicate_job",
+                }.get(str(exc), "unknown")
+                if isinstance(exc, ChatBusyError) else "-"
+            )
             logger.warning(
-                "对话任务入队受限：job_id={} error={}",
+                "对话任务入队受限：job_id={} error={} reason={}",
                 job.job_id,
                 type(exc).__name__,
+                busy_reason,
             )
             await self.record_no_reply(
                 bot, event, reason="回复队列拒绝：" + type(exc).__name__,

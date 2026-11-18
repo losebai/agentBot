@@ -241,9 +241,7 @@ class ToolRuntime:
                     if tool.source == "mcp":
                         handlers[tool.name] = invoke_remote_with_materials
             context_messages = ()
-            if authority.entry == "qq" and any(
-                tool.name == "memory" and tool.source == "chat" for tool in selected
-            ):
+            if authority.entry == "qq" and any(tool.name == "memory" for tool in selected):
                 context_messages = await self.chat_bridge.memory_context(authority)
             yield BoundTools(
                 selected, handlers, remote.warnings, context_messages=context_messages,

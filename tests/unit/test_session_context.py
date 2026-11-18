@@ -626,6 +626,30 @@ def test_history_watermarks_preserve_prefix_across_restart_and_growth(
     ]
 
 
+def test_agent_history_budget_is_persisted_before_each_request(context_store):
+    """Agent 的协议预算裁剪写回会话，重启和少量增长都保持同一历史前缀。"""
+    from agent_bot.session_context import SessionContextPolicy, SessionContextStore
+
+    store, params, _, now = context_store
+    policy = SessionContextPolicy(50, 1000, False, 4000)
+    store.update_policy(policy)
+    for index in range(4):
+        store.commit_exchange(
+            "s", f"输入{index}".ljust(20, "x"), f"回答{index}".ljust(20, "y"),
+            request_id=f"r{index}",
+        )
+
+    store.compact("s", history_max_chars=80)
+    snapshot = store.context("s")
+    assert [message.content[:3] for message in snapshot.messages] == ["输入3", "回答3"]
+
+    restarted = SessionContextStore(params, policy=policy, clock=lambda: now[0])
+    assert restarted.context("s") == snapshot
+    restarted.commit_exchange("s", "输入4".ljust(20, "x"), "回答4".ljust(20, "y"), request_id="r4")
+    current = restarted.context("s")
+    assert current.messages[:2] == snapshot.messages
+
+
 def test_memory_switch_hides_and_preserves_summary_without_disabling_compression(context_store):
     """关闭记忆不删除旧摘要或接受迟到摘要，阈值裁剪仍由独立压缩开关执行。"""
     from dataclasses import replace

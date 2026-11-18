@@ -4,6 +4,7 @@ import { Alert, Button, Tag } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useModelDirectory } from './useModelDirectory';
 import { errorMessage } from '../api';
+import { displayModel } from '../model-display';
 import { MediaApi } from '../media-api';
 import type { MediaGenerationResult } from '../media-types';
 import type { ServiceStatus } from '../types';
@@ -44,6 +45,6 @@ export function MediaGenerator({token}:{token:string}){
     </div>{directory.error&&<Alert className="notice" type="error" message={`模型列表读取失败：${directory.error}`}/>}
     {error&&<Alert className="notice" type="error" message={error}/>}{result&&!result.record_saved&&<Alert className="notice" type="warning" message="文件已生成，但运行记录未保存。请下载附件，无需重新提交。"/>}
     <form className="composer" onSubmit={e=>{e.preventDefault();void generate();}}><label htmlFor="media-prompt">生成描述</label><textarea id="media-prompt" rows={4} value={prompt} maxLength={2000} disabled={busy} onChange={e=>setPrompt(e.target.value)}/><div className="composer-footer"><span>{prompt.length} / 2000</span>{busy?<Button danger onClick={()=>controller.current?.abort()}>停止生成</Button>:<Button type="primary" htmlType="submit" disabled={!ready||!selected||!prompt.trim()}>开始生成</Button>}</div></form>
-    {state&&<p role="status">{state}</p>}{result&&<section className="media-results">{result.text&&<p>{result.text}</p>}{result.attachments.map(asset=><MediaAttachment api={api} asset={asset} key={asset.id}/>)}<p className="result-metadata">{result.model} · {result.duration_ms} ms · 执行 {result.execution_id}</p></section>}
+    {state&&<p role="status">{state}</p>}{result&&<section className="media-results">{result.text&&<p>{result.text}</p>}{result.attachments.map(asset=><MediaAttachment api={api} asset={asset} key={asset.id}/>)}<p className="result-metadata">{displayModel(result.model)} · {result.duration_ms} ms · 执行 {result.execution_id}</p></section>}
   </div>;
 }

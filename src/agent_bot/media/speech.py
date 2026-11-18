@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,6 +14,14 @@ class GeneratedSpeech:
     path: Path
     media_type: str
     bytes: int
+
+
+class SpeechService(Protocol):
+    """入口借用的语音生成接口，不暴露客户端构建与关闭权限。"""
+
+    async def generate(self, text: str) -> GeneratedSpeech:
+        """返回已经校验并落盘的语音结果。"""
+        ...
 
 
 class GptSoVitsError(RuntimeError):

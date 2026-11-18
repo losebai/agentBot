@@ -72,7 +72,7 @@ class LangChainProvider:
         provider_transport: ProviderTransport | None = None,
         system_prompt: str = "",
     ):
-        """注入受控传输和全局提示词；后者仅用于 Responses 的独立指令字段。"""
+        """注入受控传输与全局设定；Responses 全局设定只通过 instructions 发送。"""
         self.protocol = protocol
         self.system_prompt = system_prompt
         self.transport = provider_transport or ProviderTransport(transport)
@@ -142,10 +142,10 @@ class LangChainProvider:
                 )
                 invoke_options = values
                 if self.protocol == "openai-responses":
-                    # 全局配置独立传递，不从已组合的角色、技能或工具消息反推。
+                    # 全局设定与 Agent 人设分别走 instructions 和 input，不重复拼装。
                     invoke_options.update(
                         store=False, include=["reasoning.encrypted_content"],
-                        # 统一决策只接收独立规则，不能混入 Responses 的聊天人设。
+                        # 系统决策只用独立规则，不继承聊天人设。
                         instructions=(
                             "" if automatic_decision_action.get() else self.system_prompt
                         ),
@@ -279,11 +279,15 @@ class LangChainProvider:
             yield ModelEvent(kind="turn_end", turn=turn)
 
     def agent_call(self, call: ProviderCall) -> AgentModelCall:
-        """普通文本复用模型层，但禁用任何工具调用能力。"""
+        """普通文本禁用工具，Responses 按来源移走全局设定并保留其他系统消息。"""
         return AgentModelCall(
             resolved=call.resolved,
             credential=call.credential,
-            messages=tuple(TurnMessage(role=m.role, text=m.content) for m in call.request.messages),
+            messages=tuple(
+                TurnMessage(role=m.role, text=m.content) for m in call.request.messages
+                if not (self.protocol == "openai-responses" and m.role == "system"
+                        and m.global_prompt and not m.current_context)
+            ),
             options=call.request.options,
             timeout_seconds=call.request.timeout_seconds,
             final_only=True,

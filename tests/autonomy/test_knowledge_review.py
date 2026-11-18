@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,11 +13,17 @@ from pydantic import ValidationError
 
 from agent_bot.agent.contracts import RunFinish, RunStart
 from agent_bot.agent.records import AgentRunStore
-from agent_bot.ai.call_origin import automatic_decision_action, automatic_decision_scope
-from agent_bot.ai.call_records import CallRecordStore
+from agent_bot.ai.automatic_decision import AutomaticDecisionService
+from agent_bot.ai.call_origin import (
+    automatic_decision_action,
+    automatic_decision_scope,
+    reply_review_request,
+)
+from agent_bot.ai.call_records import CallRecordStore, json_value
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.contracts import ModelCreate, ProviderCreate, SessionWrite, TokenUsage
 from agent_bot.ai.credentials import CredentialResolver
+from agent_bot.ai.database import query
 from agent_bot.ai.errors import AiError
 from agent_bot.ai.providers.ollama import OllamaProvider
 from agent_bot.ai.providers.transport import ProviderTransport
@@ -24,8 +31,14 @@ from agent_bot.ai.service import AiService
 from agent_bot.ai.sessions import AiSessionStore
 from agent_bot.config import RuntimeConfig
 from agent_bot.evolution.store import EvolutionStore
+from agent_bot.integrations.onebot.queue_processor import ConversationQueueProcessor
 from agent_bot.knowledge.review import Admission, KnowledgeReviewStore, review_once
 from agent_bot.knowledge.store import KnowledgeStore
+from agent_bot.services.conversation_queue import (
+    ConversationJob,
+    ConversationResult,
+    PersistedGeneratedReply,
+)
 from agent_bot.settings import SettingsStore
 
 
@@ -44,10 +57,12 @@ def review_setup(store):
         knowledge=KnowledgeStore(store.params, connect=store.connect))
 
 
-async def save_call(setup, *, id='a', status='completed', content='SQLite支持事务原子提交。'):
+async def save_call(
+    setup, *, id='a', request_id=None, status='completed', content='SQLite支持事务原子提交。',
+):
     """模拟已归档的成功、失败或取消，保留原始用量和错误信息。"""
     await setup.sessions.save(SessionWrite(
-        execution_id=id * 32, session_id='private-session', request_id=id,
+        execution_id=id * 32, session_id='private-session', request_id=request_id or id,
         configured_model='model:2', model='original', status=status,
         duration_ms=10, usage=TokenUsage(prompt_tokens=3, completion_tokens=4, total_tokens=7),
         created_at=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -99,6 +114,138 @@ async def test_accepted_review_adds_once_preserves_original_and_does_not_recurse
     assert not await review_once(setup.reviews, ai, setup.config)
     ai.complete.assert_awaited_once()
     assert automatic_decision_action.get() is None
+
+
+@pytest.mark.parametrize('sticker_enabled', [True, False])
+async def test_qq_reply_unifies_sticker_and_knowledge_in_one_decision(
+    review_setup, sticker_enabled,
+):
+    """表情开关独立于知识；QQ 正文只发一次决策且后台不重复领取。"""
+    setup = review_setup
+    config = setup.config.model_copy(update={'chat_auto_decision_enabled': sticker_enabled})
+    outputs = []
+
+    async def complete(request, *, validate_content):
+        """离线模型返回合并契约，来源证据必须来自原调用。"""
+        outputs.append(request)
+        validate_content(json.dumps({
+            'id': None, 'reason': '严肃话题无需表情',
+            'knowledge': json.loads(decision()),
+        }, ensure_ascii=False))
+
+    model = SimpleNamespace(complete=complete, sessions=setup.sessions)
+    reply_decision = AutomaticDecisionService(model, config)
+
+    @asynccontextmanager
+    async def lease():
+        """模拟正常回复使用的运行时租约。"""
+        yield
+
+    processor = object.__new__(ConversationQueueProcessor)
+    processor._config_provider = lambda: config
+    sticker_service = SimpleNamespace(
+        search=AsyncMock(return_value={'matches': [{'sticker': {
+            'id': 'available', 'name': '示意', 'description': '', 'emotion': '',
+            'usage_hint': ''}, 'score': 0.9}]}))
+    processor._sticker_service_provider = lambda: sticker_service if sticker_enabled else None
+    processor._chat_service_provider = lambda: SimpleNamespace(
+        client=SimpleNamespace(automatic_decision=reply_decision))
+    processor._runtime_lease = lease
+    processor._outgoing_recorder = None
+    job = ConversationJob(jobId='job-a', requestId='a', createdAt=1,
+                          sessionId='private-session', botId='12345', scene='private',
+                          userId='55555', prompt='说明事务')
+
+    async def generate_reply(_job):
+        """记录保留回复侧标记，模拟已结束的普通模型调用。"""
+        await save_call(setup)
+        return ConversationResult(kind='TEXT',
+            reply=PersistedGeneratedReply(text='SQLite支持事务原子提交。', requestId='a'),
+            deliveryParts=('SQLite支持事务原子提交。',))
+
+    processor._generate = generate_reply
+    prepared = await processor.generate(job)
+    assert prepared.reply.text == 'SQLite支持事务原子提交。'
+    assert len(outputs) == 1 and outputs[0].request_id == 'reply-decision-a'
+    if not sticker_enabled:
+        sticker_service.search.assert_not_awaited()
+    source = next(row for row in (await setup.records.list_calls()).items if row.request_id == 'a')
+    review = (await setup.records.get_call(source.id)).data['knowledge_review']
+    assert review['status'] == 'accepted'
+    assert len((await setup.knowledge.list()).items) == 1
+    assert not await review_once(setup.reviews, model, config)
+
+
+async def test_silent_qq_reply_returns_deferred_source_to_background(review_setup):
+    """沉默结果没有回复侧决策时，原调用仍可按独立开关交后台审查。"""
+    setup = review_setup
+    job = ConversationJob(jobId='job-a', requestId='a', createdAt=1,
+                          sessionId='private-session', botId='12345', scene='private',
+                          userId='55555', prompt='说明事务')
+    model = SimpleNamespace(complete=AsyncMock(), sessions=setup.sessions)
+    processor = object.__new__(ConversationQueueProcessor)
+    processor._config_provider = lambda: setup.config
+    processor._sticker_service_provider = lambda: None
+    processor._chat_service_provider = lambda: SimpleNamespace(
+        client=SimpleNamespace(automatic_decision=AutomaticDecisionService(model, setup.config)))
+    processor._outgoing_recorder = None
+
+    async def generate_silence(_job):
+        """原模型有输出记录，但本轮 QQ 不发送文字。"""
+        await save_call(setup)
+        assert reply_review_request.get() == job.request_id
+        assert await setup.reviews.claim(30) is None
+        return ConversationResult(kind='SILENT')
+
+    processor._generate = generate_silence
+    assert (await processor.generate(job)).kind == 'SILENT'
+    model.complete.assert_not_awaited()
+    claim = await setup.reviews.claim(30)
+    assert claim['output'] == 'SQLite支持事务原子提交。'
+    await setup.reviews.finish(claim, error_code='TEST_STOP')
+
+
+async def test_interrupted_qq_reply_review_expires_to_background(review_setup):
+    """宿主重启来不及释放等待标记时，到期来源可重新被后台领取。"""
+    setup = review_setup
+    token = reply_review_request.set('a')
+    try:
+        await save_call(setup)
+    finally:
+        reply_review_request.reset(token)
+
+    def expire(connection):
+        """模拟主机在请求退出前崩溃，并推进持久记录的截止时间。"""
+        row = query(connection, 'SELECT id,data FROM agent_bot_call_record '
+                    'WHERE request_id=%s', ('a',), one=True)
+        data = json_value(row['data'])
+        data['knowledge_review']['expires_at'] = (
+            datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        setup.reviews._save(connection, row['id'], data)
+
+    await setup.reviews.run(expire, write=True)
+    claim = await setup.reviews.claim(30)
+    assert claim['output'] == 'SQLite支持事务原子提交。'
+    await setup.reviews.finish(claim, error_code='TEST_STOP')
+
+
+async def test_qq_reply_with_multiple_source_calls_reviews_once(review_setup):
+    """同轮 Agent 和普通调用只选一个主来源，其余标记已处理避免后台重复花费。"""
+    setup = review_setup
+    token = reply_review_request.set('a')
+    try:
+        await save_call(setup, id='a')
+        await save_call(setup, id='b', request_id='a')
+    finally:
+        reply_review_request.reset(token)
+    claim = await setup.reviews.claim_reply('private-session', 'a', 30)
+    assert claim is not None
+    await setup.reviews.finish(claim, admission=Admission(allow=False, reason='无通用知识'))
+    rows = (await setup.records.list_calls(session_id='private-session')).items
+    statuses = [(await setup.records.get_call(row.id)).data['knowledge_review']['status']
+                for row in rows]
+    assert sorted(statuses) == ['rejected', 'rejected']
+    assert await setup.reviews.claim(30) is None
 
 
 @pytest.mark.parametrize('output,status,code', [

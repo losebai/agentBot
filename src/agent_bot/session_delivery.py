@@ -67,6 +67,18 @@ class SessionDeliveryStore:
             )
         )
 
+    async def compact(
+        self, session_id: str, *, history_max_chars: int | None = None,
+    ) -> MemoryCompression | None:
+        """在发送前把 Agent 有效历史水位批量落盘，避免每轮只裁模型副本。"""
+        store = self._store_provider()
+        compact = getattr(store, "compact", None)
+        if compact is None:
+            return None
+        return await finish_database_write(
+            lambda: compact(session_id, history_max_chars=history_max_chars),
+        )
+
     async def record_received(
         self,
         session_id: str,

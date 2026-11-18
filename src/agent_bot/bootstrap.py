@@ -9,10 +9,11 @@ from typing import Any, Literal
 from dotenv import dotenv_values
 from nonebot.adapters.onebot.v11.config import Config as OneBotConfig
 from nonebot.config import BaseSettings
-from nonebot.drivers import Driver, WebSocketClientMixin
+from nonebot.drivers import Driver, HTTPClientMixin, WebSocketClientMixin
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from agent_bot.config import RuntimeConfig
+from agent_bot.onebot_config import connections_for_config
 from agent_bot.settings import (
     DatabaseParams,
     SettingsStore,
@@ -142,13 +143,31 @@ def _load_environment_values(
     )
 
 
+def _load_prefixed_environment_values(
+    settings_type: type[BaseModel],
+    *,
+    env_file: str | tuple[str, ...] | None,
+) -> dict[str, Any]:
+    """连接配置只接受带前缀的别名，避免把服务 HOST、PORT 当成数据库或 Redis 参数。"""
+    names = {field.alias for field in settings_type.model_fields.values()}
+    values: dict[str, Any] = {}
+    # 与管理页保持相同的文件顺序、环境优先级和密钥字面值解析方式。
+    sources = [dotenv_values(path, encoding="utf-8", interpolate=False)
+               for path in _env_files(env_file)]
+    sources.append(dict(os.environ))
+    for source in sources:
+        values.update({name.casefold(): value for name, value in source.items()
+                       if name.casefold() in names})
+    return values
+
+
 def load_bootstrap_config(
     *,
     env_file: str | tuple[str, ...] | None = None,
 ) -> BootstrapConfig:
     """只从环境读取不可避免的数据库启动引导配置。"""
 
-    values = _load_environment_values(BootstrapConfig, env_file=env_file)
+    values = _load_prefixed_environment_values(BootstrapConfig, env_file=env_file)
     return BootstrapConfig.model_validate(values)
 
 
@@ -158,7 +177,7 @@ def load_redis_bootstrap_config(
 ) -> RedisBootstrapConfig:
     """只从环境读取 Redis 队列启动连接配置。"""
 
-    values = _load_environment_values(RedisBootstrapConfig, env_file=env_file)
+    values = _load_prefixed_environment_values(RedisBootstrapConfig, env_file=env_file)
     return RedisBootstrapConfig.model_validate(values)
 
 
@@ -167,7 +186,7 @@ def load_queue_bootstrap_config(
 ) -> QueueBootstrapConfig:
     """队列选择独立于业务数据库，显式选择前不读取 Redis 连接字段。"""
     return QueueBootstrapConfig.model_validate(
-        _load_environment_values(QueueBootstrapConfig, env_file=env_file),
+        _load_prefixed_environment_values(QueueBootstrapConfig, env_file=env_file),
     )
 
 
@@ -232,11 +251,21 @@ def nonebot_init_kwargs(config: RuntimeConfig) -> dict[str, Any]:
 
 
 def validate_onebot_driver(driver: Driver, config: RuntimeConfig) -> None:
-    """两个启动入口共用能力校验，禁止适配器静默忽略数据库中的正向地址。"""
-    if config.onebot_v11_ws_urls and not isinstance(driver, WebSocketClientMixin):
+    """按活动账号连接校验驱动能力，不能静默忽略某个 QQ 的协议。"""
+    accounts = connections_for_config(config)
+    if not accounts and (len(config.onebot_v11_ws_urls) > 1
+                         or len(config.onebot_v11_api_roots) > 1):
+        raise ValueError("多 QQ 必须在 QQ 账号配置中分别绑定 OneBot 地址和独立密钥。")
+    has_forward = (any(item.mode == "forward_ws" for item in accounts.values())
+                   if accounts else bool(config.onebot_v11_ws_urls))
+    has_http = (any(item.mode == "http" for item in accounts.values())
+                if accounts else bool(config.onebot_v11_api_roots))
+    if has_forward and not isinstance(driver, WebSocketClientMixin):
         raise ValueError(
             "正向 OneBot WebSocket 连接需要客户端驱动，请设置 DRIVER=~fastapi+~websockets。"
         )
+    if has_http and not isinstance(driver, HTTPClientMixin):
+        raise ValueError("OneBot HTTP API 连接需要客户端驱动，请设置 DRIVER=~fastapi+~httpx。")
 
 
 def scrub_runtime_environment() -> None:

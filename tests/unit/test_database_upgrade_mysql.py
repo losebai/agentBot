@@ -389,7 +389,7 @@ def test_mysql_failed_nonreentrant_step_keeps_old_version_and_stops_replay(
     params = DatabaseParams(backend="mysql", database="offline")
     connect, state = mysql_factory(legacy_database)
     upgrade_database(params, connect=connect, read_resource=resource)
-    bad = Migration("0.6.4", "mysql-broken", "bad.sql", "bad.sql")
+    bad = Migration("0.6.6", "mysql-broken", "bad.sql", "bad.sql")
 
     def read(name):
         """第一个 DDL 成功后，第二条语句失败。"""
@@ -404,7 +404,7 @@ def test_mysql_failed_nonreentrant_step_keeps_old_version_and_stops_replay(
             params,
             connect=connect,
             read_resource=read,
-            target_version="0.6.4",
+            target_version="0.6.6",
             migrations=(*MIGRATIONS, bad),
         )
     assert query(legacy_database, "SELECT version FROM agent_bot_schema_version") == [
@@ -420,7 +420,7 @@ def test_mysql_failed_nonreentrant_step_keeps_old_version_and_stops_replay(
             params,
             connect=connect,
             read_resource=read,
-            target_version="0.6.4",
+            target_version="0.6.6",
             migrations=(*MIGRATIONS, bad),
         )
     assert state.closed == 3

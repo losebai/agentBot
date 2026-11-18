@@ -40,9 +40,10 @@ def install_job_routes(router: APIRouter, runtime):
     async def detail(id: str):
         """详情返回正文、结果及尝试记录，不开放租约令牌或系统提示。"""
         async with store(read_only=True) as tasks:
-            value = await tasks.inspect(id)
+            value = await tasks.admin_inspect_series(id)
             value['attempts'] = [{key: row[key] for key in (
-                'status', 'started_at', 'lease_expires_at', 'completed_at', 'error_code',
+                'job_id', 'status', 'started_at', 'lease_expires_at', 'completed_at',
+                'error_code',
             )} for row in value['attempts']]
             return value
 

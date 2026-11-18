@@ -209,8 +209,18 @@ class SettingsService:
             "chat_db_user": "MySQL 用户", "chat_db_name": "MySQL 数据库",
             "chat_db_password": "MySQL 密码",
         }
+        # 只比较重启后所选后端实际读取的字段，未使用的连接参数变化不会影响服务。
+        connection_fields = {"chat_db_backend"} | ({"chat_db_sqlite_path"} if (
+            bootstrap["chat_db_backend"] == "sqlite"
+        ) else {
+            "chat_db_host", "chat_db_port", "chat_db_user", "chat_db_password", "chat_db_name",
+        })
         for name, value in bootstrap.items():
-            if startup is not None and value != actual[name]:
+            if (
+                startup is not None
+                and value != actual[name]
+                and name in connection_fields
+            ):
                 pending.add(name)
             secret = name == "chat_db_password"
             fields.append(SettingField(

@@ -77,11 +77,14 @@ async def test_qqbot_prepare_registers_adapter_but_start_owns_queue(monkeypatch)
         start_conversation_queue=AsyncMock(),
         start_chat_mcp=AsyncMock(),
         start_auto_speak=AsyncMock(),
+        start_greeting=AsyncMock(),
         start_ai_job_polling=AsyncMock(),
         close_clients=AsyncMock(),
         check_management_readiness=AsyncMock(return_value=True),
     )
-    driver = SimpleNamespace(register_adapter=Mock(side_effect=lambda _: events.append("adapter")))
+    driver = SimpleNamespace(register_adapter=Mock(
+        side_effect=lambda _, **kwargs: events.append("adapter"),
+    ))
     runtime = SimpleNamespace(
         config=valid_config(), bind_chat_bridge=Mock(), bind_refresh_participant=Mock()
     )
@@ -93,9 +96,28 @@ async def test_qqbot_prepare_registers_adapter_but_start_owns_queue(monkeypatch)
     await plugin.start()
     assert await plugin.is_ready()
     module.start_conversation_queue.assert_awaited_once()
+    module.start_greeting.assert_awaited_once()
     await plugin.stop()
     await plugin.stop()
     module.close_clients.assert_awaited_once()
+
+
+async def test_queue_readiness_distinguishes_storage_and_consumers(chat_plugin, monkeypatch):
+    """诊断只探测现有队列资源，分清存储失败与两个消费者停止。"""
+    storage = SimpleNamespace(ping=AsyncMock(return_value=True))
+    text = SimpleNamespace(running=True)
+    image = SimpleNamespace(running=True)
+    monkeypatch.setattr(chat_plugin, "_queue_bootstrap", SimpleNamespace(backend="sqlite"))
+    monkeypatch.setattr(chat_plugin, "_queue_resources", storage)
+    monkeypatch.setattr(chat_plugin, "conversation_queue", text)
+    monkeypatch.setattr(chat_plugin, "image_queue", image)
+    assert await chat_plugin.management_readiness_issue() is None
+    text.running = False
+    assert await chat_plugin.management_readiness_issue() == "TEXT_QUEUE_CONSUMER_STOPPED"
+    text.running, image.running = True, False
+    assert await chat_plugin.management_readiness_issue() == "IMAGE_QUEUE_CONSUMER_STOPPED"
+    storage.ping.return_value = False
+    assert await chat_plugin.management_readiness_issue() == "QUEUE_STORAGE_UNAVAILABLE"
 
 
 def test_disabled_application_import_has_no_message_plugin_or_queue():

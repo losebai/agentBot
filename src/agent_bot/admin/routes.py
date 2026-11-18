@@ -202,8 +202,15 @@ def install_admin(app: FastAPI, store, runtime, admin: AdminConfig) -> None:
                             agent_service.active_requests if agent_service is not None else 0
                         ),
                     )
+        ready = await runtime.is_ready()
+        # 已认证状态页才返回固定故障码；公共探针仍只暴露 ready/unavailable。
+        readiness_issue = (
+            await runtime.readiness_issue()
+            if not ready and callable(getattr(runtime, "readiness_issue", None)) else None
+        )
         return ServiceStatus(
-            ready=await runtime.is_ready(),
+            ready=ready,
+            readiness_issue=readiness_issue,
             bot_count=len(runtime.bots()),
             database_revision=snapshot.database_revision,
             applied_revision=snapshot.applied_revision,

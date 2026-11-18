@@ -6,14 +6,20 @@ export interface ScheduledJob {
   agent_code: string | null; model: string; error_code: string | null; run_at: string;
   created_at: string; started_at: string | null; completed_at: string | null; delivered_at: string | null;
   schedule_id: string | null; repeat_interval_seconds: number | null; repeat_enabled: boolean;
-  mention_target_id: string | null;
+  mention_target_id: string | null; execution_count?: number; pending_count?: number;
+  last_execution_id?: string; last_execution_status?: string;
 }
 export interface JobDetail {
-  job: { prompt: string; result: string | null; status: string; errorCode: string | null;
+  job: { id?: string; prompt: string; result: string | null; status: string; errorCode: string | null;
     scheduleId: string | null; repeatIntervalSeconds: number | null; repeatEnabled: boolean;
     mentionTargetId: string | null };
   delivered_at: string | null;
-  attempts: { status: string; started_at: string; completed_at: string | null; error_code: string | null }[];
+  next_run_at?: string | null;
+  attempts: { job_id: string; status: string; started_at: string;
+    completed_at: string | null; error_code: string | null }[];
+  history?: { id: string; status: string; run_at: string; created_at: string;
+    started_at: string | null; completed_at: string | null; delivered_at: string | null;
+    result: string | null; error_code: string | null }[];
 }
 
 /** 管理接口只查看和取消已有定时任务，不授予网页模型或工具执行权。 */

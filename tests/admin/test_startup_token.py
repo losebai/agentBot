@@ -15,9 +15,11 @@ from agent_bot.admin.models import STARTUP_SETTING_NAMES, SettingsUpdate
 from agent_bot.admin.routes import install_admin
 from agent_bot.admin.runtime import PluginRuntimeProvider
 from agent_bot.admin.settings import SettingsService
+from agent_bot.config import RuntimeConfig
+from agent_bot.napcat.supervisor import NapCatAccountManager
 from agent_bot.settings import SettingsError, SettingsRevisionConflictError, SettingsValidationError
 from agent_bot.startup_settings import StartupSettingsStore
-from agent_bot.static_config import STATIC_SETTING_NAMES
+from agent_bot.static_config import STATIC_SETTING_NAMES, StaticConfig
 
 NEW_TOKEN = "new-file-token-at-least-thirty-two-characters"
 
@@ -303,6 +305,28 @@ def test_captured_environment_override_remains_readonly_after_scrubbing(
 def real_startup(startup_tokens):
     """真实文件锁与原子写入仅作用于临时目录，不访问开发配置。"""
     return StartupSettingsStore(startup_tokens.path.parent, STARTUP_SETTING_NAMES)
+
+
+def test_qq_restart_notice_clears_when_saved_connection_becomes_active(
+    real_startup, admin_runtime, admin_store,
+):
+    """新增 QQ 只保存启动连接，重建活动快照后设置页不能继续误报待重启。"""
+    current = SettingsService(admin_store, admin_runtime, startup_settings_store=real_startup)
+    accounts = NapCatAccountManager(real_startup.directory, admin_runtime.config)
+    accounts.startup = real_startup
+    assert "onebot_v11_accounts" not in current.read().restart_required_fields
+    accounts.create_scan_account(
+        "12345678", "离线测试", real_startup.read().revision,
+        token=NEW_TOKEN, websocket_url="ws://127.0.0.1:31010/",
+    )
+    assert "onebot_v11_accounts" in current.read().restart_required_fields
+    assert admin_runtime.config.onebot_v11_accounts == {}
+    # 模拟重启读取新启动文件，只替换离线运行时，不启动 QQ 或连接真实数据库。
+    admin_runtime.config = RuntimeConfig.model_validate(
+        admin_runtime.config.model_dump()
+        | StaticConfig.model_validate(real_startup.read().values).model_dump(),
+    )
+    assert "onebot_v11_accounts" not in current.read().restart_required_fields
 
 
 @pytest.fixture

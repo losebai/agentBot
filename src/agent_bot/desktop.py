@@ -446,9 +446,9 @@ def run_backend(*, autonomy: bool = False, external_autonomy: bool = False) -> i
     from dataclasses import asdict
 
     from agent_bot.application import create_application
-    from agent_bot.napcat.supervisor import NapCatSupervisor
+    from agent_bot.napcat.supervisor import NapCatAccountManager
 
-    napcat = NapCatSupervisor(Path.cwd(), stored.config)
+    napcat = NapCatAccountManager(Path.cwd(), stored.config)
 
     def notify_napcat(status) -> None:
         """私有通知只包含经过固定契约约束的状态与本次活动端口。"""

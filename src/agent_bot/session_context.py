@@ -346,9 +346,17 @@ class SessionContextStore:
 
         return self._merge(session_id, reset, create=False, missing=False)
 
-    def compact(self, session_id: str) -> MemoryCompression | None:
-        """独立通知或策略变化后收紧窗口，先同步落盘有界本地摘要供后续读取。"""
-        return self._merge(session_id, self._compact, create=False)
+    def compact(
+        self, session_id: str, *, history_max_chars: int | None = None,
+    ) -> MemoryCompression | None:
+        """独立通知或策略变化后收紧窗口，并可落盘 Agent 的有效历史水位。"""
+        if history_max_chars is not None and history_max_chars <= 0:
+            raise ValueError("history max chars must be positive")
+        return self._merge(
+            session_id,
+            lambda session: self._compact(session, history_max_chars=history_max_chars),
+            create=False,
+        )
 
     def finish_request(
         self, session_id: str, request_id: str, *, no_reply_reason: str | None = None,
@@ -815,27 +823,33 @@ class SessionContextStore:
             footer = ""
         return content[:maximum - len(footer)] + footer
 
-    def _compact(self, session: _Session) -> MemoryCompression | None:
-        """阈值或历史上限触发批量裁剪，记忆开关独立决定是否生成摘要。"""
+    def _compact(
+        self, session: _Session, *, history_max_chars: int | None = None,
+    ) -> MemoryCompression | None:
+        """阈值或有效历史上限触发批量裁剪，记忆开关独立决定是否生成摘要。"""
         session.messages.sort(key=_event_order)
         maximum = self.history_turns * 2
         total = sum(len(self._preview(event)) for event in session.messages)
+        effective_history_max_chars = min(
+            self.max_history_chars,
+            history_max_chars if history_max_chars is not None else self.max_history_chars,
+        )
         threshold_chars = max(1, math.ceil(
             self._policy.max_context_chars * self._policy.compression_threshold_percent / 100,
         ))
-        # 自动压缩关闭时仅遵守原历史上限；阈值不是额外的数据丢弃条件。
+        # 自动压缩关闭时忽略百分比阈值，但显式有效历史上限仍必须执行。
         threshold_reached = self._policy.compression_enabled and total >= threshold_chars
         if (
-            len(session.messages) <= maximum and total <= self.max_history_chars
+            len(session.messages) <= maximum and total <= effective_history_max_chars
             and not threshold_reached
         ):
             return None
         target = max(1, maximum // 2) if maximum else 0
         # 无论是否生成摘要都留出增长空间，避免到达上限后每轮移动历史开头。
-        # 关闭记忆时百分比不参与裁剪，只按历史字符上限计算低水位。
+        # 关闭记忆时百分比不参与裁剪，只按有效历史字符上限计算低水位。
         high_chars = (
-            min(self.max_history_chars, threshold_chars)
-            if self._policy.compression_enabled else self.max_history_chars
+            min(effective_history_max_chars, threshold_chars)
+            if self._policy.compression_enabled else effective_history_max_chars
         )
         target_chars = max(1, high_chars // 2)
         protected = {request_id for request_id, receipt in session.metadata["requests"].items()

@@ -10,12 +10,12 @@
 
 ## 一键安装
 
-当前发布版本为 **0.6.4**，命令始终读取下载站 `latest.json` 中的可用版本。
+当前发布版本为 **0.6.6**，命令始终读取下载站 `latest.json` 中的可用版本。
 
-0.6.4 支持定时 Agent 与周期任务，优化调用记录查询，并提供桌面更新能力。
-从 0.6.3 更新前须备份数据库，首次启动按登记清单自动迁移并核验，失败停止启动。
-[本版升级说明](https://public.loserbai.cn/agentbot/UPGRADE-0.6.4.md) 与
-[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.4-sql.zip) 提供完整升级信息。
+0.6.6 延续定时 Agent、周期任务、持续互动 Agent、角色模型目录解析和 MCP 并行工具调用，
+并优化调用链路性能与桌面更新能力。从 0.6.3 更新前须备份数据库，首次启动按登记清单自动迁移并核验，
+失败停止启动。[本版升级说明](https://public.loserbai.cn/agentbot/UPGRADE-0.6.6.md) 与
+[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.6-sql.zip) 提供完整升级信息。
 
 0.5.5 增加长期记忆版本、来源、冲突与遗忘管理，并统一模型身份与选择界面。
 从 0.5.4 升级前须停服备份，按
@@ -240,3 +240,5 @@ uv run --no-sync python tools/check_windows.py dist/windows/taobot --first-run -
 
 打包方式参考 [PyInstaller 文档](https://www.pyinstaller.org/en/stable/usage.html)，
 桌面运行要求参考 [pywebview Web engine](https://pywebview.flowrl.com/guide/web_engine)。
+
+多个 QQ 的登录入口在“插件中心 → QQ 配置”。“账户列表”以独立正方形卡片展示 QQ 号码和登录状态，点击 QQ 图标或“编辑”打开配置弹窗；“配置”Tab 编辑机器人名称、主人 QQ 和回复权限。点击“新增账号”填写 QQ 号码和可选备注，程序为每个 QQ 自动分配本机正向 NapCat WebSocket 地址及独立随机密钥。保存后手动执行“服务 → 重启后端”，再从账号卡片打开“扫码登录”，使用对应的手机 QQ 扫码并确认。二维码放在弹窗中，支持刷新；掉线后点击“重新扫码登录”重建所属实例并重新扫码。扫码账号不再自动记住快速登录。旧协议账号先点击“准备扫码登录”，手动重启后再扫码，页面查询不会自行切换旧连接。编辑弹窗可修改本号的备注、正向 WS 地址及密钥，密钥留空保留原值，连接修改手动重启生效。删除需要确认，会停止此号的托管实例并移除账号及连接配置；聊天记录与本地资料保留，删除后手动重启生效。各账号资料目录、登录页、连接和密钥独立，完整连接保存在启动文件的 `ONEBOT_V11_ACCOUNTS`。

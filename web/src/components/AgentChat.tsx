@@ -3,6 +3,7 @@ import { Alert, Button, Tag } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentApi } from '../agent-api';
 import { errorMessage } from '../api';
+import { displayModel } from '../model-display';
 import type { Agent, AgentEvent, AgentMetadata } from '../agent-types';
 import type { ChatMessage } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -68,6 +69,6 @@ export function AgentChat({token}:{token:string}) {
       {partial?<article className="message"><div className="message-body"><Tag>{partial.state}</Tag><MarkdownRenderer content={partial.content||'等待模型或工具返回…'}/></div></article>:!messages.length&&<div className="conversation-empty"><div className="bot-mark">TB</div><h2>让助手处理一个任务</h2><p>选择 Agent 后输入问题。</p></div>}
     </div><section className="media-results">{artifacts.map(asset=><MediaAttachment api={api.media} asset={asset} key={asset.id}/>)}</section>{steps.length>0&&<details className="agent-steps" open><summary>工具步骤 · {steps.length}</summary><ol>{steps.map(e=><li key={e.sequence}>第 {e.turn} 轮 · {e.tool||'服务提示'} · {e.kind==='tool_start'?'开始':e.kind==='warning'?'警告':e.code?'失败':'完成'} {e.duration_ms!==undefined?`${e.duration_ms} ms`:''} {e.code||''}</li>)}</ol></details>}
     <MediaUpload key={session} api={api.media} sessionId={session} maximumCount={maximumImages} label="添加文件" allowVideo={runningPlugins.has('bilibili')} disabled={sending || uploading} consumedIds={consumed} onChange={setInputs} onVideoChange={setVideo} onBusyChange={setUploading}/><form className="composer" onSubmit={e=>{e.preventDefault();void send();}}><label className="sr-only" htmlFor="agent-prompt">发送给 Agent</label><textarea id="agent-prompt" rows={3} maxLength={2000} value={input} disabled={sending} placeholder="输入需要 Agent 处理的任务…" onChange={e=>setInput(e.target.value)}/><div className="composer-footer"><span>{input.length} / 2000</span>{sending?<Button aria-label="停止" onClick={()=>controller.current?.abort()}>停止</Button>:<Button type="primary" htmlType="submit" disabled={!code||uploading||(!input.trim()&&!inputs.length)}>运行 Agent</Button>}</div></form>
-    {metadata&&<p className="result-metadata">Python · {metadata.model} · {metadata.duration_ms} ms · {metadata.usage?.total_tokens??'—'} tokens · 执行 {metadata.execution_id}</p>}
+    {metadata&&<p className="result-metadata">Python · {displayModel(metadata.model)} · {metadata.duration_ms} ms · {metadata.usage?.total_tokens??'—'} tokens · 执行 {metadata.execution_id}</p>}
   </div>;
 }

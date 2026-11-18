@@ -4,10 +4,24 @@ import { expect, it, vi } from 'vitest';
 import { Overview } from './Overview';
 
 /** 用离线接口观察真实指标与刷新，不连接服务或模型。 */
-function status(statistics: object | null) {
+function status(statistics: object | null, restart_required_fields: string[] = []) {
   return { service: 'taobot', ready: true, bot_count: 0, database_revision: 4,
-    applied_revision: 4, restart_required_fields: [], statistics };
+    applied_revision: 4, restart_required_fields, statistics };
 }
+
+it('QQ 连接待重启时说明扫码可以继续', async () => {
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).endsWith('/bots') ? [] : status(null, ['onebot_v11_accounts']))));
+  render(<Overview token="offline" />);
+  expect(await screen.findByText('QQ 连接配置已保存，重启后端后机器人连接生效；二维码登录可直接继续。')).toBeInTheDocument();
+});
+
+it('队列消费者停止时显示明确故障原因', async () => {
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).endsWith('/bots') ? [] : {
+    ...status(null), ready: false, readiness_issue: 'TEXT_QUEUE_CONSUMER_STOPPED',
+  })));
+  render(<Overview token="offline" />);
+  expect(await screen.findByText('QQ 文本队列消费者已停止，请查看服务日志并重启后端。')).toBeInTheDocument();
+});
 
 it('首页显示所选日期用量和加权缓存命中率，刷新更新正在运行数量', async () => {
   let running = 3;

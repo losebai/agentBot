@@ -98,7 +98,7 @@ Comfy 本地执行仍需在其配置页开启业务开关并满足原有模型�
 
 插件成功启动后才开放所属工具并显示专属设置；未启用、准备中、启动失败或已停止时，只保留插件启用入口。停用插件不会删除 Agent 已保存的工具选择，重新启用并启动后恢复显示。
 
-运行中的插件拥有独立二级配置入口：“QQ 配置”集中管理 NapCat 接入、QQ 账号与访问权限和游戏资讯；“B站配置”提供扫码登录与账号状态管理；“Comfy 配置”管理连接、执行开关与工作流；GPT-SoVITS 使用 `chat_tts_*` 配置固定参考音色和语音输出。基础、LLM 和自动回复设置保留在“机器人配置”，自动回复分类不依赖 QQ 插件是否运行。离开独立配置页会取消账号状态读取、二维码轮询或工作流读取，运行设置草稿保留。
+运行中的插件拥有独立二级配置入口：“QQ 配置”集中管理 NapCat 接入、QQ 账号与访问权限和游戏资讯；“B站配置”提供扫码登录与账号状态管理；“Comfy 配置”管理连接、执行开关与工作流；“GPT-SoVITS 配置”管理固定参考音色和语音输出。`tts_generate` 绑定 `gpt_sovits` 插件的实际运行状态，语音客户端的创建、生成、热刷新和释放均由该插件管理；QQ 只借用生成服务并投递语音，停用 QQ 不影响管理端生成语音。基础、LLM 和自动回复设置保留在“机器人配置”，自动回复分类不依赖 QQ 插件是否运行。离开独立配置页会取消账号状态读取、二维码轮询或工作流读取，运行设置草稿保留。
 
 ComfyUI 新安装默认停用。升级时，原已启用本地工作流的部署由一次性迁移补入 `comfy`，保留其他插件选择；以后主动停用不会被再次开启。停用后保留连接配置、工作流和默认选择，关闭本地执行及工作流 HTTP 管理；模型直接生图和其他媒体能力仍可使用。升级顺序与数据影响见 [自动升级说明](sql/UPGRADE-AUTOMATIC.md)。
 
@@ -147,7 +147,7 @@ QQ 对话会把当前插件已授予的 B站工具传入 Agent，不再被聊天
 
 “表情包视觉与语境检索模型”可独立选择现有供应商目录中已启用的视觉模型。自定义Provider地址、协议和密钥仍在“供应商与模型”中保存，不读取环境变量，也不借用聊天模型。上传会先保存原件；已配置模型时自动识图，识图失败明确保留失败状态，管理员可重试。未配置模型时允许先上传并人工维护说明和标签。
 
-机器人会在轻松闲聊、接梗或表达情绪时主动考虑调用 `sticker_search` 检索，再调用 `sticker_send` 选择本轮推荐的一张表情包，无须用户明确说“发图”，每轮最多一张。聊天工具只按语境检索，不让模型猜测管理员标签；管理页仍保留显式标签筛选。语境匹配使用同一独立模型读取已保存的说明、情绪、场景和标签，不反复上传原图；图库较大时分批遍历并共用总超时。没有合适结果时不随机发图；检索结果格式错误会明确反馈给聊天模型继续正文，不声称已发送。使用命名Agent时须勾选这两项工具，QQ聊天MCP须启用；管理页也可试用语境检索。
+QQ 正文生成后，独立表情模型按语境匹配图库说明、情绪和场景，分批遍历并统一排序；宿主随后只调用一次统一自动决策模型，同时判断是否从前三个真实候选中选择一张表情，以及原模型调用是否包含值得收录的通用知识。表情可明确选择 `null` 不发送；知识收录仅在独立开关开启、确有原调用来源且逐字证据得到校验时写入，其他来源仍由后台审查，静默或文件回复交还后台。所选原件由 QQ 队列按真实会话目标先于正文投递，不经聊天 Agent 调用表情工具，也不要求在 Agent 预设中勾选表情工具或启用 QQ 聊天 MCP。发送表情需同时启用统一自动决策并配置决策模型和表情模型；管理页仍可独立试用语境检索。检索或决策格式错误时保留正文，在调用记录和日志中留下错误代码；超时及其他故障按队列失败处理。
 
 QQ发送使用现有持久图片投递链，动图不会转换成静态图，也不会作为聊天模型的视觉输入。表情包原件和预览放在 `AGENT_BOT_MEDIA_DIRECTORY` 下的 `stickers/` 子目录，不随发布包分发。新库完整初始化及既有库自动迁移均包含 `stickers-v1`；升级沿用所选SQLite/MySQL，不重建已有库或覆盖密钥，详情见[自动升级说明](sql/UPGRADE-AUTOMATIC.md)。
 
@@ -199,18 +199,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/release_windows.ps1
 ```
 
 脚本读取项目版本，完成测试、安装器与 SQL 包构建、上传校验及公网验证。
-也可加 `-Version 0.6.4` 自动同步项目版本及固定版本断言；先准备 `sql/UPGRADE-0.6.4.md`。
+也可加 `-Version 0.6.6` 自动同步项目版本及固定版本断言；先准备 `sql/UPGRADE-0.6.6.md`。
 参数与环境要求见 [发布说明](deploy/README.md#一键构建并发布)。
 
-当前 Windows 发布版本：**0.6.4**。后续安装与更新以下载站的
+当前 Windows 发布版本：**0.6.6**。后续安装与更新以下载站的
 [`latest.json`](https://public.loserbai.cn/agentbot/latest.json) 为准。
 
-0.6.4 更新：支持定时 Agent 与周期任务，优化调用记录查询，并提供桌面更新能力。
-[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.4-sql.zip) 同时提供 MySQL、SQLite 完整初始化与适用增量。
+0.6.6 延续定时 Agent、周期任务、持续互动 Agent、角色模型目录解析和 MCP 并行工具调用，
+并优化调用链路性能与桌面更新能力。[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.6-sql.zip)
+同时提供 MySQL、SQLite 完整初始化与适用增量。
 
-本版补齐 `job-agent-execution-v1`、`call-record-read-indexes-v1` 和
-`job-recurring-v1` 自动迁移。更新后首次启动必须迁移、核验成功才会提供服务，失败返回非零并停止启动；
-安装器完成文件替换不代表数据库已升级。详见 [0.6.4 升级说明](sql/UPGRADE-0.6.4.md)。
+本版不新增业务表、字段或索引；从 0.6.3 升级时仍会按登记清单补齐
+`knowledge-review-index-v1`。更新后首次启动必须迁移、核验成功才会提供服务，失败返回非零并停止启动；
+安装器完成文件替换不代表数据库已升级。详见 [0.6.6 升级说明](sql/UPGRADE-0.6.6.md)。
 
 适用于 Windows 10/11 x64，无需安装 Python、uv 或 Node.js。
 
@@ -399,7 +400,7 @@ QQ 支持主动发送文件工具 `file_send`：在 Agent 的允许工具中勾�
 
 “QQ”集中管理 OneBot 接入、机器人名称和访问权限；“自动回复设置”管理关键词回复、回复长度与冷却、群聊上下文、主动发言和定时任务；永劫无间的账号凭据、服务器和查询限制统一放在“游戏资讯设置”。分类只改变展示，仍沿用同一数据库版本、草稿和保存操作。
 
-“机器人配置 → 自动决策”提供自动行为共用的模型、总开关和超时配置；快速设置不再展示统一决策字段。`chat_auto_decision_enabled` 默认关闭以保留已有行为；启用时必须选择 `chat_auto_decision_model`，`chat_auto_decision_timeout_seconds` 默认 30 秒，范围大于 0 且不超过 300 秒。统一提示词已移除：自动回复和主动发言沿用之前保存的 `chat_auto_speak_llm_prompt`，在“自动回复设置”编辑；任务、记忆、反思、学习和知识收录各自使用独立职责规则，回复提示词不会影响这些判断。配置写入当前数据库并热刷新，不需要 SQL 迁移。模型只判断是否执行，回复正文和任务内容仍由原模型生成。
+“机器人配置 → 自动决策”提供自动行为共用的模型、总开关和超时配置；快速设置不再展示统一决策字段。`chat_auto_decision_enabled` 默认关闭；启用时必须选择 `chat_auto_decision_model`，`chat_auto_decision_timeout_seconds` 默认 30 秒，范围大于 0 且不超过 300 秒。统一提示词已移除：自动回复和主动发言沿用之前保存的 `chat_auto_speak_llm_prompt`，在“自动回复设置”编辑；任务、记忆、反思、学习和知识收录各自使用独立职责规则，回复提示词不会影响这些判断。配置写入当前数据库并热刷新，不需要 SQL 迁移。模型判断是否发送表情并选取真实候选，回复正文和任务内容仍由原模型生成。
 
 真人对话的人格演变判断在后台队列中串行执行，使用独立模型客户端和并发名额。
 当前回复只读取已保存的习惯，新学习结果供后续请求使用；学习拒绝、失败或超时不会阻塞回复，
@@ -506,6 +507,8 @@ MySQL 的回执字段仍为 `MEDIUMTEXT`；JSON 路径更新减少客户端传�
 
 机器人配置中的系统提示词 `chat_system_prompt` 允许留空；保存空值后不会恢复默认提示词，调用时省略这条系统消息。Agent 自身配置的提示词和必要的工具规则仍然生效。
 
+使用 `openai-responses` 时，全局提示词只通过 `instructions` 发送，不再拼入 `input`；Agent 的角色、人格、技能和工具规则仍在 `input` 中。QQ 来源边界及回复格式独立保留。其他协议继续通过系统消息传递全局提示词。
+
 QQ 当前上下文统一保存在 `chat_session_context`，每个 `session_id` 一行，不设置过期时间或按会话数自动淘汰。接收消息先登记，只有平台确认发送的回复、通知及素材引用进入助手消息；同一 session 的并发追加在短事务中合并，按消息 UTC 时间及稳定序号排序，不因普通消息版本竞争拒绝更新。超过近期窗口后按配置压缩或裁切旧消息，显式重置才清空当前上下文并切换代际。旧 `chat_history_ttl_seconds` 配置不再展示或生效。
 
 已有部署先停止服务并备份，执行 `sql/2026-10-19-session-context.sql`（MySQL）或 `sql/2026-10-19-session-context.sqlite.sql`（SQLite），再运行 `uv run python tools/migrate_session_context.py --dry-run` 核对来源数量，去掉 `--dry-run` 导入后手动重启。迁移读取旧会话、轮次及存在的出站表，保留摘要、实际分段和待确认发送身份；已有新上下文不会被覆盖，旧表和旧数据不会被删除。缺少旧 `chat_sent_message` 的部署也可直接迁移，无需先补建旧表。新库仅执行当前统一初始化脚本，不再创建旧 `chat_memory_session`、`chat_memory_turn`、`chat_memory_receipt` 或 `chat_sent_message`；其结构归档在 `sql/legacy/session-context-v1.*`。队列入队回执仍独立负责防止任务重复入队，长期标签记忆及群背景保持独立权限和检索行为。
@@ -542,7 +545,7 @@ QQ Agent 已授权并启用 `material_get` 时，MCP 实际返回的图片会登
 
 既有数据库升级此功能需在新版本启动前执行一次 `sql/2026-10-13-agent-model-routing.sql`（MySQL）或 `sql/2026-10-13-agent-model-routing.sqlite.sql`（SQLite）。脚本仅新增两个可空模型引用，原聊天模型绑定和数据保留；新库直接执行对应 `agent_bot_init` 初始化脚本。普通启动仅自动执行已登记且适用的版本增量；本段所列历史转换仍先核对原版本起点。升级并由运维重启一次后，在管理页修改这些模型路由对新请求即时生效。
 
-QQ 工具包括标签记忆、永劫无间查询、群成员提及、本地工作流和 TTS；内置网页工具仅保留 `read_url`。网页搜索使用单独关联并授权的 MCP 服务及其原生工具。QQ 本地工具链需要启用 `chat_mcp_enabled`，通过会话短期令牌校验权限。
+QQ 专属工具包括标签记忆、永劫无间查询和群成员提及；工作流与语音生成分别由 Comfy 和 GPT-SoVITS 插件提供，QQ 和管理端均可按授权调用。内置网页工具仅保留 `read_url`。网页搜索使用单独关联并授权的 MCP 服务及其原生工具。QQ 本地工具链需要启用 `chat_mcp_enabled`，通过会话短期令牌校验权限。旧 NoneBot 直载入口不自行创建语音资源；需要语音时使用统一宿主并显式启用 `gpt_sovits` 插件。
 
 QQ 文字回复在分段和投递前统一清理空白行：连续换行以及只包含空格或制表符的空行合并为单个换行；保留正常换行和正文缩进。普通对话、工具回复、命令回复和已生成的定时任务正文均遵循此规则。
 
@@ -670,6 +673,8 @@ QQ 插件关闭时，可独立运行 `uv run taobot worker --memory-only` 继续
 
 自动发言在“机器人配置 → 自动回复设置”填写机器人 QQ 号和最多 20 个目标群，开启群近期上下文，保留至少 2 个 AI 并发名额，再启用 `chat_auto_speak_enabled`。`interval` 为定时判断（最短 60 秒），`message` 为合格群消息触发。启用统一自动决策时使用统一模型；否则通过 `chat_auto_speak_decision_backend` 选择决策方式，默认 `laya`。配置保存到所选数据库并热刷新，不增加表结构或要求额外 SQL 升级。
 
+私聊主动问候在同页单独设置 `chat_greeting_frequency`（关闭、低频 1 小时、中频 30 分钟、高频 10 分钟）、发送机器人 `chat_greeting_bot_id` 和主人 `chat_greeting_owner_id`。默认关闭，启用时必须填写两个 QQ 号；首次启动或修改问候配置后，从当时开始计时，重启后重新计时。机器人离线、全局主动行为暂停或入队失败时保留到期状态，恢复后再次尝试。问候沿用普通私聊会话的角色、模型、历史和队列，不开放工具，回复最多 300 字；成功入队后再计算下一轮。配置写入运行配置数据库并热刷新，不涉及表结构和 SQL 迁移。
+
 切换触发方式时，页面同步显示该模式的设置，并保留另一个模式的草稿。定时模式使用 `chat_auto_speak_initial_delay_seconds`（启动等待）和 `chat_auto_speak_interval_seconds`（轮次间隔）；消息模式使用独立的 `chat_auto_speak_message_interval_seconds`，默认 0 表示不限制。消息间隔按群从上次开始决策时计时，静默或失败也消耗间隔；间隔内只记录群聊上下文，不调用决策服务，到期后由下一条合格消息触发检查，不补发定时任务。保存后随运行配置热刷新。
 
 - **Laya**：在“MCP 服务”登记已启用的 `general` 服务，工具白名单包含 `laya_predict`，填写 `chat_auto_speak_mcp_code` 及现有 Laya 决策指令。沿用现有固定选择协议和上下文构造。
@@ -738,7 +743,7 @@ Windows 独立桌面版可执行 `powershell -ExecutionPolicy Bypass -File tools
 ```powershell
 npm --prefix web run build
 uv build
-uv run python tools/check_package.py dist/taobot-0.6.4-py3-none-any.whl
+uv run python tools/check_package.py dist/taobot-0.6.6-py3-none-any.whl
 ```
 
 wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行模块、静态界面和 SQL 资源，并排除凭据、缓存、日志及媒体文件。
@@ -747,7 +752,7 @@ wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行�
 
 ```powershell
 uv venv --python 3.12
-uv pip install "D:\packages\taobot-0.6.4-py3-none-any.whl"
+uv pip install "D:\packages\taobot-0.6.6-py3-none-any.whl"
 .venv\Scripts\taobot.exe --help
 ```
 

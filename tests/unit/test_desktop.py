@@ -114,6 +114,17 @@ def test_startup_timeout_identifies_waiting_stage(tmp_path):
         backend.stop()
 
 
+def test_status_page_uses_static_icon_and_escapes_message():
+    """启动窗口保持静态图标，同时避免把错误文字当作 HTML 渲染。"""
+    from agent_bot.desktop import status_page
+
+    page = status_page("<正在启动>")
+    assert 'alt="taobot"' in page
+    assert 'data:image/x-icon;base64,' in page
+    assert '&lt;正在启动&gt;' in page
+    assert '<正在启动>' not in page
+
+
 def test_desktop_controller_restarts_on_new_port_and_releases_old_process(tmp_path, monkeypatch):
     """真实子进程重启后端并切换端口，旧服务退出且端口持久化。"""
     import socket

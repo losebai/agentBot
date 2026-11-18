@@ -81,7 +81,7 @@ class AgentService:
         return await self.catalog.readiness(agent_code)
 
     async def _prepare(self, request, authority, execution_id, inputs):
-        """先固定并检查能力，再准备凭据和媒体，禁止静默移除未实现的预设工具。"""
+        """固定能力与协议后分离全局指令，再准备角色、凭据和媒体，不扩大工具授权。"""
         with chat_stage("agent_catalog"):
             snapshot = await self.catalog.snapshot(request)
         if (snapshot.agent and set(snapshot.agent.tools) & LEGACY_TOOLS) or any(
@@ -128,10 +128,14 @@ class AgentService:
         model, provider, credential = router.resolved, router.provider, router.credential
         # 全局运行配置是唯一预算来源；旧预设和请求 max_steps 仅保留兼容，不参与执行。
         maximum = self.maximum_tool_calls
+        # 在执行图合并系统前缀前移走全局设定；Agent 人设和任务规则继续进入 input。
         messages = [TurnMessage(
             role=m.role, text=m.content, current_context=m.current_context,
             history_request_id=m.history_request_id,
-        ) for m in request.messages]
+        ) for m in request.messages if not (
+            model.provider.protocol == "openai-responses"
+            and m.role == "system" and m.global_prompt and not m.current_context
+        )]
         if not messages or messages[-1].role != "user":
             messages.append(TurnMessage(role="user", text=request.prompt))
         habits = ''

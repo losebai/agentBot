@@ -107,7 +107,7 @@ def test_fixed_memory_group_system_and_current_are_preserved_when_history_is_rem
 
 @pytest.mark.parametrize("history_turns", [1, 100, 500])
 def test_changing_background_and_sender_preserves_system_and_history_prefix(history_turns):
-    """短长历史均完整进入预算内请求，追加一轮和改变背景不会挤掉原前缀。"""
+    """独立全局设定和 QQ 规则保持固定前缀，追加历史及改变背景不会挤掉原内容。"""
     builder = ChatPromptBuilder(system_prompt="系统规则", max_input_chars=100)
     history = tuple(
         ChatMessage(role=role, content=f"历史-{index}-{role}", history_request_id=f"old-{index}")
@@ -129,15 +129,16 @@ def test_changing_background_and_sender_preserves_system_and_history_prefix(hist
         recent_group_context="成员乙：晚上好", chat_context=second_qq,
     ), second_qq)
 
-    prefix_size = 1 + len(history)
+    prefix_size = 2 + len(history)
     assert first[:prefix_size] == second[:prefix_size]
-    assert tuple(first[1:prefix_size]) == history
-    assert tuple(second[1:prefix_size + len(added)]) == history + added
+    assert first[0].content == "系统规则" and first[1].content == GUARDRAIL
+    assert tuple(first[2:prefix_size]) == history
+    assert tuple(second[2:prefix_size + len(added)]) == history + added
     for messages, memory, group, assistant_count in (
         (first, "旧摘要", "成员甲：早上好", history_turns),
         (second, "新摘要", "成员乙：晚上好", history_turns + 1),
     ):
-        assert len(messages) == assistant_count * 2 + 4
+        assert len(messages) == assistant_count * 2 + 5
         assert memory in messages[-3].content and group in messages[-2].content
         assert all(message.role == "user" for message in messages[-3:])
         # 助手消息均来自已发生的历史，不为背景资料生成虚构确认。
@@ -269,11 +270,25 @@ def test_qq_source_characters_are_reserved_before_trimming_history():
     AgentRequest(prompt="u" * 2000, session_id="s", request_id="r", messages=final)
 
 
-@pytest.mark.parametrize("oversized", ["system", "current"])
+def test_qq_global_prompt_at_message_limit_keeps_separate_source_guardrail():
+    """全局设定独立传递时允许达到原有单条上限，QQ 来源规则不能被合并或丢弃。"""
+    builder = ChatPromptBuilder(system_prompt="s" * 32000, max_input_chars=100)
+    qq = ChatContext(scene="private", senderId="10001")
+    messages = format_qq_context(builder.messages("当前问题", chat_context=qq), qq)
+    assert messages[0].content == "s" * 32000 and messages[0].global_prompt
+    assert messages[1].content == GUARDRAIL and not messages[1].global_prompt
+    TextRequest(model="text", session_id="s", request_id="r", prompt="当前问题", messages=messages)
+    AgentRequest(session_id="s", request_id="r", prompt="当前问题", messages=messages)
+
+
+@pytest.mark.parametrize("oversized", ["task-system", "current"])
 def test_qq_source_cannot_push_fixed_message_over_individual_limit(oversized):
-    """来源包装后固定内容超限应清晰拒绝，不裁切当前提问或信任边界。"""
-    builder = ChatPromptBuilder(system_prompt="s" * 32000 if oversized == "system" else "系统",
-                                max_input_chars=32000)
+    """来源包装后任务规则或当前问题超限应清晰拒绝，不裁切正文或信任边界。"""
+    builder = ChatPromptBuilder(system_prompt="系统", max_input_chars=32000)
     qq = ChatContext(scene="private", senderId="10001", senderName="bai")
     with pytest.raises(PromptTooLongError):
-        builder.messages("u" * 32000 if oversized == "current" else "当前问题", chat_context=qq)
+        builder.messages(
+            "u" * 32000 if oversized == "current" else "当前问题", chat_context=qq,
+            system_messages=(ChatMessage(role="system", content="s" * 32000),)
+            if oversized == "task-system" else None,
+        )

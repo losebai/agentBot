@@ -235,6 +235,18 @@ async def test_model_failure_explanation_cannot_infer_missing_tools_from_isolate
     assert reply.request_id == "failed-desktop"
 
 
+async def test_model_failure_explanation_hides_internal_model_reference():
+    """模型生成的失败说明不能向 QQ 用户泄露目录内部的 model:数字 引用。"""
+    chat = FakeReplyChatService(result="model:60 调用失败，请稍后重试。")
+    composer = LlmReplyComposer(lambda: chat, timeout_seconds_provider=lambda: 2)
+    reply = await composer.compose(ReplyIntent(
+        requestId="failed-model", sessionId="group:100", code="TASK_FAILED",
+        facts=TaskFailedFacts(operation="conversation", error_type="ChatAiUnavailableError"),
+    ))
+    assert reply is not None
+    assert reply.text == "所选模型 调用失败，请稍后重试。"
+
+
 @pytest.mark.parametrize("configured,parent,expected", [(300, 300, 15), (2, 300, 2), (300, 1, 1)])
 async def test_failure_explanation_has_short_inherited_model_budget(configured, parent, expected):
     """说明的短期限传到模型链路，不能覆盖更短的配置或父请求期限。"""

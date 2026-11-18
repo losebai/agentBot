@@ -17,6 +17,38 @@ const snapshot = {
 };
 
 describe('配置编辑', () => {
+  it('主动问候选择频率后只提交编辑的机器人和主人账号', async () => {
+    let submitted: unknown;
+    const fields = [
+      { name: 'chat_greeting_frequency', description: '主动问候频率', kind: 'string', value: 'off',
+        nullable: false, secret_is_set: false, restart_required: false },
+      { name: 'chat_greeting_bot_id', description: '主动问候发送机器人 QQ 号', kind: 'secret', value: null,
+        nullable: true, secret_is_set: false, restart_required: false },
+      { name: 'chat_greeting_owner_id', description: '主动问候主人 QQ 号', kind: 'string', value: null,
+        nullable: true, secret_is_set: false, restart_required: false },
+    ];
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      if (init?.method === 'PATCH') submitted = JSON.parse(init.body);
+      return Response.json({ ...snapshot, fields });
+    }));
+    render(<Settings token="offline-token" />);
+    fireEvent.click(await screen.findByRole('button', { name: '自动回复设置' }));
+    await chooseSelect(screen.getByLabelText('主动问候频率'), '低频（1 小时）');
+    await chooseSelect(screen.getByLabelText('主动问候频率'), '高频（10 分钟）');
+    await chooseSelect(screen.getByLabelText('主动问候频率'), '中频（30 分钟）');
+    fireEvent.change(screen.getByLabelText('主动问候发送机器人 QQ 号'), {
+      target: { value: '90001' },
+    });
+    fireEvent.change(screen.getByLabelText('主动问候主人 QQ 号'), {
+      target: { value: '10001' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(submitted).toEqual({ expected_revision: 1, values: {
+      chat_greeting_frequency: 'medium', chat_greeting_bot_id: '90001',
+      chat_greeting_owner_id: '10001',
+    } }));
+  });
+
   it.each([
     ['chat_memory_enabled', '是否启用会话心智记忆', '是否启用会话自动压缩'],
     ['chat_memory_compression_enabled', '是否启用会话自动压缩', '是否启用会话心智记忆'],
@@ -264,9 +296,9 @@ describe('配置编辑', () => {
     expect(screen.queryByLabelText('温度')).not.toBeInTheDocument();
   });
 
-  it('环境变量覆盖时 OneBot Token 只读脱敏，不生成页面草稿', async () => {
+  it('环境变量覆盖时 数据库密码 只读脱敏，不生成页面草稿', async () => {
     const fields = [
-      { name: 'onebot_v11_access_token', description: 'OneBot Token', kind: 'secret', value: null,
+      { name: 'chat_db_password', description: '数据库密码', kind: 'secret', value: null,
         nullable: false, secret_is_set: true, restart_required: true,
         scope: 'static', read_only: true },
       { name: 'chat_session_secret', description: '会话密钥', kind: 'secret', value: null,
@@ -275,28 +307,24 @@ describe('配置编辑', () => {
     ];
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...snapshot, fields })));
     render(<Settings token="offline-token" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'QQ' }));
-    const control = await screen.findByLabelText('OneBot Token');
+    fireEvent.click(await screen.findByRole('button', { name: '基础设置' }));
+    const control = await screen.findByLabelText('数据库密码');
     expect(control).toBeDisabled();
     expect(control).toHaveValue('');
-    expect(screen.getByText(/当前字段由启动环境覆盖/)).toHaveTextContent('与 NapCat Token 保持一致');
-    expect(screen.getByText('重启生效')).toBeInTheDocument();
-    expect(screen.queryByLabelText('会话密钥')).not.toBeInTheDocument();
+    expect(screen.getAllByText(/此字段由启动环境提供/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('重启生效').length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: '基础设置' }));
     expect(await screen.findByLabelText('会话密钥')).toBeDisabled();
   });
 
-  it('静态端口、Token 与动态草稿一起提交版本，静态密钥留空保留原值', async () => {
+  it('静态端口、数据库密码与动态草稿一起提交版本，静态密钥留空保留原值', async () => {
     let submitted: unknown;
     const fields = [...snapshot.fields,
-      { name: 'onebot_v11_access_token', description: 'OneBot Token', kind: 'secret', value: null,
+      { name: 'chat_db_password', description: '数据库密码', kind: 'secret', value: null,
         nullable: false, secret_is_set: true, restart_required: true,
         scope: 'static', read_only: false },
       { name: 'chat_session_secret', description: '会话密钥', kind: 'secret', value: null,
-        nullable: false, secret_is_set: true, restart_required: true,
-        scope: 'static', read_only: false },
-      { name: 'chat_db_password', description: '数据库密码', kind: 'secret', value: null,
         nullable: false, secret_is_set: true, restart_required: true,
         scope: 'static', read_only: false },
       { name: 'port', description: '监听端口', kind: 'number', value: 8080,
@@ -306,7 +334,7 @@ describe('配置编辑', () => {
       if (init?.method === 'PATCH') {
         submitted = JSON.parse(init.body);
         return Response.json({ ...snapshot, fields, database_revision: 2,
-          startup_revision: 'startup-file-two', restart_required_fields: ['onebot_v11_access_token', 'port'] });
+          startup_revision: 'startup-file-two', restart_required_fields: ['chat_db_password', 'port'] });
       }
       return Response.json({ ...snapshot, fields });
     }));
@@ -320,16 +348,15 @@ describe('配置编辑', () => {
     fireEvent.change(screen.getByLabelText('监听端口'), { target: { value: '9090' } });
     fireEvent.click(screen.getByRole('button', { name: 'LLM设置' }));
     fireEvent.change(screen.getByLabelText('温度'), { target: { value: '0.4' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'QQ' }));
-    const control = screen.getByLabelText('OneBot Token');
+    fireEvent.click(await screen.findByRole('button', { name: '基础设置' }));
+    const control = screen.getByLabelText('数据库密码');
     expect(control).toBeEnabled();
     expect(control).toHaveValue('');
-    expect(screen.getByText(/静态启动配置/)).toHaveTextContent('服务→重启后端');
     fireEvent.change(control, { target: { value: 'new-static-token-at-least-thirty-two-characters' } });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1, startup_revision: 'startup-file-one',
-      values: { chat_llm_temperature: 0.4, onebot_v11_access_token: 'new-static-token-at-least-thirty-two-characters', port: 9090 } }));
-    expect(await screen.findByText('需要重启：onebot_v11_access_token, port')).toBeInTheDocument();
+      values: { chat_llm_temperature: 0.4, chat_db_password: 'new-static-token-at-least-thirty-two-characters', port: 9090 } }));
+    expect(await screen.findByText('需要重启：chat_db_password, port')).toBeInTheDocument();
     expect(control).toHaveValue('');
   });
 
@@ -354,15 +381,15 @@ describe('配置编辑', () => {
 
   it('可空静态密钥手动留空保留，明确清除才提交 null 和启动文件版本', async () => {
     let submitted: unknown;
-    const fields = [{ name: 'onebot_v11_secret', description: 'OneBot 签名密钥', kind: 'secret', value: null,
+    const fields = [{ name: 'optional_startup_secret', description: '可空启动密钥', kind: 'secret', value: null,
       nullable: true, secret_is_set: true, restart_required: true, scope: 'static', read_only: false }];
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
       if (init?.method === 'PATCH') submitted = JSON.parse(init.body);
       return Response.json({ ...snapshot, fields });
     }));
     render(<Settings token="offline-token" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'QQ' }));
-    const control = await screen.findByLabelText('OneBot 签名密钥');
+    fireEvent.click(await screen.findByRole('button', { name: '基础设置' }));
+    const control = await screen.findByLabelText('可空启动密钥');
     expect(control).toBeEnabled();
     fireEvent.change(control, { target: { value: 'temporary-signature-secret' } });
     fireEvent.change(control, { target: { value: '' } });
@@ -372,13 +399,13 @@ describe('配置编辑', () => {
     expect(screen.getByText(/已标记清除此密钥/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1,
-      startup_revision: 'startup-file-one', values: { onebot_v11_secret: null } }));
+      startup_revision: 'startup-file-one', values: { optional_startup_secret: null } }));
   });
 
-  it('清空可编辑静态 Token 后移除该草稿，保存其他修改不发送启动文件版本', async () => {
+  it('清空可编辑数据库密码后移除该草稿，保存其他修改不发送启动文件版本', async () => {
     let submitted: unknown;
     const fields = [...snapshot.fields,
-      { name: 'onebot_v11_access_token', description: 'OneBot Token', kind: 'secret', value: null,
+      { name: 'chat_db_password', description: '数据库密码', kind: 'secret', value: null,
         nullable: false, secret_is_set: true, restart_required: true,
         scope: 'static', read_only: false }];
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
@@ -386,8 +413,8 @@ describe('配置编辑', () => {
       return Response.json({ ...snapshot, fields });
     }));
     render(<Settings token="offline-token" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'QQ' }));
-    const control = await screen.findByLabelText('OneBot Token');
+    fireEvent.click(await screen.findByRole('button', { name: '基础设置' }));
+    const control = await screen.findByLabelText('数据库密码');
     expect(control).toBeEnabled();
     fireEvent.change(control, { target: { value: 'temporary-static-token' } });
     expect(screen.getByRole('button', { name: '保存修改' })).toBeEnabled();
@@ -395,17 +422,17 @@ describe('配置编辑', () => {
     expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'LLM设置' }));
     fireEvent.change(screen.getByLabelText('温度'), { target: { value: '0.4' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'QQ' }));
-    fireEvent.change(screen.getByLabelText('OneBot Token'), { target: { value: 'temporary-static-token' } });
-    fireEvent.change(screen.getByLabelText('OneBot Token'), { target: { value: '' } });
+    fireEvent.click(await screen.findByRole('button', { name: '基础设置' }));
+    fireEvent.change(screen.getByLabelText('数据库密码'), { target: { value: 'temporary-static-token' } });
+    fireEvent.change(screen.getByLabelText('数据库密码'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1, values: { chat_llm_temperature: 0.4 } }));
   });
 
-  it('静态 Token 不创建或提交网页草稿，跨分类保存保留其他修改', async () => {
+  it('只读数据库密码不创建或提交网页草稿，跨分类保存保留其他修改', async () => {
     let submitted: unknown;
     const fields = [...snapshot.fields,
-      { name: 'onebot_v11_access_token', description: 'OneBot Token', kind: 'secret', value: null,
+      { name: 'chat_db_password', description: '数据库密码', kind: 'secret', value: null,
         nullable: false, secret_is_set: true, restart_required: true,
         scope: 'static', read_only: true }];
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
@@ -413,8 +440,8 @@ describe('配置编辑', () => {
       return Response.json({ ...snapshot, fields });
     }));
     render(<Settings token="offline-token" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'QQ' }));
-    const control = await screen.findByLabelText('OneBot Token');
+    fireEvent.click(await screen.findByRole('button', { name: '基础设置' }));
+    const control = await screen.findByLabelText('数据库密码');
     expect(control).toBeDisabled();
     // 即使人为触发表单事件，只读权限也不能生成 Token 草稿。
     fireEvent.change(control, { target: { value: 'temporary-token' } });
@@ -422,11 +449,11 @@ describe('配置编辑', () => {
     expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'LLM设置' }));
     fireEvent.change(await screen.findByLabelText('温度'), { target: { value: '0.4' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'QQ' }));
-    expect(screen.getByLabelText('OneBot Token')).toHaveValue('');
-    // Token 的只读事件不影响已经编辑的其他分类草稿。
-    fireEvent.change(screen.getByLabelText('OneBot Token'), { target: { value: 'temporary-token' } });
-    fireEvent.change(screen.getByLabelText('OneBot Token'), { target: { value: '' } });
+    fireEvent.click(await screen.findByRole('button', { name: '基础设置' }));
+    expect(screen.getByLabelText('数据库密码')).toHaveValue('');
+    // 只读秘密的事件不影响已经编辑的其他分类草稿。
+    fireEvent.change(screen.getByLabelText('数据库密码'), { target: { value: 'temporary-token' } });
+    fireEvent.change(screen.getByLabelText('数据库密码'), { target: { value: '' } });
     expect(screen.getByRole('button', { name: '保存修改' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1,
@@ -574,6 +601,24 @@ describe('配置编辑', () => {
       values: { chat_llm_temperature: 0.4 } }));
     expect(await screen.findByText(/数据库版本 2/)).toBeInTheDocument();
     expect(screen.getByText(/需要重启：port/)).toBeInTheDocument();
+  });
+
+  it('QQ 通用表单不再展示全局 OneBot 地址或密钥', async () => {
+    const fields = [
+      ...['onebot_v11_access_token', 'onebot_v11_secret', 'onebot_v11_ws_urls',
+        'onebot_v11_api_roots', 'onebot_v11_accounts', 'onebot_v11_account_tokens'].map(name => ({
+        name, description: name, kind: 'string', value: '', nullable: false,
+        secret_is_set: false, restart_required: true,
+      })),
+      { name: 'nickname', description: '机器人名称', kind: 'json', value: ['桃桃'],
+        nullable: false, secret_is_set: false, restart_required: false },
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...snapshot, fields })));
+    render(<Settings token="offline-token" categoryKeys={['qq']} />);
+    expect(await screen.findByLabelText('机器人名称')).toHaveValue('桃桃');
+    for (const field of fields.slice(0, -1)) {
+      expect(screen.queryByLabelText(field.description)).not.toBeInTheDocument();
+    }
   });
 
   it('版本冲突后保留编辑内容并提示重新加载', async () => {

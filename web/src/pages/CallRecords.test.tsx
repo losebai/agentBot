@@ -25,6 +25,22 @@ it('原调用详情单独展示知识判断结果和知识编号', async () => {
     '知识收录判断：已收录 · 知识 #42 · 包含可复用知识')).toBeVisible());
 });
 
+it('模型准备失败时列表和详情不展示内部 model:60 引用', async () => {
+  const failed = { ...record, status: 'failed', model: 'model:60',
+    request_context: { model: 'model:60' }, data: { configured_model: 'model:60' } };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? { total: 1 } : String(url).includes('?')
+      ? { items: [failed], next_cursor: null } : failed)));
+  render(<CallRecords token="offline" />);
+  const button = await screen.findByRole('button', { name: '查看详情' });
+  expect(within(button.closest('tr')!).getByText('所选模型')).toBeVisible();
+  fireEvent.click(button);
+  const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
+  fireEvent.click(dialog.getByText('请求上下文'));
+  await waitFor(() => expect(dialog.getByText(/所选模型/)).toBeVisible());
+  expect(dialog.queryByText(/model:60/)).not.toBeInTheDocument();
+});
+
 it.each(['conversation', 'system'] as const)('%s 列表和详情显示 Token 用量，缓存率按已上报的输入计算', async category => {
   vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
     ? { total: 1 } : String(url).includes('?') ? { items: [record], next_cursor: null } : record)));

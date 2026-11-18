@@ -16,30 +16,33 @@ const builtinTools = [
   ['ls', '目录浏览（仅管理员/主人）'], ['bash', '终端命令（仅管理员/主人）'],
   ['knowledge_search', '知识库检索'],
   ['material_search', '素材查询'], ['material_get', '素材读取'],
-  ['sticker_search', '表情包检索'], ['sticker_send', '表情包发送'],
-  ['memory', '标签记忆（QQ）'], ['naraka_query', '永劫无间查询（QQ）'],
+  ['memory', '标签记忆'], ['naraka_query', '永劫无间查询（QQ）'],
   ['bot_config_get', '查询机器人配置（QQ）'],
   ['bot_config_update', '修改机器人配置（仅主人）'],
   ['naraka_search', '永劫无间搜索（QQ）'], ['mention_member', '群成员 @（QQ）'],
   ['file_send', '发送文件（QQ）'],
   ['image_generate', '模型直接生图'],
   ['local_workflow_list', '工作流列表'], ['local_workflow_generate_image', '工作流生图'], ['local_workflow_generate_video', '工作流生视频'],
-  ['local_workflow_tasks', '绘图任务列表（QQ）'], ['local_workflow_cancel', '取消绘图任务（QQ）'],
-  ['tts_generate', '语音生成'], ['job', '后台任务（QQ）'],
+  ['local_workflow_tasks', '绘图任务列表'], ['local_workflow_cancel', '取消绘图任务'],
+  ['tts_generate', 'GPT-SoVITS 语音生成'], ['job', '后台任务'],
 ];
 
-// 共享媒体与知识工具由公共核心提供；平台专属工具须等所属插件启动。
+// 插件工具按实际运行状态展示，语音生成独立归属 GPT-SoVITS，不依赖 QQ。
 const pluginTools: Record<string, string> = {
   bilibili_login_status: 'bilibili', bilibili_get_my_videos: 'bilibili', bilibili_get_comments: 'bilibili',
   bilibili_reply_comment: 'bilibili', bilibili_publish_video: 'bilibili',
   bilibili_publish_dynamic: 'bilibili',
-  // 图库工具只由已启动的表情包插件提供，停用时保留已有选择。
+  // 历史表情工具配置只保留展示；QQ 表情选择现由系统决策调用。
   sticker_search: 'stickers', sticker_send: 'stickers',
-  memory: 'qqbot', naraka_query: 'qqbot', naraka_search: 'qqbot', mention_member: 'qqbot',
+  tts_generate: 'gpt_sovits',
+  naraka_query: 'qqbot', naraka_search: 'qqbot', mention_member: 'qqbot',
   file_send: 'qqbot',
   // 配置工具的可见性随 QQ 插件运行，查询面向 QQ 用户，修改还须服务端校验主人身份。
   bot_config_get: 'qqbot', bot_config_update: 'qqbot',
-  local_workflow_tasks: 'qqbot', local_workflow_cancel: 'qqbot', job: 'qqbot',
+  // 工作流列表、生成和任务管理都属于 Comfy 插件，QQ 停用不应影响其配置可见性。
+  local_workflow_list: 'comfy', local_workflow_generate_image: 'comfy',
+  local_workflow_generate_video: 'comfy', local_workflow_tasks: 'comfy',
+  local_workflow_cancel: 'comfy',
 };
 
 /** 平台工具随插件实际运行状态展示，已有配置在停用期间保留。 */
@@ -107,7 +110,7 @@ export function AgentToolSelects({ token, tools, mcpIds, onToolsChange, onMcpsCh
         onToolsChange([...tools.filter(name => !toolVisible(name)), ...next]);
       }} />
     {tools.some(name => !toolVisible(name)) && <p>未运行插件的工具配置已保留，插件启动后显示。</p>}
-    <p>此处选择内置工具，QQ 工具仍需当前会话授权。已关联远程服务的工具自动可用，无需在此逐个选择；具体范围由远程服务白名单决定。</p>
+    <p>此处选择内置工具，平台专属 QQ 工具仍需当前会话授权。已关联远程服务的工具自动可用，无需在此逐个选择；具体范围由远程服务白名单决定。</p>
     {selected.some(server => server.allowed_tools.includes('*')) && <p>白名单为 * 时自动使用服务返回的全部工具。</p>}
   </>;
 }

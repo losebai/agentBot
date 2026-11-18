@@ -1,4 +1,4 @@
-"""按调用入口求配置能力与授权的交集，区分 QQ 专属及共享媒体工具。"""
+"""按调用入口求配置能力与授权的交集，区分 QQ 交互与本地内置能力。"""
 
 from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.schema import ToolSchema
@@ -17,17 +17,38 @@ QQ_ONLY_TOOLS = frozenset(
         "file_send",
         "bot_config_get",
         "bot_config_update",
-        "memory",
         "naraka_query",
         "naraka_search",
         "mention_member",
-        "local_workflow_tasks",
-        "local_workflow_cancel",
-        "job",
     }
 )
 MEDIA_TOOLS = ADMIN_MEDIA_TOOLS | {"local_workflow_tasks", "local_workflow_cancel"}
-CHAT_TOOLS = (QQ_ONLY_TOOLS - {"job"}) | ADMIN_MEDIA_TOOLS
+# Chat MCP 仍是 QQ 会话的承载协议；这不改变工具在 Agent 中属于 builtin 的来源分类。
+# Job 由本地 JobTools 直接绑定，不通过 ChatToolBridge 暴露。
+BUILTIN_TOOLS = frozenset(
+    {
+        "memory",
+        "image_generate",
+        "local_workflow_list",
+        "local_workflow_generate_image",
+        "local_workflow_generate_video",
+        "local_workflow_tasks",
+        "local_workflow_cancel",
+        "tts_generate",
+        "job",
+    }
+)
+# 工作流插件边界统一使用该集合，避免列表、生成和任务管理漏掉任一入口。
+WORKFLOW_TOOLS = frozenset(
+    {
+        "local_workflow_list",
+        "local_workflow_generate_image",
+        "local_workflow_generate_video",
+        "local_workflow_tasks",
+        "local_workflow_cancel",
+    }
+)
+CHAT_TOOLS = QQ_ONLY_TOOLS | (BUILTIN_TOOLS - {"job"})
 LEGACY_TOOLS = frozenset({"soloncode"})
 
 
@@ -35,13 +56,19 @@ class ToolPolicy:
     """根据入口、请求和配置快照收紧工具授权，禁止跨入口使用能力。"""
     @staticmethod
     def select(*, configured, requested, authority, available):
-        """管理端仅排除 QQ 专属工具，共享媒体仍须显式授权。"""
+        """管理端排除 QQ 桥接工具，共享内置能力仍须显式授权。"""
         by_name = {item.name: item for item in available}
         if len(by_name) != len(available):
             raise AgentError("AGENT_TOOL_NAME_CONFLICT", status_code=409)
         allowed = set(configured) & set(authority.allowed_tools)
         if authority.entry == "admin":
             allowed -= QQ_ONLY_TOOLS
+            # ChatToolBridge 代表带令牌的 QQ 会话；管理端不能因为工具名相同
+            # 而伪造该会话。真正的本地适配器使用 builtin/media 来源。
+            allowed -= {
+                name for name in allowed
+                if by_name.get(name) is not None and by_name[name].source == "chat"
+            }
         selected = allowed if requested is None else set(requested)
         if not selected <= allowed:
             raise AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)

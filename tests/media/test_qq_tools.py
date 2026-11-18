@@ -17,7 +17,10 @@ from agent_bot.services.tool_sessions import ToolSessionStore
 async def test_media_schema_and_revoked_qq_token(monkeypatch: pytest.MonkeyPatch):
     """本地 schema 保留参数校验，撤销会话返回过期错误且不执行媒体工具。"""
     store = ToolSessionStore(ttl_seconds=30, max_sessions=2)
-    names = frozenset({"local_workflow_generate_image", "tts_generate", "local_workflow_cancel"})
+    names = frozenset({
+        "memory", "local_workflow_generate_image", "tts_generate", "local_workflow_cancel",
+        "file_send",
+    })
     token = await store.create(ChatToolContext(session_id="g", user_id="u", allowed_tools=names))
     server = ChatMcpServer(
         store=store, registry=build_chat_tool_registry(), allowed_hosts=["localhost:*"]
@@ -30,6 +33,10 @@ async def test_media_schema_and_revoked_qq_token(monkeypatch: pytest.MonkeyPatch
     )
     definitions = await bridge.list_tools(authority)
     assert {tool.name for tool in definitions} == names
+    assert {tool.name for tool in definitions if tool.source == "builtin"} == {
+        "memory", "local_workflow_generate_image", "local_workflow_cancel", "tts_generate",
+    }
+    assert {tool.name for tool in definitions if tool.source == "chat"} == {"file_send"}
     for tool in definitions:
         ToolSchema.validate_definition(tool)
     with pytest.raises(AgentError, match="AGENT_TOOL_ARGUMENTS_INVALID"):

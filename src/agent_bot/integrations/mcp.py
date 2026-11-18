@@ -17,6 +17,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
+from agent_bot.agent.tools.policy import WORKFLOW_TOOLS
 from agent_bot.services.chat_tools import ChatToolError, ChatToolRegistry
 from agent_bot.services.request_deadline import request_deadline
 from agent_bot.services.tool_sessions import ToolSessionExpiredError, ToolSessionStore
@@ -93,6 +94,8 @@ class ChatMcpServer:
         context = await self._store.resolve(token)
         context.ensure_active()
         definitions = self._registry.list_tools(context.allowed_tools)
+        if not context.workflow_plugin_enabled:
+            definitions = [item for item in definitions if item.name not in WORKFLOW_TOOLS]
         return mcp_types.ListToolsResult(
             tools=[
                 mcp_types.Tool(

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 from agent_bot.agent.tools.chat import ChatToolBridge
 from agent_bot.ai.auto_speak import AutoSpeakDecisionService
@@ -12,7 +11,7 @@ from agent_bot.ai.auto_speak_records import AutoSpeakRecords
 from agent_bot.ai.llm_auto_speak import LlmAutoSpeakDecisionService
 from agent_bot.ai.routing import RoutedModelGuard, RoutingAiClient
 from agent_bot.config import RuntimeConfig
-from agent_bot.core.runtime import CoreRuntimeState, build_core_state
+from agent_bot.core.runtime import CoreRuntimeState, build_core_state, close_core_state
 from agent_bot.database_pool import MySqlConnectionPool
 from agent_bot.integrations.comfy import ComfyClient
 from agent_bot.integrations.naraka import NarakaClient
@@ -43,10 +42,6 @@ from agent_bot.state import AccessPolicy, MessageCounter
 
 ChatServiceFactory = Callable[..., ChatService]
 
-if TYPE_CHECKING:
-    from agent_bot.integrations.gpt_sovits import GptSoVitsClient
-
-
 @dataclass(frozen=True, slots=True, repr=False)
 class RuntimeState:
     """一次完整且可原子替换的插件运行时快照。"""
@@ -66,7 +61,6 @@ class RuntimeState:
     naraka_service: NarakaQueryService | None
     comfy_client: ComfyClient | None
     workflow_service: WorkflowExecutionService | None
-    tts_client: GptSoVitsClient | None
     core_state: CoreRuntimeState
     owns_core: bool
 
@@ -107,21 +101,21 @@ def build_runtime_state(
     if core_state is None:
         # 直接加载旧 NoneBot 入口时显式构造兼容资源；正式宿主始终提供公共快照。
         from agent_bot.plugins.comfy.plugin import ComfyResources
-        from agent_bot.plugins.gpt_sovits.plugin import GptSoVitsResources
 
         comfy_resources = ComfyResources(
             config, WorkflowStore(database, connect=database_pool.connect),
-        ) if config.chat_local_workflow_enabled else None
-        # 旧 NoneBot 直载入口没有统一插件管理器，仍显式创建兼容的语音资源。
-        gpt_sovits_resources = GptSoVitsResources(config)
+        ) if (
+            "comfy" in config.app_enabled_plugins
+            and config.chat_local_workflow_enabled
+        ) else None
+        # GPT-SoVITS 必须通过所属插件启用，QQ 直载入口不代建语音资源。
         core_state = build_core_state(
             config, database=database, database_pool=database_pool,
             media_resources=media_resources, chat_bridge=chat_tool_bridge,
-            comfy_resources=comfy_resources, gpt_sovits_resources=gpt_sovits_resources,
+            comfy_resources=comfy_resources,
         )
     ai_client, model_guard = core_state.ai_client, core_state.model_guard
     comfy_client, workflow_service = core_state.comfy_client, core_state.workflow_service
-    tts_client = core_state.tts_client
     agent_catalog, mcp_connector = core_state.agent_catalog, core_state.mcp_connector
     model_router = AgentContentModelRouter(
         agent_catalog, config.chat_python_agent_code, config.chat_tts_model,
@@ -270,7 +264,6 @@ def build_runtime_state(
         naraka_service=naraka_service,
         comfy_client=comfy_client,
         workflow_service=workflow_service,
-        tts_client=tts_client,
         core_state=core_state,
         owns_core=owns_core,
     )
@@ -297,15 +290,11 @@ def effective_runtime_config(
 
 
 async def close_runtime_state(state: RuntimeState) -> None:
-    """QQ 自持客户端独立释放；兼容入口同时归还自建公共快照的 MCP 缓存。"""
+    """QQ 只释放渠道资源；旧直载入口把自建公共快照交回公共释放逻辑。"""
     from agent_bot.core.application import close_actions
 
     await close_actions([
         state.chat_service.aclose,
-        *([state.ai_client.aclose] if state.owns_core else []),
-        *([state.core_state.mcp_connector.aclose] if state.owns_core else []),
         *([state.naraka_client.aclose] if state.naraka_client is not None else []),
-        *([state.core_state.comfy_resources.aclose]
-          if state.owns_core and state.core_state.comfy_resources is not None else []),
-        *([state.tts_client.aclose] if state.owns_core and state.tts_client is not None else []),
+        *([lambda: close_core_state(state.core_state)] if state.owns_core else []),
     ])

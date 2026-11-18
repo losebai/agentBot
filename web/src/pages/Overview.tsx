@@ -4,11 +4,25 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClient, errorMessage } from '../api';
 import type { BotInfo, NapCatStatus as NapCatObservation, ServiceStatus } from '../types';
 import { NapCatStatus } from '../components/NapCatStatus';
+import { restartNotice } from '../restartFields';
+import { displayModel } from '../model-display';
 
 /** 归档按北京时间计日，浏览器所在时区不能改变今日统计的边界。 */
 function todayRange() {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
   return { start_date: today, end_date: today };
+}
+
+/** 状态接口仅返回固定故障码；未知码仍显示通用提示，避免误报具体依赖。 */
+function readinessMessage(issue?: string | null) {
+  switch (issue) {
+    case 'QUEUE_STORAGE_UNAVAILABLE': return '持久队列存储不可用，请检查队列后端和服务日志。';
+    case 'TEXT_QUEUE_CONSUMER_STOPPED': return 'QQ 文本队列消费者已停止，请查看服务日志并重启后端。';
+    case 'IMAGE_QUEUE_CONSUMER_STOPPED': return 'QQ 图片队列消费者已停止，请查看服务日志并重启后端。';
+    case 'CORE_NOT_READY': return '应用运行时尚未就绪。';
+    case 'PLUGIN_NOT_READY': return '已启用插件尚未就绪，请检查服务日志。';
+    default: return '请检查后端就绪探针及服务日志。';
+  }
 }
 
 /** 展示区间用量和记忆召回，以及当前有效记忆和实时服务状态。 */
@@ -88,13 +102,13 @@ export function Overview({ token }: { token: string }) {
         </div>
       </section>
       <div className="metrics-grid">
-        <div className="metric"><span>服务状态</span><strong className={status.ready ? 'healthy' : 'waiting'}>{status.ready ? '就绪' : '依赖异常'}</strong><p>数据库与持久队列</p></div>
+        <div className="metric"><span>服务状态</span><strong className={status.ready ? 'healthy' : 'waiting'}>{status.ready ? '就绪' : '依赖异常'}</strong><p>{status.ready ? '数据库与持久队列' : readinessMessage(status.readiness_issue)}</p></div>
         <div className="metric"><span>在线机器人</span><strong>{status.bot_count}<small> 个</small></strong><p>当前 OneBot 连接</p></div>
         <div className="metric"><span>保存版本</span><strong>{status.database_revision}</strong><p>数据库配置</p></div>
         <div className="metric"><span>应用版本</span><strong>{status.applied_revision}</strong><p>当前运行时</p></div>
       </div>
-      {status.restart_required_fields.length > 0 && <Alert className="notice" showIcon type="warning" message={`以下设置需要重启：${status.restart_required_fields.join(', ')}`} />}
-      <section className="panel capability-summary"><strong>AI 能力</strong><Tag>普通对话</Tag><Tag>Agent</Tag><Tag>媒体</Tag>{status.python_media&&<span>媒体存储：{status.python_media.code||(status.python_media.storage_available?'已就绪':'未就绪')}</span>}{status.python_ai && <span>Python 配置：{status.python_ai.code || (status.python_ai.initialized?'已初始化':'未初始化')} · 模型 {status.configured_model}</span>}{status.python_agent && <span>Agent 目录：{status.python_agent.code || (status.python_agent.initialized?'已初始化':'未初始化')} · 预设 {status.configured_agent || '未选择角色'}</span>}<Tag color={status.job_enabled?'green':'default'}>Job：{status.job_enabled?'已启用':'关闭'}</Tag><Tag color={status.auto_speak_enabled?'green':'default'}>自动发言：{status.auto_speak_enabled?'已启用':'关闭'}</Tag></section>
+      {status.restart_required_fields.length > 0 && <Alert className="notice" showIcon type="warning" message={restartNotice(status.restart_required_fields)} />}
+      <section className="panel capability-summary"><strong>AI 能力</strong><Tag>普通对话</Tag><Tag>Agent</Tag><Tag>媒体</Tag>{status.python_media&&<span>媒体存储：{status.python_media.code||(status.python_media.storage_available?'已就绪':'未就绪')}</span>}{status.python_ai && <span>Python 配置：{status.python_ai.code || (status.python_ai.initialized?'已初始化':'未初始化')} · 模型 {displayModel(status.configured_model)}</span>}{status.python_agent && <span>Agent 目录：{status.python_agent.code || (status.python_agent.initialized?'已初始化':'未初始化')} · 预设 {status.configured_agent || '未选择角色'}</span>}<Tag color={status.job_enabled?'green':'default'}>Job：{status.job_enabled?'已启用':'关闭'}</Tag><Tag color={status.auto_speak_enabled?'green':'default'}>自动发言：{status.auto_speak_enabled?'已启用':'关闭'}</Tag></section>
       <NapCatStatus status={napcat} botCount={bots.length} error={napcatError} />
       <div className="overview-grid"><section className="panel"><div className="panel-header"><h2>机器人连接</h2><Tag>{bots.length} 个在线</Tag></div>
         {!bots.length ? <div className="empty-connections"><div className="connection-symbol">○</div><h3>等待机器人连接</h3><p>在 NapCat 中配置反向 WebSocket，连接此服务的<br /><code>/onebot/v11/ws</code>。</p></div>

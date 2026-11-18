@@ -81,13 +81,18 @@ class AdminMediaTools:
 
     @property
     def allowed_tools(self):
-        """直接模型生图与 Comfy 独立授权，关闭的能力不向模型宣传。"""
+        """语音跟随 GPT-SoVITS 插件，生图与工作流分别按自身能力授权。"""
         if self.resources is not None and not self.resources.readiness.storage_available:
             return frozenset()
         names = set()
         if self.image_service is not None and self.config.chat_image_generation_enabled:
             names.add("image_generate")
-        if self.config.chat_local_workflow_enabled and self.workflow is not None:
+        enabled_plugins = getattr(self.config, "app_enabled_plugins", None)
+        if (
+            (enabled_plugins is None or "comfy" in enabled_plugins)
+            and self.config.chat_local_workflow_enabled
+            and self.workflow is not None
+        ):
             names.update(
                 {
                     "local_workflow_list",
@@ -95,7 +100,9 @@ class AdminMediaTools:
                     "local_workflow_generate_video",
                 }
             )
-        if self.config.chat_tts_enabled and self.tts is not None:
+        # 正式宿主借用插件服务；直接装配媒体适配器的调用方也可注入生成接口。
+        tts_available = bool(getattr(self.tts, "available", self.tts is not None))
+        if self.config.chat_tts_enabled and tts_available:
             names.add("tts_generate")
         return frozenset(names)
 

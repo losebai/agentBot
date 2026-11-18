@@ -32,6 +32,17 @@ def test_skill_dependencies_never_grant_tools():
     assert failure.value.code == "AGENT_TOOL_UNAUTHORIZED"
 
 
+def test_local_builtin_tools_are_not_classified_as_qq_only():
+    """本地标签记忆等工具不因管理入口而被 QQ 专属集合误删。"""
+    local = definition().model_copy(update={"source": "builtin"})
+    selected = ToolPolicy.select(
+        configured=("memory",), requested=("memory",),
+        authority=ExecutionAuthority(entry="admin", allowed_tools=("memory",)),
+        available=(local,),
+    )
+    assert [tool.name for tool in selected] == ["memory"]
+
+
 def test_empty_selection_disables_tools():
     assert (
         ToolPolicy.select(

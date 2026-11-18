@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 async def run_cycle(settings: SettingsStore, service: JobService) -> float:
-    """领取前刷新开关、预算与全局指令；暂停不影响已在途调用的结果记录。"""
+    """领取前刷新开关、预算与全局指令；任务独立保留创建时的 Agent 人设。"""
     stored = await finish_database_write(settings.load)
     if stored.config.chat_job_enabled and not stored.config.chat_active_actions_paused:
         # 独立Job入口与桌面共用来源队列，每轮热更新收录授权，不沿用启动时开关。
@@ -48,7 +48,7 @@ async def run_cycle(settings: SettingsStore, service: JobService) -> float:
 
 
 async def serve(*, once: bool = False, inspect_id: str | None = None) -> None:
-    """按数据库配置装配文本模型与全局指令，退出时关闭模型并释放连接池。"""
+    """装配全局指令和文本模型；任务人设来自快照，退出时释放客户端与连接池。"""
     params = database_params(load_bootstrap_config())
     stored = await finish_database_write(load_startup_settings)
     pool = create_database_pool(params)

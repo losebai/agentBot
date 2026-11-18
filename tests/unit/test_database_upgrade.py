@@ -159,7 +159,7 @@ def test_sqlite_failure_rolls_back_ddl_and_preserves_old_version(legacy_database
     from agent_bot.database_upgrade import MIGRATIONS
 
     upgrade_database(legacy_database, read_resource=resource)
-    bad = Migration("0.6.4", "broken-test", "bad.sql", "bad.sql")
+    bad = Migration("0.6.6", "broken-test", "bad.sql", "bad.sql")
 
     def read(name):
         """以真实 SQL 执行中途失败，不通过 mock 假装回滚。"""
@@ -173,7 +173,7 @@ def test_sqlite_failure_rolls_back_ddl_and_preserves_old_version(legacy_database
         upgrade_database(
             legacy_database,
             read_resource=read,
-            target_version="0.6.4",
+            target_version="0.6.6",
             migrations=(*MIGRATIONS, bad),
         )
     assert query(legacy_database, "SELECT version FROM agent_bot_schema_version") == [
@@ -248,21 +248,22 @@ def test_recorded_old_version_can_add_structure_required_by_new_version(legacy_d
     """已记录版本的旧结构要先执行增量，再核对当前完整结构。"""
     from agent_bot.database_upgrade import MIGRATIONS
 
-    upgrade_database(legacy_database, read_resource=resource)
+    upgrade_database(legacy_database, target_version="0.6.4", migrations=MIGRATIONS,
+                     read_resource=resource)
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
         creation = connection.execute(
             "SELECT sql FROM sqlite_master WHERE name='chat_workflow'"
         ).fetchone()[0]
         connection.execute("DROP TABLE chat_workflow")
-    next_step = Migration("0.6.4", "new-workflow-table", "workflow.sql", "workflow.sql")
+    next_step = Migration("0.6.6", "new-workflow-table", "workflow.sql", "workflow.sql")
     result = upgrade_database(
         legacy_database,
-        target_version="0.6.4",
+        target_version="0.6.6",
         migrations=(*MIGRATIONS, next_step),
         read_resource=lambda name: creation if name == "workflow.sql" else resource(name),
     )
     assert result.applied == ("new-workflow-table",)
-    assert result.current_version == "0.6.4"
+    assert result.current_version == "0.6.6"
 
 
 def test_sql_splitter_preserves_quoted_semicolons_and_comment_markers():

@@ -42,7 +42,7 @@ class ChatPromptBuilder:
         max_input_chars: int,
         max_context_chars: int = DEFAULT_CONTEXT_MAX_CHARS,
     ) -> None:
-        """注入输入与总上下文预算；机器人提示词留空时不注入系统消息。"""
+        """注入输入与总预算并标记全局提示词来源；留空时不注入系统消息。"""
 
         if max_input_chars <= 0:
             raise ValueError("max input characters must be positive")
@@ -52,7 +52,7 @@ class ChatPromptBuilder:
         normalized_system_prompt = system_prompt.strip()
         self._max_input_chars = max_input_chars
         self._system_messages = (
-            (ChatMessage(role="system", content=normalized_system_prompt),)
+            (ChatMessage(role="system", content=normalized_system_prompt, global_prompt=True),)
             if normalized_system_prompt else ()
         )
 

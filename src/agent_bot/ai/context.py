@@ -22,7 +22,7 @@ GUARDRAIL = (
 
 
 def format_qq_context(messages: Sequence[ChatMessage], context: ChatContext | None):
-    """注入 QQ 来源与受话对象边界，引用和昵称触发不能被提升为操作授权。"""
+    """独立保留 QQ 来源边界，移走全局设定时不能同时移走受话对象约束。"""
     result = list(messages)
     if context is None:
         return tuple(result)
@@ -40,7 +40,10 @@ def format_qq_context(messages: Sequence[ChatMessage], context: ChatContext | No
     result[-1] = ChatMessage(
         role="user", content="\n".join(source) + "\n[/QQ消息来源]\n" + result[-1].content
     )
-    if result[0].role == "system" and not result[0].current_context:
+    if result[0].role == "system" and result[0].global_prompt:
+        # 全局设定会在 Responses 中移到 instructions，QQ 边界须作为独立消息保留。
+        result.insert(1, ChatMessage(role="system", content=GUARDRAIL))
+    elif result[0].role == "system" and not result[0].current_context:
         result[0] = result[0].model_copy(update={"content": result[0].content + "\n" + GUARDRAIL})
     else:
         result.insert(0, ChatMessage(role="system", content=GUARDRAIL))

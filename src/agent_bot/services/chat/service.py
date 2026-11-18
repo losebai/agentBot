@@ -47,6 +47,10 @@ if TYPE_CHECKING:
     from agent_bot.ai.routing import RoutedModelGuard
 
 
+# Agent 的工具协议可能占用大半上下文；持久历史只占固定小水位，避免图内每轮重裁。
+_AGENT_HISTORY_BUDGET_RATIO = 0.2
+
+
 class ChatService:
     """编排文本、媒体、会话历史和投递提交，不持有底层实现细节。"""
 
@@ -87,6 +91,7 @@ class ChatService:
         self._store = store
         self._sent_messages = sent_messages
         self._session_delivery = session_delivery
+        self._max_context_chars = max_context_chars
         self._session_secret = session_secret
         self._model_guard = model_guard
         self._model_router = model_router
@@ -129,6 +134,18 @@ class ChatService:
     async def history_generation(self, session_id: str) -> str:
         """发送前固定会话代际，后台任务结束时不能重建已被用户重置的上下文。"""
         return await finish_database_write(lambda: self._store.ensure_generation(session_id))
+
+    async def _compact_agent_history(self, session_id: str) -> None:
+        """在 Agent 请求读取上下文前持久化低水位，保持后续请求的历史首条稳定。"""
+        if self._session_delivery is None:
+            return
+        compact = getattr(self._session_delivery, "compact", None)
+        if compact is None:
+            return
+        history_max_chars = max(1, int(self._max_context_chars * _AGENT_HISTORY_BUDGET_RATIO))
+        compression = await compact(session_id, history_max_chars=history_max_chars)
+        if compression is not None:
+            self._compression_queue.submit(compression)
 
     async def conversation_context(
         self, session_id: str, *, exclude_request_id: str | None = None,
@@ -720,6 +737,8 @@ class ChatService:
             ),
             admission,
         ):
+            if persist_history and effective_agent:
+                await self._compact_agent_history(session_id)
             conversation_context = (
                 await self.conversation_context(session_id, exclude_request_id=effective_request_id)
                 if persist_history

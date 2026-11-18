@@ -31,6 +31,29 @@ class NapCatPluginStatus:
     plugin_enabled: bool
     status: NapCatStatus
     webui_port: int | None = None
+    # 旧版单实例托管没有账号清单；使用 null 保留旧管理页面协议，避免把它误判为空的多账号列表。
+    accounts: tuple["NapCatAccountStatus", ...] | None = None
+    startup_revision: str | None = None
+    websocket_token_read_only: bool = True
+    connection_read_only: bool = True
+
+
+@dataclass(frozen=True)
+class NapCatAccountStatus:
+    """多 QQ 卡片所需的公开状态，不包含实例目录、命令或密钥。"""
+
+    account_id: str
+    name: str
+    port: int
+    status: NapCatStatus
+    websocket_token_is_set: bool = False
+    websocket_token_restart_required: bool = False
+    connection_mode: Literal["reverse_ws", "forward_ws", "http"] = "reverse_ws"
+    websocket_url: str | None = None
+    api_root: str | None = None
+    http_secret_is_set: bool = False
+    connection_restart_required: bool = False
+    scan_login: bool = False
 
 
 @dataclass(frozen=True)
@@ -39,6 +62,7 @@ class NapCatLogin:
 
     status: Literal["generating", "waiting", "scanned", "connecting", "online", "error"]
     qr_code_url: str | None = field(default=None, repr=False)
+    message: str | None = None
 
 
 @dataclass(frozen=True)

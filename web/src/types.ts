@@ -86,6 +86,7 @@ export interface MemoryStatistics {
 export interface ServiceStatus {
   service: 'taobot';
   ready: boolean;
+  readiness_issue?: string | null;
   bot_count: number;
   database_revision: number;
   applied_revision: number;
@@ -125,4 +126,38 @@ export interface NapCatStatus {
 export interface NapCatLogin {
   status: 'generating' | 'waiting' | 'scanned' | 'connecting' | 'online' | 'error';
   qr_code_url: string | null;
+  /** 后端映射的固定错误提示，不含上游原始响应或凭据。 */
+  message?: string | null;
+}
+/** 总管理 QQ 插件中的单个托管账号状态，不包含本机目录和登录凭据。 */
+export interface NapCatAccount {
+  account_id: string;
+  name: string;
+  port: number;
+  status: NapCatStatus;
+  websocket_token_is_set?: boolean;
+  websocket_token_restart_required?: boolean;
+  connection_mode?: 'reverse_ws' | 'forward_ws' | 'http';
+  websocket_url?: string | null;
+  api_root?: string | null;
+  http_secret_is_set?: boolean;
+  connection_restart_required?: boolean;
+  /** 本机扫码账号使用独立正向 WS；密钥只写不回填。 */
+  scan_login?: boolean;
+}
+
+/** 只提交当前 QQ 的已编辑连接字段，空密钥保留、HTTP 签名 null 显式清除。 */
+export interface NapCatConnectionPatch {
+  mode?: 'reverse_ws' | 'forward_ws' | 'http';
+  websocket_url?: string | null;
+  api_root?: string | null;
+  websocket_token?: string;
+  http_secret?: string | null;
+}
+
+/** QQ 卡片只提交已编辑字段，连接方式固定为正向 NapCat WS。 */
+export interface NapCatProfilePatch {
+  name?: string;
+  websocket_url?: string;
+  websocket_token?: string;
 }

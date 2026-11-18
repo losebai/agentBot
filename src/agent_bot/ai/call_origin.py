@@ -11,6 +11,7 @@ automatic_decision_action: ContextVar[str | None] = ContextVar(
     "automatic_decision_action", default=None,
 )
 failure_parent_request: ContextVar[str | None] = ContextVar("failure_parent_request", default=None)
+reply_review_request: ContextVar[str | None] = ContextVar("reply_review_request", default=None)
 
 
 @asynccontextmanager

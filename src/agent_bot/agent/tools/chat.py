@@ -10,7 +10,7 @@ from agent_bot.agent.contracts import ToolDefinition, ToolResult, TurnMessage
 from agent_bot.agent.errors import AgentError
 from agent_bot.agent.mcp.discovery import convert_result
 from agent_bot.agent.tools.local_media import project_local_schema, validate_local_call
-from agent_bot.agent.tools.policy import CHAT_TOOLS
+from agent_bot.agent.tools.policy import BUILTIN_TOOLS, CHAT_TOOLS
 from agent_bot.agent.tools.schema import ToolSchema
 from agent_bot.services.bot_config_tools import BOT_CONFIG_TOOLS, CONFIG_TOOL_ERROR_MESSAGES
 from agent_bot.services.tagged_memory import MEMORY_SOURCE_ERROR_MESSAGE
@@ -53,7 +53,9 @@ class ChatToolBridge:
                 name=item.name,
                 description=item.description or "",
                 input_schema=project_local_schema(item.name, item.input_schema),
-                source="chat",
+                # 记忆、绘图和其他本地能力由 Python 服务实现，QQ 这里只承载
+                # 当前会话令牌；平台专属工具仍保留 chat 来源用于入口隔离。
+                source="builtin" if item.name in BUILTIN_TOOLS else "chat",
             )
             for item in result.tools
             if item.name in CHAT_TOOLS and item.name in authority.allowed_tools

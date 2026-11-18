@@ -33,7 +33,8 @@ def test_existing_064_review_upgrade_preserves_data_and_matches_fresh(legacy_dat
             "VALUES ('ordinary','old','1','completed','保留正文',"
             "'{\"knowledge_review\":{\"status\":\"pending\"}}')")
     result = upgrade_database(legacy_database, read_resource=resource)
-    assert result.previous_version == result.current_version == '0.6.4'
+    assert result.previous_version == '0.6.4'
+    assert result.current_version == '0.6.6'
     assert result.applied == ('knowledge-review-index-v1',)
     assert query(legacy_database,
                  'SELECT content,knowledge_review_status FROM agent_bot_call_record') == [

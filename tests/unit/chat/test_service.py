@@ -26,8 +26,9 @@ from agent_bot.state import ConversationStore
 
 
 def without_execution_refs(messages: Sequence[ChatMessage]) -> list[ChatMessage]:
-    """历史引用另有契约测试；正文场景仍比较完整的角色和内容。"""
-    return [message.model_copy(update={"history_request_id": None}) for message in messages]
+    """执行引用和提示词来源另有契约测试；此处比较业务角色、正文及本轮位置。"""
+    return [message.model_copy(update={"history_request_id": None, "global_prompt": False})
+            for message in messages]
 
 
 class FakeClient:
@@ -364,7 +365,7 @@ async def test_service_generates_audio_with_history_and_recent_group_context() -
     assert delivered == "已经读完"
     assert media_call["prompt"] is None
     messages = media_call["messages"]
-    assert messages[0] == ChatMessage(role="system", content="你是莉莉丝")
+    assert messages[0] == ChatMessage(role="system", content="你是莉莉丝", global_prompt=True)
     assert ChatMessage(role="user", content="之前的问题") in messages
     assert "今天下雨" in messages[-2].content
     assert messages[-1] == ChatMessage(role="user", content="读给我听")
@@ -939,7 +940,9 @@ async def test_service_compresses_old_turns_and_injects_mental_memory() -> None:
     assert [message.content for message in request_messages if message.role == "system"] == [
         "主系统提示"
     ]
-    assert request_messages[0] == ChatMessage(role="system", content="主系统提示")
+    assert request_messages[0] == ChatMessage(
+        role="system", content="主系统提示", global_prompt=True,
+    )
     assert without_execution_refs(request_messages[1:3]) == [
         ChatMessage(role="user", content="问题三"),
         ChatMessage(role="assistant", content="回答三"),
@@ -1235,7 +1238,7 @@ async def test_reply_generation_is_isolated_from_history_tools_web_and_media() -
             "session_id": "s",
             "prompt": "请回复当前用户",
             "messages": [
-                ChatMessage(role="system", content="你是莉莉丝"),
+                ChatMessage(role="system", content="你是莉莉丝", global_prompt=True),
                 ChatMessage(role="system", content=instruction),
                 ChatMessage(role="user", content="请回复当前用户"),
             ],

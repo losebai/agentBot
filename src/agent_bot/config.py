@@ -30,6 +30,7 @@ from agent_bot.keyword_reply import (
     normalize_keyword,
 )
 from agent_bot.models import REASONING_EFFORTS
+from agent_bot.onebot_config import OneBotAccountConnection, validate_account_connections
 from agent_bot.services.multi_reply import DEFAULT_MULTI_REPLY_PROMPT
 
 _MCP_SERVICE_CODE = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
@@ -238,7 +239,18 @@ class PluginConfig(BaseModel):
         default=0, ge=0, le=2592000, allow_inf_nan=False,
     )
     chat_auto_speak_max_reply_chars: int = Field(default=500, ge=1, le=1000)
+    # 私聊主动问候独立于群聊自动发言，使用同一普通会话队列。
+    chat_greeting_frequency: Literal["off", "low", "medium", "high"] = "off"
+    chat_greeting_bot_id: SecretStr | None = Field(default=None, repr=False)
+    chat_greeting_owner_id: str | None = Field(
+        default=None, pattern=r"^[1-9][0-9]{4,19}$",
+    )
     onebot_v11_access_token: SecretStr = Field(repr=False)
+    # 旧凭据映射只保留迁移读取；新账号以完整连接记录绑定地址和密钥。
+    onebot_v11_account_tokens: dict[str, SecretStr] = Field(default_factory=dict, repr=False)
+    onebot_v11_accounts: dict[str, OneBotAccountConnection] = Field(
+        default_factory=dict, repr=False,
+    )
     chat_session_secret: SecretStr = Field(repr=False)
     chat_naraka_cookie: SecretStr | None = Field(default=None, repr=False)
     chat_naraka_heybox_id: SecretStr | None = Field(default=None, repr=False)
@@ -365,6 +377,24 @@ class PluginConfig(BaseModel):
             raise ValueError("invalid auto-speak bot ID")
         return value
 
+    @field_validator("chat_greeting_bot_id", mode="before")
+    @classmethod
+    def normalize_greeting_bot(cls, value: object) -> object:
+        """允许配置文件留空及整数 QQ 号，拒绝布尔值。"""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return str(value) if type(value) is int else value
+
+    @field_validator("chat_greeting_bot_id")
+    @classmethod
+    def validate_greeting_bot(cls, value: SecretStr | None) -> SecretStr | None:
+        """问候发送者必须是明确的 QQ 号，不能把消息发往任意字符串。"""
+        if value is not None and not re.fullmatch(
+            r"[1-9][0-9]{4,19}", value.get_secret_value(),
+        ):
+            raise ValueError("invalid greeting bot ID")
+        return value
+
     @field_validator("chat_auto_speak_groups", mode="before")
     @classmethod
     def normalize_auto_speak_groups(cls, value: object) -> set[str]:
@@ -407,6 +437,10 @@ class PluginConfig(BaseModel):
                 raise ValueError("auto-speak requires recent group context")
             if self.chat_max_concurrent_requests < 2:
                 raise ValueError("auto-speak requires at least 2 concurrent AI requests")
+        if self.chat_greeting_frequency != "off" and not (
+            self.chat_greeting_bot_id and self.chat_greeting_owner_id
+        ):
+            raise ValueError("greeting requires bot and owner")
         return self
 
     @field_validator("chat_tts_reference_audio_path", "chat_tts_reference_text", mode="before")
@@ -623,6 +657,37 @@ class PluginConfig(BaseModel):
             raise ValueError("onebot_v11_access_token contains invalid control characters")
         return value
 
+    @field_validator("onebot_v11_account_tokens", mode="before")
+    @classmethod
+    def preserve_onebot_account_secrets(cls, value: object) -> object:
+        """凭据按原字面值校验，避免通用空白清理把非法认证头静默改成另一个密钥。"""
+        if isinstance(value, dict):
+            return {key: SecretStr(token) if isinstance(token, str) else token
+                    for key, token in value.items()}
+        return value
+
+    @field_validator("onebot_v11_account_tokens")
+    @classmethod
+    def validate_onebot_account_tokens(cls, values: dict[str, SecretStr]) -> dict[str, SecretStr]:
+        """账号与密钥一一绑定，拒绝复用、展示掩码和无法放入认证头的值。"""
+        seen: set[str] = set()
+        for account_id, token in values.items():
+            if not re.fullmatch(r"[1-9][0-9]{4,19}", account_id):
+                raise ValueError("OneBot account ID is invalid")
+            plain = cls.validate_onebot_access_token(token).get_secret_value()
+            if set(plain) == {"*"} or plain in seen:
+                raise ValueError("OneBot accounts must use distinct valid tokens")
+            seen.add(plain)
+        return values
+
+    @field_validator("onebot_v11_accounts")
+    @classmethod
+    def validate_onebot_accounts(
+        cls, values: dict[str, OneBotAccountConnection],
+    ) -> dict[str, OneBotAccountConnection]:
+        """完整账号配置使用统一地址与凭据约束，旧 Token 映射仅作为迁移来源。"""
+        return validate_account_connections(values)
+
     @field_validator(
         "chat_naraka_cookie",
         "chat_naraka_heybox_id",
@@ -715,6 +780,18 @@ class PluginConfig(BaseModel):
             == self.chat_session_secret.get_secret_value()
         ):
             raise ValueError("OneBot access token and session secret must be different")
+        if any(token.get_secret_value() == self.chat_session_secret.get_secret_value()
+               for token in self.onebot_v11_account_tokens.values()):
+            raise ValueError("OneBot access token and session secret must be different")
+        account_tokens = {key: value for key, value in self.onebot_v11_account_tokens.items()
+                          if key not in self.onebot_v11_accounts}
+        account_tokens.update({key: value.access_token
+                               for key, value in self.onebot_v11_accounts.items()})
+        self.validate_onebot_account_tokens(account_tokens)
+        if any(secret == self.chat_session_secret
+               for connection in self.onebot_v11_accounts.values()
+               for secret in (connection.access_token, connection.http_secret)):
+            raise ValueError("OneBot secrets and session secret must be different")
         has_cookie = self.chat_naraka_cookie is not None
         has_account_id = self.chat_naraka_heybox_id is not None
         if has_cookie != has_account_id:
@@ -918,8 +995,10 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_mcp_max_sessions": "Chat MCP 最大并发上下文数",
     "chat_session_secret": "会话密钥 (HMAC 生成会话 ID)",
     # OneBot 连接
-    "onebot_v11_access_token": "OneBot V11 访问令牌",
-    "onebot_v11_secret": "OneBot WebSocket 密钥",
+    "onebot_v11_access_token": "旧版单账号 OneBot 访问令牌",
+    "onebot_v11_account_tokens": "QQ 账号独立 WebSocket 密钥",
+    "onebot_v11_accounts": "按 QQ 绑定的 OneBot 连接方式、地址和密钥",
+    "onebot_v11_secret": "OneBot HTTP 上报签名密钥",
     "onebot_v11_ws_urls": "OneBot WebSocket 地址列表",
     "onebot_v11_api_roots": "OneBot HTTP API 根地址",
     # NoneBot 运行时
@@ -1014,4 +1093,7 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_auto_speak_interval_seconds": "定时模式轮次间隔秒数，至少 60 秒",
     "chat_auto_speak_message_interval_seconds": "消息模式同群决策最短间隔秒数，0 表示不限制",
     "chat_auto_speak_max_reply_chars": "自动发言最大回复字数",
+    "chat_greeting_frequency": "主动问候频率：关闭、低频(1小时)、中频(30分钟)或高频(10分钟)",
+    "chat_greeting_bot_id": "主动问候发送机器人 QQ 号",
+    "chat_greeting_owner_id": "主动问候主人 QQ 号",
 }

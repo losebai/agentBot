@@ -46,6 +46,28 @@ async def test_list_tools_is_filtered_by_the_bearer_session_allow_list() -> None
 
 
 @pytest.mark.asyncio
+async def test_list_tools_hides_workflows_when_plugin_is_disabled() -> None:
+    store = ToolSessionStore(ttl_seconds=30, max_sessions=2)
+    token = await store.create(
+        ChatToolContext(
+            session_id="private:1",
+            user_id="1",
+            allowed_tools=frozenset({"local_workflow_list", "memory"}),
+            workflow_plugin_enabled=False,
+        )
+    )
+    server = ChatMcpServer(
+        store=store,
+        registry=build_chat_tool_registry(),
+        allowed_hosts=["localhost:*"],
+    )
+
+    result = await server.list_tools(token)
+
+    assert [tool.name for tool in result.tools] == ["memory"]
+
+
+@pytest.mark.asyncio
 async def test_token_verifier_rejects_unknown_or_revoked_tokens() -> None:
     store = ToolSessionStore(ttl_seconds=30, max_sessions=2)
     context = ChatToolContext(

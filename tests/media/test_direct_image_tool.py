@@ -162,6 +162,7 @@ async def test_admin_image_tools_share_quota_and_cannot_override_model(
     try:
         adapter, workflow, _, _ = adapters(resources.store, tmp_path)
         adapter.config = runtime_config(
+            app_enabled_plugins=["qqbot", "comfy"],
             chat_image_generation_enabled=True,
             chat_local_workflow_enabled=True, chat_mcp_enabled=True,
         )

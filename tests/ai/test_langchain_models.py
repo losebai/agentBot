@@ -100,7 +100,7 @@ async def test_real_httpcore_trace_separates_header_wait_without_leaking_payload
 
 
 async def test_unified_decision_never_inherits_responses_chat_persona():
-    """总决策只接收自己的规则，Responses 的独立 instructions 不能混入聊天人设。"""
+    """总决策的 instructions 不继承聊天人设，后续普通请求恢复全局指令。"""
     from agent_bot.ai.providers.langchain import LangChainProvider
 
     requests = []
@@ -110,14 +110,29 @@ async def test_unified_decision_never_inherits_responses_chat_persona():
         requests.append(json.loads(request.content))
         return httpx.Response(200, json=response("openai-responses"))
 
-    provider = LangChainProvider("openai-responses", transport=httpx.MockTransport(handle),
-                                 system_prompt="聊天人设不能用于判断")
+    provider = LangChainProvider(
+        "openai-responses", transport=httpx.MockTransport(handle), system_prompt="全局聊天设定",
+    )
+    configured = call("openai-responses")
     try:
         async with automatic_decision_scope("execute_task"):
-            await provider.complete(call("openai-responses"))
+            await provider.complete(configured.model_copy(update={
+                "request": configured.request.model_copy(update={"messages": (
+                    ChatMessage(role="system", content="仅判断本轮任务是否获得授权"),
+                    ChatMessage(role="user", content="当前问题"),
+                )}),
+            }))
+        await provider.complete(configured.model_copy(update={
+            "request": configured.request.model_copy(update={"messages": (
+                ChatMessage(role="system", content="正常聊天人设"),
+                ChatMessage(role="user", content="当前问题"),
+            )}),
+        }))
+        assert len(requests) == 2
         assert requests[0]["instructions"] == ""
-        await provider.complete(call("openai-responses"))
-        assert requests[1]["instructions"] == "聊天人设不能用于判断"
+        assert requests[1]["instructions"] == "全局聊天设定"
+        assert requests[0]["input"][0]["content"] == "仅判断本轮任务是否获得授权"
+        assert requests[1]["input"][0]["content"] == "正常聊天人设"
     finally:
         await provider.aclose()
 
@@ -126,10 +141,10 @@ async def test_unified_decision_never_inherits_responses_chat_persona():
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("agent", [False, True])
 @pytest.mark.parametrize("system_prompt", ["全局提示词\n保持原值", ""])
-async def test_global_prompt_is_only_responses_instructions(
+async def test_global_prompt_uses_instructions_and_agent_stays_in_input(
     protocol: str, streaming: bool, agent: bool, system_prompt: str,
 ) -> None:
-    """普通与 Agent 请求只把全局配置放入 instructions，消息与其他协议保持原样。"""
+    """Responses 只将全局设定放进 instructions，其他协议及独立 Agent 消息保持原位。"""
     from agent_bot.ai.providers.langchain import LangChainProvider
 
     payloads = []
@@ -143,6 +158,8 @@ async def test_global_prompt_is_only_responses_instructions(
 
     configured = call(protocol)
     messages = (
+        *((ChatMessage(role="system", content=system_prompt, global_prompt=True),)
+          if system_prompt else ()),
         ChatMessage(role="system", content="独立 Agent 角色与工具规则"),
         ChatMessage(role="user", content="hi"),
     )
@@ -167,12 +184,18 @@ async def test_global_prompt_is_only_responses_instructions(
         payload = payloads[0]
         if protocol == "openai-responses":
             assert payload["instructions"] == system_prompt
+            expected = [message for message in messages if not message.global_prompt]
         else:
             assert "instructions" not in payload
+            expected = messages
         sent = payload["input" if protocol == "openai-responses" else "messages"]
         assert [(item["role"], item["content"]) for item in sent] == [
-            (message.role, message.content) for message in messages
+            (message.role, message.content) for message in expected
         ]
+        if system_prompt:
+            assert json.dumps(payload, ensure_ascii=False).count(
+                json.dumps(system_prompt, ensure_ascii=False)
+            ) == 1
     finally:
         await provider.aclose()
 

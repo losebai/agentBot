@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Query, Response
 from pydantic import Field
 
 from agent_bot.agent.errors import AgentError
@@ -56,6 +56,14 @@ def install_bilibili_routes(router: APIRouter, runtime: Any) -> None:
         async with runtime.lease():
             await service().clear()
             return {'cleared': True}
+
+    @router.get('/bilibili/publications')
+    async def publications(response: Response, page: int = Query(1, ge=1, le=10000),
+                           page_size: int = Query(10, ge=1, le=20)) -> dict:
+        """认证管理员读取当前账号本地发布记录，pending 不代表已成功发布。"""
+        response.headers['Cache-Control'] = 'no-store'
+        async with runtime.lease():
+            return await service().publications(page, page_size)
 
     @router.post('/bilibili/dynamics', status_code=201)
     async def publish(body: PublishDynamicRequest, response: Response) -> dict:

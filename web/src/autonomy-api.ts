@@ -23,7 +23,7 @@ export interface Profile {
   usage: { model_calls?: number; reserved_cost?: number; reports?: number };
 }
 export interface AutonomousTask {
-  id: string; revision: number; goal: string; status: string; cursor: number; attempts: number;
+  id: string; revision: number; request_id?: string; goal: string; status: string; cursor: number; attempts: number;
   next_run_at?: string;
   created_at?: string; completed_at?: string | null;
   steps: { action: Action; text: string; tags: string[] }[]; outputs: unknown[]; error_code: string | null; kind?: string;

@@ -116,11 +116,13 @@ class AiJobResultsResponse(BaseModel):
 
 
 class ChatMessage(BaseModel):
-    """本地 AI 服务使用的单条聊天消息。"""
+    """本地聊天消息携带提示词来源，协议转换时不靠正文猜测全局设定。"""
 
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
     role: Literal["system", "user", "assistant"]
+    # 全局设定在 Responses 中只走 instructions；来源标记不进入外部记录和模型协议。
+    global_prompt: bool = Field(default=False, exclude=True, repr=False)
     # 服务器的本轮状态留在历史之后；Agent 不能将其合并回固定系统前缀。
     current_context: bool = Field(default=False, exclude_if=lambda value: not value)
     history_request_id: str | None = Field(

@@ -92,6 +92,7 @@ async def test_runtime_revalidates_job_token_before_every_mutation(job_store):
     authority = ExecutionAuthority(entry="qq", allowed_tools=("job",), chat_token="fake")
     async with runtime.open(snap, request(), authority) as bound:
         assert [tool.name for tool in bound.definitions] == ["job"]
+        assert bound.definitions[0].source == "builtin"
         bridge.context.side_effect = AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)
         with pytest.raises(AgentError):
             await bound.call(call({"action": "create", "prompt": "提醒", "delaySeconds": 1}))

@@ -16,6 +16,7 @@ from agent_bot.ai.call_origin import (
     autonomy_call,
     command_call,
     failure_parent_request,
+    reply_review_request,
 )
 from agent_bot.ai.contracts import AiModel, Page, TokenUsage
 from agent_bot.ai.database import AiDatabase, page_limit, query, sql_columns
@@ -173,6 +174,12 @@ def python_record(row, type, context=None, *, knowledge_review_enabled=False):
             and row['status'] in {'completed', 'failed'}):
         # 标记放在有界记录最外层，超长正文的兼容包装不能使待收录状态丢失。
         result['data']['knowledge_review'] = {'status': 'pending'}
+        if row.get('request_id') == reply_review_request.get():
+            # 崩溃后过期来源可交还后台；期限覆盖正常生成和回复侧决策的等待时间。
+            result['data']['knowledge_review'] = {
+                'status': 'reply_pending',
+                'expires_at': (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat(),
+            }
     return result
 
 

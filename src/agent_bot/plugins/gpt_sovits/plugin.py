@@ -6,6 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from agent_bot.integrations.gpt_sovits import GptSoVitsClient
+from agent_bot.media.speech import GeneratedSpeech, GptSoVitsError
 from agent_bot.media.store import finish_cleanup
 from agent_bot.plugins.catalog import GPT_SOVITS_METADATA
 from agent_bot.plugins.contracts import PluginContext
@@ -76,6 +77,7 @@ class GptSoVitsPlugin:
         """构造不读数据库、不创建目录，也不连接 GPT-SoVITS。"""
         self._runtime: ApplicationRuntime | None = None
         self._resources: set[GptSoVitsResources] = set()
+        self._active_resources: GptSoVitsResources | None = None
         self._running = False
 
     def prepare(self, context: PluginContext) -> None:
@@ -91,6 +93,29 @@ class GptSoVitsPlugin:
         self._resources.add(resources)
         return resources
 
+    def publish_resources(self, resources: GptSoVitsResources | None) -> None:
+        """发布当前快照；调用方只能借用插件公开的客户端，不能接管其所有权。"""
+        if resources is not None and resources not in self._resources:
+            raise RuntimeError("GPT-SoVITS resources are not owned by plugin")
+        self._active_resources = resources
+
+    @property
+    def client(self) -> GptSoVitsClient | None:
+        """返回当前已发布客户端，插件停止后立即撤销生成能力。"""
+        return self._active_resources.client if self._running and self._active_resources else None
+
+    @property
+    def available(self) -> bool:
+        """语音工具只有插件运行且当前配置成功创建客户端时才开放。"""
+        return self.client is not None
+
+    async def generate(self, text: str) -> GeneratedSpeech:
+        """由插件执行固定音色合成，入口只负责授权、收集和投递结果。"""
+        client = self.client
+        if client is None:
+            raise GptSoVitsError("UNAVAILABLE", "GPT-SoVITS 插件未运行或尚未完成配置")
+        return await client.generate(text)
+
     async def release(self, resources: GptSoVitsResources) -> None:
         """归还快照资源并从插件所有权集合移除。"""
         try:
@@ -103,10 +128,12 @@ class GptSoVitsPlugin:
         if self._runtime is None:
             raise RuntimeError("GPT-SoVITS plugin not prepared")
         self._running = True
+        self.publish_resources(self._runtime.state.gpt_sovits_resources)
 
     async def stop(self) -> None:
         """撤销语音能力后排空请求，再回收所有配置代际。"""
         self._running = False
+        self._active_resources = None
         if self._runtime is None:
             return
 

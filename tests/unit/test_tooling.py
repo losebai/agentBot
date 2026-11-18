@@ -162,6 +162,40 @@ def test_available_tools_includes_tts_only_when_database_client_exists(
     assert manager.available_tools(_private_event()) == expected
 
 
+def test_workflow_tools_follow_comfy_plugin_capability(chat_plugin) -> None:
+    """Comfy 停用时工作流工具不可见，启用后才恢复完整工具集。"""
+
+    config = chat_plugin.plugin_config.model_copy(update={
+        "chat_mcp_enabled": True,
+        "chat_image_generation_enabled": True,
+        "chat_local_workflow_enabled": True,
+    })
+    common = dict(
+        config_provider=lambda: config,
+        store_provider=lambda: object(),
+        naraka_service_provider=lambda: None,
+        group_member_refresher=lambda _bot, _group_id: None,
+        workflow_service_provider=lambda: object(),
+        image_tasks_provider=lambda: object(),
+    )
+    disabled = ChatToolSessionManager(
+        **common, workflow_plugin_enabled_provider=lambda: False,
+    )
+    assert set(disabled.available_tools(_private_event())) == {"image_generate"}
+
+    enabled = ChatToolSessionManager(
+        **common, workflow_plugin_enabled_provider=lambda: True,
+    )
+    assert set(enabled.available_tools(_private_event())) == {
+        "image_generate",
+        "local_workflow_list",
+        "local_workflow_generate_image",
+        "local_workflow_generate_video",
+        "local_workflow_tasks",
+        "local_workflow_cancel",
+    }
+
+
 def test_available_group_tools_excludes_user_only_jobs(chat_plugin) -> None:
     """自动发言保留普通群聊能力，但不获得要求真人委托的定时任务工具。"""
 

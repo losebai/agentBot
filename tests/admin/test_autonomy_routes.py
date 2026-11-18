@@ -313,10 +313,66 @@ async def test_job_management_can_stop_successful_recurring_series(autonomy_api,
     path = '/api/v1/jobs/' + job.id
     detail = (await autonomy_api.get(path, headers=HEADERS)).json()
     assert detail['job']['repeatEnabled'] and detail['job']['repeatIntervalSeconds'] == 86400
+    assert [row['status'] for row in detail['history']] == ['SUCCEEDED']
+    assert detail['next_run_at'] is not None
+    page = (await autonomy_api.get('/api/v1/jobs', headers=HEADERS)).json()
+    assert len(page['items']) == 1
+    assert page['items'][0]['id'] == job.id
+    assert page['items'][0]['execution_count'] == 1
+    assert page['items'][0]['pending_count'] == 1
+    assert page['items'][0]['status'] == 'SUCCEEDED'
     response = await autonomy_api.post(path + '/cancel', headers=HEADERS,
                                        json={'expected_status': 'SUCCEEDED'})
     assert response.status_code == 200
     assert response.json()['status'] == 'SUCCEEDED' and not response.json()['repeatEnabled']
     page = (await autonomy_api.get('/api/v1/jobs', headers=HEADERS)).json()
     assert all(not row['repeat_enabled'] for row in page['items'])
-    assert {row['status'] for row in page['items']} == {'SUCCEEDED', 'CANCELLED'}
+    assert len(page['items']) == 1 and page['items'][0]['status'] == 'CANCELLED'
+    assert [row['status'] for row in (await autonomy_api.get(path, headers=HEADERS)
+                                      ).json()['history']] == ['SUCCEEDED']
+
+
+async def test_recurring_job_history_is_one_paginated_plan(autonomy_api, tmp_path):
+    """周期执行归入一条计划，筛选与分页按计划计数，详情保留每次结果。"""
+    from datetime import datetime, timedelta, timezone
+
+    from agent_bot.database import database_connector
+    from agent_bot.jobs.contracts import JobCommand, JobScope
+    from agent_bot.jobs.store import JobStore
+
+    params = DatabaseParams(backend='sqlite', sqlite_path=str(tmp_path / 'autonomy.db'))
+    now = [datetime(2026, 11, 16, tzinfo=timezone.utc)]
+    store = JobStore(params, connect=database_connector(params), clock=lambda: now[0])
+    scope = JobScope(bot_id='10001', sender_id='10002', session_id='offline', scene='private',
+                     request_id='series', model='model:1')
+    first = await store.create(scope, JobCommand(
+        action='create', prompt='每分钟检查', delay_seconds=1, repeat_interval_seconds=60))
+    execution_ids = []
+    for index in range(2):
+        now[0] += timedelta(seconds=1 if index == 0 else 60)
+        execution = await store.claim_due()
+        execution_ids.append(execution.id)
+        await store.finish(execution.id, lease_token=execution.lease_token,
+                           result=f'第{index + 1}次结果')
+        await store.acknowledge('10001', execution.id)
+    await store.create(scope.model_copy(update={'request_id': 'other'}), JobCommand(
+        action='create', prompt='一次性检查', delay_seconds=60))
+
+    page1 = (await autonomy_api.get('/api/v1/jobs?page=1&limit=1', headers=HEADERS)).json()
+    page2 = (await autonomy_api.get('/api/v1/jobs?page=2&limit=1', headers=HEADERS)).json()
+    assert page1['total'] == page2['total'] == 2
+    assert page1['items'][0]['prompt'] == '一次性检查'
+    assert page2['items'][0]['id'] == first.id
+    assert page2['items'][0]['execution_count'] == 2
+    assert page2['items'][0]['pending_count'] == 1
+    assert (await autonomy_api.get('/api/v1/jobs?status=SUCCEEDED',
+                                   headers=HEADERS)).json()['total'] == 1
+    assert (await autonomy_api.get('/api/v1/jobs?status=PENDING',
+                                   headers=HEADERS)).json()['total'] == 1
+    detail = (await autonomy_api.get('/api/v1/jobs/' + execution_ids[1],
+                                     headers=HEADERS)).json()
+    assert detail['job']['id'] == first.id
+    assert [row['id'] for row in detail['history']] == execution_ids
+    assert [row['result'] for row in detail['history']] == ['第1次结果', '第2次结果']
+    assert detail['next_run_at'] is not None
+    assert {row['job_id'] for row in detail['attempts']} == set(execution_ids)

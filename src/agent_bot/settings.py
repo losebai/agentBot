@@ -12,7 +12,7 @@ from types import UnionType
 from typing import Any, ParamSpec, TypeVar, get_args, get_origin
 
 import pymysql
-from pydantic import SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 from pymysql.err import DatabaseError, InterfaceError, OperationalError
 
 from agent_bot.config import CONFIG_DESCRIPTIONS, RuntimeConfig
@@ -37,6 +37,8 @@ STORED_SETTING_NAMES = DYNAMIC_SETTING_NAMES
 SECRET_SETTING_NAMES = frozenset(
     {
         "onebot_v11_access_token",
+        "onebot_v11_account_tokens",
+        "onebot_v11_accounts",
         "chat_session_secret",
         "chat_tts_token",
         "chat_naraka_cookie",
@@ -44,6 +46,7 @@ SECRET_SETTING_NAMES = frozenset(
         "chat_naraka_default_role_id",
         "onebot_v11_secret",
         "chat_auto_speak_bot_id",
+        "chat_greeting_bot_id",
     }
 )
 
@@ -135,6 +138,9 @@ def runtime_config_to_plain_values(config: RuntimeConfig) -> dict[str, Any]:
 
 
 def _plain_value(value: Any) -> Any:
+    """递归解包账号连接模型与秘密，避免结构值被转换为掩码字符串。"""
+    if isinstance(value, BaseModel):
+        return _plain_value(value.model_dump())
     if isinstance(value, SecretStr):
         return value.get_secret_value()
     if isinstance(value, timedelta):

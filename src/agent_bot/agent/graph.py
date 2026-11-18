@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
 # 单个执行最多同时发起四个只读调用，避免搜索批次挤占全部网络和数据库资源。
 MAX_PARALLEL_TOOL_CALLS = 4
+# 上下文超限时只保留预算的八成，给后续消息和工具回执留出增长空间。
+_HISTORY_LOW_WATERMARK = 0.8
 
 
 def _context_size(messages: list[TurnMessage], definitions) -> int:
@@ -72,7 +74,7 @@ def _trim_initial_history(
     definitions,
     maximum: int,
 ) -> list[TurnMessage]:
-    """为 Agent 固定提示和工具协议预留预算，只移除最旧的普通历史消息。"""
+    """为 Agent 固定提示和工具协议预留预算，超限时批量裁到低水位。"""
 
     protected_ids = {id(message) for message in protected}
     # 当前问题位于消息尾部；没有 current_context 标记的旧调用也必须保留它。
@@ -86,7 +88,7 @@ def _trim_initial_history(
         and not message.current_context
         and message.role != "system"
     ]
-    # 逐条移除时维护总量，避免每删一条都重新序列化整份历史，长会话复杂度
+    # 维护总量后一次性重建列表，避免每删一条都重新序列化整份历史；长会话复杂度
     # 从 O(n²) 降为 O(n)。实际消息顺序和协议字段不变，预算结果与 _context_size 一致。
     message_sizes = [_message_size(message) for message in messages]
     total = (
@@ -94,9 +96,12 @@ def _trim_initial_history(
         + _definitions_size(definitions)
         + sum(message_sizes)
     )
+    if total <= maximum:
+        return messages
+    low_watermark = max(1, int(maximum * _HISTORY_LOW_WATERMARK))
     removed: set[int] = set()
     for index in candidates:
-        if total <= maximum:
+        if total <= low_watermark:
             break
         total -= message_sizes[index]
         removed.add(index)
@@ -192,7 +197,12 @@ def build_agent_graph(
                 "local_workflow_generate_image",
                 "local_workflow_generate_video",
             }
-            or not any(t.name == call.name and t.source == "chat" for t in definitions)
+            # 本地绘图在 QQ 入口通过令牌承载，但来源已归类为 builtin；保留
+            # chat 兼容旧的预置定义，media 仍专属于管理端即时附件。
+            or not any(
+                t.name == call.name and t.source in {"chat", "builtin"}
+                for t in definitions
+            )
         ):
             return False
         try:

@@ -169,17 +169,26 @@ class RoutingAiClient:
             raise AiError("AGENT_NOT_INITIALIZED", status_code=503)
         return await self.agent_service.catalog.get_system_prompt(self.agent_code)
 
+    def _without_legacy_system_prompt(
+        self, messages: Sequence[ChatMessage],
+    ) -> tuple[ChatMessage, ...]:
+        """仅移除已知全局人设，任务规则、用户原话和本轮可信状态保持原位。"""
+        if self.legacy_system_prompt is None:
+            return tuple(messages)
+        legacy = self.legacy_system_prompt.strip()
+        return tuple(
+            message for message in messages
+            if not (message.role == "system" and not message.current_context
+                    and message.content.strip() == legacy)
+        )
+
     async def _system_messages(self, messages: Sequence[ChatMessage]) -> tuple[ChatMessage, ...]:
         """系统调用继承 Agent 人设并保留任务约束，不带入技能、工具或历史会话。"""
         role = await self.current_system_prompt()
         if role is None:
             return tuple(messages)
         result = [ChatMessage(role="system", content=role)] if role.strip() else []
-        result.extend(
-            message for message in messages
-            if not (message.role == "system" and self.legacy_system_prompt is not None
-                    and message.content.strip() == self.legacy_system_prompt.strip())
-        )
+        result.extend(self._without_legacy_system_prompt(messages))
         return tuple(result)
 
     async def run_due_jobs(self):
@@ -323,6 +332,9 @@ class RoutingAiClient:
                     else tuple(chat_tools) + (("read_url",) if use_web_search else ())
                 )
                 agent_code = None if vision_only else self.agent_code
+                if agent_code:
+                    # 人设由 Agent 同一执行快照注入；先移除全局人设，再追加 QQ 来源边界。
+                    messages = self._without_legacy_system_prompt(messages)
                 # None 从同一 Agent 快照继承绑定；空元组仍表示明确关闭全部远程服务。
                 # 命名 Agent 不读取全局名单，避免远程服务在 QQ 入口被再次过滤。
                 services = None if agent_code and use_agent and allow_tools else (

@@ -22,7 +22,9 @@ NATIVE_ONLY_STARTUP_SETTING_NAMES = frozenset({
     "agent_bot_napcat_mode", "agent_bot_napcat_webui_port",
 })
 # 旧联网轮次仅保留兼容读取，执行预算已经统一到 Agent 配置。
-HIDDEN_SETTING_NAMES = frozenset({"chat_web_search_max_steps"})
+HIDDEN_SETTING_NAMES = frozenset({
+    "chat_web_search_max_steps", "onebot_v11_account_tokens", "onebot_v11_accounts",
+})
 
 
 class ApiModel(BaseModel):
@@ -138,6 +140,7 @@ class ServiceStatus(ApiModel):
 
     service: Literal["taobot"] = "taobot"
     ready: bool
+    readiness_issue: str | None = None
     bot_count: int
     database_revision: int
     applied_revision: int

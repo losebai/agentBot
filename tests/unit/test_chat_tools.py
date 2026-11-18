@@ -122,6 +122,21 @@ async def test_registry_rejects_unknown_or_unauthorized_tools() -> None:
 
 
 @pytest.mark.asyncio
+async def test_workflow_registry_call_rechecks_plugin_capability() -> None:
+    """即使旧令牌保留授权，Comfy 停用后直接调用也必须被拒绝。"""
+
+    context = ChatToolContext(
+        session_id="private:1",
+        user_id="1",
+        allowed_tools=frozenset({"local_workflow_list"}),
+        workflow_plugin_enabled=False,
+    )
+    with pytest.raises(ChatToolError) as blocked:
+        await build_chat_tool_registry().call("local_workflow_list", {}, context)
+    assert blocked.value.code == "UNAVAILABLE"
+
+
+@pytest.mark.asyncio
 async def test_naraka_query_accepts_exactly_one_role_id_or_nickname() -> None:
     service = type(
         "NarakaService",

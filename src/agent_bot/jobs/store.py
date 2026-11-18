@@ -356,34 +356,135 @@ class JobStore(AiDatabase):
             )
         )
 
+    @staticmethod
+    def _series_id(row):
+        """把周期执行映射到首条任务，单次任务仍使用自身 ID。"""
+        return row['schedule_id'] or row['id']
+
+    @staticmethod
+    def _row_time(row, key):
+        """读取数据库时间并统一成可比较的无时区 UTC 值。"""
+        value = row[key]
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value)
+        return value
+
+    @classmethod
+    def _iso_time(cls, row, key):
+        """把可空数据库时间序列化为管理接口使用的 UTC ISO 字符串。"""
+        value = row[key]
+        return (
+            cls._row_time(row, key).replace(tzinfo=timezone.utc).isoformat()
+            if value is not None else None
+        )
+
+    def _series_rows(self, connection, series_id):
+        """读取一个周期的全部执行行，页面只读聚合不改变任务状态。"""
+        return query(
+            connection,
+            "SELECT * FROM agent_bot_job WHERE id=%s OR schedule_id=%s "
+            "ORDER BY created_at,id",
+            (series_id, series_id),
+        )
+
+    def _series_latest(self, rows):
+        """取最后一次执行；创建时间相同再用 ID 保证稳定排序。"""
+        return max(rows, key=lambda row: (self._row_time(row, 'created_at'), row['id']))
+
+    def _series_current(self, rows):
+        """取页面应显示的状态：执行中优先，其次是最近已完成执行。"""
+        running = [row for row in rows if row['status'] == 'RUNNING']
+        if running:
+            return max(running, key=lambda row: (self._row_time(row, 'created_at'), row['id']))
+        completed = [row for row in rows if row['status'] != 'PENDING']
+        return self._series_latest(completed or rows)
+
+    def _series_summary(self, rows):
+        """构造管理页的一条周期摘要，保留最近执行和下次计划时间。"""
+        root = next((row for row in rows if row['id'] == self._series_id(row)), rows[0])
+        current = self._series_current(rows)
+        active = [row for row in rows if row['status'] in {'PENDING', 'RUNNING'}]
+        planned = min(active, key=lambda row: (self._row_time(row, 'run_at'), row['id'])) \
+            if active else current
+        item = self._view(root, summary=True).model_dump(mode='json')
+        item.update(
+            id=self._series_id(root),
+            status=current['status'],
+            error_code=current['error_code'],
+            run_at=self._iso_time(planned, 'run_at'),
+            created_at=self._iso_time(root, 'created_at'),
+            started_at=self._iso_time(current, 'started_at'),
+            completed_at=self._iso_time(current, 'completed_at'),
+            delivered_at=self._iso_time(current, 'delivered_at'),
+            schedule_id=root['schedule_id'],
+            repeat_interval_seconds=root['repeat_interval_seconds'],
+            repeat_enabled=any(row['repeat_enabled'] for row in rows),
+            execution_count=sum(row['started_at'] is not None for row in rows),
+            last_execution_id=current['id'],
+            last_execution_status=current['status'],
+            pending_count=sum(row['status'] == 'PENDING' for row in rows),
+        )
+        item.update(agent_code=root['agent_code'], model=root['model'])
+        return item
+
     async def admin_list(self, *, page=1, limit=20, status=None):
-        """认证管理端分页查询全部定时任务，不返回凭据、系统提示和能力授权文档。"""
+        """认证管理端按周期分页查询，不把周期的每次执行误显示为新任务。"""
         if page < 1 or not 1 <= limit <= 100 or status not in {
             None, 'PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED',
         }:
             raise AiError('JOB_COMMAND_INVALID', status_code=422)
 
         def read(connection):
-            """计数、摘要与时间来自同一只读事务，正文详情需按任务显式读取。"""
-            where = ' WHERE status=%s' if status else ''
-            args = (status,) if status else ()
-            total = query(connection, 'SELECT COUNT(*) AS total FROM agent_bot_job' + where,
-                          args, one=True)['total']
-            rows = query(connection, 'SELECT * FROM agent_bot_job' + where
-                         + ' ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s',
-                         (*args, limit, (page - 1) * limit))
-            items = []
+            """按每个周期最后一次执行分页，再读取该周期全部历史摘要。"""
+            series = "COALESCE(current.schedule_id,current.id)"
+            current_priority = (
+                "CASE current.status WHEN 'RUNNING' THEN 3 WHEN 'PENDING' THEN 1 ELSE 2 END"
+            )
+            newer_priority = (
+                "CASE newer.status WHEN 'RUNNING' THEN 3 WHEN 'PENDING' THEN 1 ELSE 2 END"
+            )
+            latest = (
+                " FROM agent_bot_job current WHERE NOT EXISTS ("
+                "SELECT 1 FROM agent_bot_job newer WHERE "
+                "(newer.id=COALESCE(current.schedule_id,current.id) "
+                "OR newer.schedule_id=COALESCE(current.schedule_id,current.id)) "
+                f"AND ({newer_priority}>{current_priority} OR "
+                f"({newer_priority}={current_priority} AND (newer.created_at>current.created_at OR "
+                "(newer.created_at=current.created_at AND newer.id>current.id)))) )"
+            )
+            filter_sql = ' AND current.status=%s' if status else ''
+            filter_args = (status,) if status else ()
+            total = query(
+                connection, 'SELECT COUNT(*) AS total' + latest + filter_sql, filter_args, one=True,
+            )['total']
+            latest_rows = query(
+                connection,
+                'SELECT current.id,' + series + ' AS series_id' + latest + filter_sql
+                + ' ORDER BY current.created_at DESC,current.id DESC LIMIT %s OFFSET %s',
+                (*filter_args, limit, (page - 1) * limit),
+            )
+            if not latest_rows:
+                return {'items': [], 'total': total}
+            series_ids = [row['series_id'] for row in latest_rows]
+            clauses = ' OR '.join('(id=%s OR schedule_id=%s)' for _ in series_ids)
+            args = tuple(value for series_id in series_ids for value in (series_id, series_id))
+            rows = query(
+                connection,
+                'SELECT id,bot_id,session_id,sender_id,scene,group_id,model,agent_code,'
+                'CASE WHEN schedule_id IS NULL OR id=schedule_id THEN execution_context '
+                'ELSE NULL END AS execution_context,'
+                'CASE WHEN schedule_id IS NULL OR id=schedule_id THEN prompt ELSE \'\' END '
+                'AS prompt,status,NULL AS result,error_code,run_at,created_at,started_at,'
+                'completed_at,delivered_at,schedule_id,repeat_interval_seconds,repeat_enabled '
+                'FROM agent_bot_job WHERE ' + clauses + ' ORDER BY created_at,id', args,
+            )
+            grouped = {series_id: [] for series_id in series_ids}
             for row in rows:
-                item = self._view(row, summary=True).model_dump(mode='json')
-                item.update(agent_code=row['agent_code'], model=row['model'])
-                for key in ('created_at', 'started_at', 'completed_at', 'delivered_at'):
-                    stamp = row[key]
-                    item[key] = (datetime.fromisoformat(stamp) if isinstance(stamp, str)
-                                 else stamp)
-                    if item[key] is not None:
-                        item[key] = item[key].replace(tzinfo=timezone.utc).isoformat()
-                items.append(item)
-            return {'items': items, 'total': total}
+                grouped.setdefault(self._series_id(row), []).append(row)
+            return {
+                'items': [self._series_summary(grouped[series_id]) for series_id in series_ids],
+                'total': total,
+            }
         return await self.run(read)
 
     async def admin_cancel(self, id, *, expected_status):
@@ -391,26 +492,33 @@ class JobStore(AiDatabase):
         self._id(id)
 
         def read(connection):
-            """管理认证允许跨所有者查看，但取消仍交回原所有者状态机。"""
+            """管理认证允许跨所有者查看，周期按最后一次执行校验所见状态。"""
             row = query(connection, 'SELECT * FROM agent_bot_job WHERE id=%s', (id,), one=True)
             if row is None:
                 raise AiError('JOB_NOT_FOUND', status_code=404)
-            if row['status'] != expected_status or not (
-                row['status'] in {'PENDING', 'RUNNING'} or row['repeat_enabled']
+            rows = self._series_rows(connection, self._series_id(row))
+            current = self._series_current(rows)
+            if current['status'] != expected_status or not (
+                current['status'] in {'PENDING', 'RUNNING'} or any(
+                    item['repeat_enabled'] for item in rows
+                )
             ):
                 raise AiError('JOB_STATE_CONFLICT', status_code=409)
             from agent_bot.jobs.contracts import JobOwner
 
-            return JobOwner.model_validate({key: row[key] for key in JobOwner.model_fields})
-        owner = await self.run(read)
-        return await self.cancel(owner, id, expected_status=expected_status)
+            return (
+                JobOwner.model_validate({key: current[key] for key in JobOwner.model_fields}),
+                current['id'],
+            )
+        owner, current_id = await self.run(read)
+        return await self.cancel(owner, current_id, expected_status=expected_status)
 
     async def inspect(self, id):
-        """本机运维入口读取任务与执行历史，不暴露系统提示、幂等摘要或凭据。"""
+        """本机运维入口按执行 ID 读取当前任务和该次重试历史。"""
         self._id(id)
 
         def read(connection):
-            """历史与任务在同一读事务中返回，不改变任务和投递状态。"""
+            """保留命令行按单次执行检查的原有语义。"""
             row = query(connection, "SELECT * FROM agent_bot_job WHERE id=%s", (id,), one=True)
             if row is None:
                 raise AiError("JOB_NOT_FOUND", status_code=404)
@@ -420,6 +528,52 @@ class JobStore(AiDatabase):
                 "attempts": query(
                     connection, "SELECT * FROM agent_bot_job_attempt WHERE job_id=%s "
                     "ORDER BY started_at,id", (id,),
+                ),
+            }
+
+        return await self.run(read)
+
+    async def admin_inspect_series(self, id):
+        """管理页面按周期读取每次调用结果与重试审计，不暴露内部授权。"""
+        self._id(id)
+
+        def read(connection):
+            """周期历史与状态在同一只读事务中返回。"""
+            row = query(connection, "SELECT * FROM agent_bot_job WHERE id=%s", (id,), one=True)
+            if row is None:
+                raise AiError("JOB_NOT_FOUND", status_code=404)
+            series_id = self._series_id(row)
+            rows = self._series_rows(connection, series_id)
+            latest = self._series_current(rows)
+            history = []
+            for item in rows:
+                if item['started_at'] is None:
+                    continue
+                history.append({
+                    "id": item["id"],
+                    "status": item["status"],
+                    "run_at": self._iso_time(item, "run_at"),
+                    "created_at": self._iso_time(item, "created_at"),
+                    "started_at": self._iso_time(item, "started_at"),
+                    "completed_at": self._iso_time(item, "completed_at"),
+                    "delivered_at": self._iso_time(item, "delivered_at"),
+                    "result": item["result"],
+                    "error_code": item["error_code"],
+                })
+            return {
+                "job": self._view(latest).model_dump(mode="json", by_alias=True) | {
+                    "id": series_id,
+                },
+                "delivered_at": latest["delivered_at"],
+                "next_run_at": next((
+                    self._iso_time(item, 'run_at') for item in rows
+                    if item['status'] == 'PENDING'
+                ), None),
+                "history": history,
+                "attempts": query(
+                    connection, "SELECT * FROM agent_bot_job_attempt WHERE job_id IN ("
+                    + ",".join("%s" for _ in rows) + ") ORDER BY started_at,id",
+                    tuple(item["id"] for item in rows),
                 ),
             }
 

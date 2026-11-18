@@ -661,6 +661,12 @@ class ConversationQueue:
             self._dispatch_loop(),
             name="chat-conversation-queue",
         )
+        self._dispatcher_task.add_done_callback(self._dispatcher_finished)
+
+    def _dispatcher_finished(self, task: asyncio.Task[None]) -> None:
+        """消费者意外退出时记录异常类型，便于定位队列停止而不泄露任务内容。"""
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error("对话队列消费者异常退出：error=%s", type(error).__name__)
 
     async def stop(self) -> None:
         """取消读取器及所有处理任务，保留 Redis pending 供下次启动恢复。"""
@@ -1090,6 +1096,16 @@ class ConversationQueue:
         if execution is not None:
             await execution.check_cancelled()
 
+        # 死信只保存异常类型；日志额外记最深一层代码位置，便于定位无错误码的内部故障。
+        trace = error.__traceback__
+        while trace is not None and trace.tb_next is not None:
+            trace = trace.tb_next
+        error_source = (
+            f"{trace.tb_frame.f_globals.get('__name__', 'unknown')}."
+            f"{trace.tb_frame.f_code.co_name}:{trace.tb_lineno}"
+            if trace is not None else "none"
+        )
+
         configuration_code = model_configuration_error_code(error)
         if configuration_code is not None:
             if execution is None:
@@ -1105,10 +1121,10 @@ class ConversationQueue:
                 )
             logger.warning(
                 "对话队列任务失败并进入死信：job_id=%s attempt=%s error=%s "
-                "code=%s database=%s",
+                "code=%s database=%s source=%s",
                 entry.job.job_id, state.attempt, type(error).__name__,
                 error.error_code if isinstance(error, ChatAiError) else None,
-                DatabaseFailure.from_error(error),
+                DatabaseFailure.from_error(error), error_source,
             )
         if (
             isinstance(error, ConversationJobExpiredError)

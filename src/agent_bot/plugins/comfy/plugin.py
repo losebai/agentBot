@@ -23,12 +23,15 @@ class ComfyResources:
     """一代不可变借用关系；共享关闭任务保证重复释放与取消都不泄漏连接。"""
 
     def __init__(self, config: RuntimeConfig, store: WorkflowStore) -> None:
-        """业务开关关闭时不分配客户端，但插件仍可管理工作流。"""
+        """插件未启用或业务开关关闭时不分配 Comfy 客户端。"""
         self.client = ComfyClient(
             base_url=config.chat_local_workflow_base_url,
             timeout_seconds=config.chat_local_workflow_timeout_seconds,
             max_image_bytes=config.chat_image_max_bytes,
-        ) if config.chat_local_workflow_enabled else None
+        ) if (
+            "comfy" in config.app_enabled_plugins
+            and config.chat_local_workflow_enabled
+        ) else None
         self.workflow_service = WorkflowExecutionService(store=store, client=self.client) \
             if self.client is not None else None
         self._close_task: asyncio.Task[None] | None = None

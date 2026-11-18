@@ -62,6 +62,35 @@ async def test_concurrent_operation_has_only_one_owner(store):
     assert sum(isinstance(value, AgentError) for value in results) == 1
 
 
+async def test_publication_records_are_paginated_and_bound_to_current_account(store):
+    """图文与视频成功记录按账号分页；未完成投稿仍标记结果待核对。"""
+    await store.save_account(account())
+    await store.begin('a' * 64, '12345', 'bilibili_publish_dynamic')
+    await store.complete('a' * 64, {'dynamic_id': '123', 'url': 'https://t.bilibili.com/123'},
+                         publication={'text': '两张图片', 'image_count': 2})
+    await store.begin('b' * 64, '12345', 'bilibili_publish_video')
+    await store.begin('c' * 64, '12345', 'bilibili_reply_comment')
+    await store.begin('d' * 64, '99999', 'bilibili_publish_dynamic')
+    await store.complete('d' * 64, {'dynamic_id': '999'})
+    service = BilibiliService(store, BilibiliClient(None))
+    first = await service.publications(1, 1)
+    second = await service.publications(2, 1)
+    assert first['total'] == second['total'] == 2
+    assert {first['items'][0]['kind'], second['items'][0]['kind']} == {'video', 'dynamic'}
+    assert next(item for item in [first['items'][0], second['items'][0]]
+                if item['kind'] == 'video')['result'] is None
+    dynamic = next(item for item in [first['items'][0], second['items'][0]]
+                   if item['kind'] == 'dynamic')
+    assert dynamic['result']['dynamic_id'] == '123'
+    assert dynamic['publication'] == {'text': '两张图片', 'image_count': 2}
+    assert await store.cached_result('a' * 64) == {
+        'dynamic_id': '123', 'url': 'https://t.bilibili.com/123',
+    }
+    await store.clear_account()
+    with pytest.raises(AgentError, match='BILIBILI_NOT_LOGGED_IN'):
+        await service.publications(1, 10)
+
+
 def test_incremental_sqlite_schema_matches_full_initialization():
     """新库与既有库增量得到相同字段、默认值和 CHECK 约束。"""
     schemas = []

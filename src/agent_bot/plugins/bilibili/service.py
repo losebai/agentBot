@@ -101,6 +101,11 @@ class BilibiliService:
         """视频列表属于当前已保存账号，只查询已发布稿件，不接受模型覆盖 UID。"""
         return await self.client.my_videos(await self.require_account(), args)
 
+    async def publications(self, page: int, page_size: int) -> dict:
+        """页面只查询当前凭据对应账号的本地发布记录，不公开其他账号的历史。"""
+        account = await self.require_account()
+        return await self.store.publications(account.uid, page, page_size)
+
     async def comments(self, args: CommentsArguments) -> dict:
         """读取工具必须先有已保存账号，平台仍验证凭据是否有效。"""
         return await self.client.comments(await self.require_account(), args)
@@ -195,7 +200,12 @@ class BilibiliService:
             else:
                 raise AgentError('AGENT_TOOL_UNAUTHORIZED', status_code=403)
             try:
-                await self.store.complete(key, result)
+                publication = None
+                if isinstance(args, DynamicPublishArguments):
+                    publication = {'text': args.text, 'image_count': len(dynamic_images)}
+                elif isinstance(args, PublishArguments):
+                    publication = {'title': args.title}
+                await self.store.complete(key, result, publication=publication)
             except Exception:
                 raise AgentError('BILIBILI_RESULT_UNKNOWN', status_code=409) from None
             return result

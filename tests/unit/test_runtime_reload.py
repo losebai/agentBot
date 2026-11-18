@@ -335,6 +335,7 @@ async def test_chat_reasoning_settings_hot_reload_into_outgoing_request(
 
 @pytest.mark.asyncio
 async def test_runtime_state_uses_native_audio_without_legacy_tts_client(chat_plugin) -> None:
+    """QQ 只装配渠道状态，原生媒体服务继续使用公共客户端。"""
     current = chat_plugin._runtime_state
     values = runtime_config_to_plain_values(current.config)
     values.update(
@@ -347,7 +348,8 @@ async def test_runtime_state_uses_native_audio_without_legacy_tts_client(chat_pl
 
     replacement = chat_plugin._build_runtime_state(candidate, current)
     ai_client = replacement.ai_client
-    assert replacement.tts_client is None
+    assert not hasattr(replacement, "tts_client")
+    assert replacement.core_state.tts_client is None
     assert ai_client.python_service.providers["openai-chat"].transport.http.is_closed is False
 
     await chat_plugin._close_runtime_state(replacement)
@@ -356,11 +358,11 @@ async def test_runtime_state_uses_native_audio_without_legacy_tts_client(chat_pl
 
 
 @pytest.mark.asyncio
-async def test_runtime_state_builds_gpt_sovits_client_from_database_settings(
+async def test_qq_direct_entry_does_not_create_gpt_sovits_client(
     chat_plugin,
     tmp_path,
 ) -> None:
-    """GPT-SoVITS 参数未从数据库快照构建或旧客户端未关闭时应失败。"""
+    """完整语音参数也不能使 QQ 直载入口绕过 GPT-SoVITS 插件所有权。"""
 
     current = chat_plugin._runtime_state
     values = runtime_config_to_plain_values(current.config)
@@ -382,12 +384,12 @@ async def test_runtime_state_builds_gpt_sovits_client_from_database_settings(
     candidate = RuntimeConfig.model_validate(values)
 
     replacement = chat_plugin._build_runtime_state(candidate, current)
-    assert replacement.tts_client is not None
-    assert replacement.tts_client._http.is_closed is False
-
-    await chat_plugin._close_runtime_state(replacement)
-
-    assert replacement.tts_client._http.is_closed is True
+    try:
+        assert not hasattr(replacement, "tts_client")
+        assert replacement.core_state.tts_client is None
+        assert replacement.core_state.gpt_sovits_resources is None
+    finally:
+        await chat_plugin._close_runtime_state(replacement)
 
 
 @pytest.mark.asyncio
@@ -423,7 +425,7 @@ async def test_runtime_state_uses_only_database_configured_system_prompt(
     monkeypatch: pytest.MonkeyPatch,
     system_prompt: str,
 ) -> None:
-    """重建时聊天与两类 Responses 客户端使用同一数据库提示词，允许明确清空。"""
+    """全局设定同步到入口和两类 Responses 指令字段，路由识别同一原值并允许清空。"""
     current = chat_plugin._runtime_state
     values = runtime_config_to_plain_values(current.config)
     values["chat_system_prompt"] = system_prompt
@@ -437,6 +439,7 @@ async def test_runtime_state_uses_only_database_configured_system_prompt(
         service_options = service_factory.call_args.kwargs
         assert service_options["system_prompt"] == system_prompt
         client = replacement.ai_client
+        assert client.legacy_system_prompt == system_prompt
         assert client.python_service.providers["openai-responses"].system_prompt == system_prompt
         assert client.agent_service.providers["openai-responses"].system_prompt == system_prompt
         # 数据库中的旧开关不再进入运行装配，不能把自然聊天切回普通模型。

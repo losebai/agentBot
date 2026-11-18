@@ -24,6 +24,7 @@ def check(path: Path) -> None:
             "agent_bot/resources/call-record-read-indexes.sqlite.sql",
             'agent_bot/resources/UPGRADE-0.6.3.md',
             'agent_bot/resources/UPGRADE-0.6.4.md',
+            'agent_bot/resources/UPGRADE-0.6.6.md',
             'agent_bot/resources/persistent-agent.sql',
             'agent_bot/resources/persistent-agent.sqlite.sql',
             'agent_bot/autonomy/worker.py',

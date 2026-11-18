@@ -44,6 +44,29 @@ async def test_bilibili_routes_require_auth_and_running_plugin(admin_store, admi
         assert 'qrcode_key' not in response.json()
 
 
+async def test_publication_route_requires_auth_and_scopes_page(admin_store, admin_runtime):
+    """发布历史走管理认证和运行插件租约，分页参数在调用服务前校验。"""
+    app = FastAPI()
+    install_admin(app, admin_store, admin_runtime, AdminConfig(token='offline-admin'))
+    path = '/api/v1/bilibili/publications'
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url='http://offline.test') as client:
+        headers = {'Authorization': 'Bearer offline-admin'}
+        assert (await client.get(path)).status_code == 401
+        assert (await client.get(path, headers=headers)).status_code == 503
+        service = SimpleNamespace(publications=AsyncMock(return_value={
+            'page': 2, 'page_size': 10, 'total': 0, 'items': [],
+        }))
+        admin_runtime.plugins = SimpleNamespace(running_plugin=lambda id: SimpleNamespace(
+            service=service))
+        response = await client.get(path + '?page=2', headers=headers)
+        assert response.status_code == 200
+        assert response.headers['cache-control'] == 'no-store'
+        service.publications.assert_awaited_once_with(2, 10)
+        assert (await client.get(path + '?page_size=21', headers=headers)).status_code == 422
+        service.publications.assert_awaited_once()
+
+
 @pytest.mark.parametrize('source', ['image_asset_ids', 'image_material_ids'])
 async def test_dynamic_http_route_requires_auth_runtime_and_scoped_assets(
     admin_store, admin_runtime, source,

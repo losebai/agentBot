@@ -26,33 +26,32 @@
 .autonomy-conversation-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
 .autonomy-conversation-toolbar h2 { margin: 0; font-size: 18px; }
 .autonomy-conversation-toolbar label { display: flex; align-items: center; gap: 8px; }
-.autonomy-conversation-layout { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); min-height: 440px; border-top: 1px solid #d8e1ed; }
-.autonomy-conversation-list { border-right: 1px solid #d8e1ed; max-height: 640px; overflow-y: auto; padding: 8px 12px 8px 0; }
-.autonomy-conversation-list > button:not(.ant-btn) { display: block; width: 100%; padding: 12px; border: 0; border-bottom: 1px solid #e5e7eb; border-radius: 4px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
-.autonomy-conversation-list > button:hover { background: #f3f4f6; }
-.autonomy-conversation-list > button.selected { background: #e9f5ed; box-shadow: inset 3px 0 #27824e; }
-.autonomy-conversation-list > button:focus-visible { outline: 2px solid #27824e; outline-offset: -2px; }
-.autonomy-conversation-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.6; }
-.autonomy-conversation-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; color: #667085; font-size: 12px; margin-top: 8px; }
-.autonomy-conversation-thread { min-width: 0; padding: 16px 20px; max-height: 640px; overflow-y: auto; }
-.autonomy-conversation-thread > header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; border-bottom: 1px solid #e5e7eb; padding-bottom: 16px; }
-.autonomy-conversation-thread time { color: #667085; font-size: 12px; }
-.autonomy-message { padding: 16px 0; border-bottom: 1px solid #e5e7eb; overflow-wrap: anywhere; }
-.autonomy-message.source, .autonomy-message.goal { border-left: 3px solid #b9c4cf; padding-left: 12px; }
-.autonomy-message.assistant { border-left: 3px solid #8ac09b; padding-left: 12px; }
-.autonomy-message-author { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #475467; font-size: 13px; margin-bottom: 8px; }
-.autonomy-message p { white-space: pre-wrap; margin: 8px 0 0; }
-.autonomy-result { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; margin: 8px 0 0; }
-.autonomy-message .markdown-body { min-width: 0; }
-.autonomy-message pre { max-width: 100%; overflow-x: auto; }
-.autonomy-recalled { padding-left: 20px; }
+/* 历史按时间顺序渲染为聊天气泡，思考过程只展开已保存的任务步骤和判断依据。 */
+.autonomy-chat-history { min-height: 320px; max-height: 640px; overflow-y: auto; padding: 16px 12px; border: 1px solid #d8e1ed; border-radius: 12px; background: #f8fafd; }
+.autonomy-chat-history > .ant-btn { margin-bottom: 16px; }
+.autonomy-chat-turn { display: contents; }
+.autonomy-chat-message { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 20px; overflow-wrap: anywhere; }
+.autonomy-chat-message.user { flex-direction: row-reverse; }
+.autonomy-chat-avatar { display: grid; place-items: center; flex: 0 0 32px; height: 32px; border-radius: 50%; background: #e3ecfa; color: #334155; font-size: 13px; }
+.autonomy-chat-message.assistant .autonomy-chat-avatar { background: #dff0e4; color: #25643d; }
+.autonomy-chat-body { min-width: 0; max-width: min(760px, calc(100% - 48px)); padding: 10px 16px; border: 1px solid #d8e1ed; border-radius: 12px; background: #fff; line-height: 1.75; }
+.autonomy-chat-message.user .autonomy-chat-body { background: #eaf3ff; border-color: #d4e3fa; }
+.autonomy-chat-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: #667085; font-size: 12px; }
+.autonomy-chat-meta time { font-weight: normal; }
+.autonomy-chat-body p { margin: 8px 0 0; white-space: pre-wrap; }
+.autonomy-chat-body pre { max-width: 100%; overflow-x: auto; }
+.autonomy-chat-thinking { margin: 10px 0; color: #475467; font-size: 13px; }
+.autonomy-chat-thinking summary { cursor: pointer; user-select: none; }
+.autonomy-chat-thinking ol { margin: 8px 0; padding-left: 22px; }
+.autonomy-chat-thinking li { padding: 8px 0; border-top: 1px solid #e5e7eb; }
+.autonomy-chat-thinking small { display: block; color: #667085; }
+.autonomy-chat-answer { margin-top: 10px; }
+.autonomy-chat-expired { text-align: center; color: #667085; font-size: 12px; }
 @media (max-width: 600px) {
   .autonomy-page .page-heading { align-items: flex-start; gap: 12px; }
   .autonomy-toolbar > .ant-select { width: 100%; }
   .autonomy-host { align-items: flex-start; flex-direction: column; }
-  .autonomy-conversation-layout { grid-template-columns: minmax(0, 1fr); }
-  .autonomy-conversation-list { max-height: 190px; border-right: 0; border-bottom: 1px solid #d8e1ed; padding-right: 0; }
-  .autonomy-conversation-thread { max-height: none; padding: 16px 0; }
+  .autonomy-chat-history { max-height: 65vh; padding: 12px 8px; }
 }
 
 .autonomy-composer { margin-top: 20px; display: grid; gap: 10px; }

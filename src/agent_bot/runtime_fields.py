@@ -18,6 +18,8 @@ RESTART_REQUIRED_FIELDS = frozenset(
         "command_sep",
         "session_expire_timeout",
         "onebot_v11_access_token",
+        "onebot_v11_account_tokens",
+        "onebot_v11_accounts",
         "onebot_v11_secret",
         "onebot_v11_ws_urls",
         "onebot_v11_api_roots",

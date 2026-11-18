@@ -77,7 +77,8 @@ class JobToolSession:
         self.definitions = (
             ToolDefinition(
                 name="job",
-                source="chat",
+                # Job 由内置任务服务直接绑定，QQ 仅提供当前会话身份和投递边界。
+                source="builtin",
                 description=(
                     "管理当前用户当前会话的一次性或周期定时 Agent 任务。"
                     "仅当前发言人本轮明确向你提出定时要求时 create；"

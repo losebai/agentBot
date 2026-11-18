@@ -8,6 +8,7 @@ function setup(running = true) {
   const fetcher = vi.fn(async (url, options) => {
     const path = String(url);
     if (path.endsWith('/auth')) return Response.json({ password_required: false });
+    if (path.endsWith('/tenants')) return Response.json([]);
     if (path.endsWith('/plugins')) return Response.json(['qqbot', 'bilibili', 'comfy'].map(id => ({
       id, name: id === 'qqbot' ? 'QQBot' : id === 'comfy' ? 'ComfyUI' : 'B站',
       version: 'offline', description: '内置平台插件',
@@ -115,6 +116,8 @@ it('Comfy 连接与工作流归属插件配置，离开返回保留连接草稿'
 it('插件状态刷新保留当前 QQ 设置草稿，不把状态检查当作丢弃修改', async () => {
   setup();
   render(<PluginConfiguration token="offline" pluginId="qqbot" />);
+  // QQ 设置位于配置 Tab，账号列表是默认入口。
+  fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
   const nickname = await screen.findByLabelText('机器人名称');
   fireEvent.change(nickname, { target: { value: '未保存名字' } });
   const refresh = screen.getByText('刷新状态', { selector: 'button > span' }).closest('button')!;
@@ -128,6 +131,8 @@ it('离开QQ配置保留草稿，同时取消所属 NapCat 读取', async () => 
   render(<App />);
   const nav = await screen.findByLabelText('主导航');
   fireEvent.click(await within(nav).findByText('QQ 配置', { selector: 'button' }));
+  // QQ 设置位于配置 Tab，账号列表是默认入口。
+  fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
   const nickname = await screen.findByLabelText('机器人名称');
   fireEvent.change(nickname, { target: { value: '跨页面草稿' } });
   const signal = fetcher.mock.calls.find(([url]) => String(url).endsWith('/napcat/plugin'))?.[1]?.signal;
@@ -148,6 +153,8 @@ it('返回配置页先验证本次运行状态，不按离开前缓存提前读�
     return response(url, options);
   });
   const view = render(<PluginConfiguration token="offline" pluginId="qqbot" />);
+  // QQ 设置位于配置 Tab，账号列表是默认入口。
+  fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
   const nickname = await screen.findByLabelText('机器人名称');
   view.rerender(<PluginConfiguration token="offline" pluginId="qqbot" active={false} />);
   delayed = true;
@@ -166,6 +173,8 @@ it('QQ 设置移入独立配置，共享配置不再重复展示 QQ 分类', asy
   const nav = await screen.findByLabelText('主导航');
   fireEvent.click(await within(nav).findByText('QQ 配置', { selector: 'button' }));
   expect(await screen.findByLabelText('QQ NapCat 接入')).toBeVisible();
+  // QQ 设置位于配置 Tab，账号列表是默认入口。
+  fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
   const nickname = await screen.findByLabelText('机器人名称');
   expect(nickname).toBeVisible();
   const categories = await screen.findByLabelText('机器人配置分类');
@@ -177,8 +186,9 @@ it('QQ 设置移入独立配置，共享配置不再重复展示 QQ 分类', asy
   const write = fetcher.mock.calls.find(([, options]) => options?.method === 'PATCH')?.[1];
   expect(JSON.parse(write?.body)).toEqual({ expected_revision: 1, values: { nickname: ['新名字'] } });
   fireEvent.click(within(nav).getByText('机器人配置', { selector: 'button' }));
-  expect(await screen.findByLabelText('监听端口')).toBeVisible();
   const sharedCategories = screen.getAllByLabelText('机器人配置分类').find(element => !element.closest('[hidden]'))!;
+  fireEvent.click(within(sharedCategories).getByRole('button', { name: '基础设置' }));
+  expect(await screen.findByLabelText('监听端口')).toBeVisible();
   expect(within(sharedCategories).queryByText('QQ', { selector: 'button' })).not.toBeInTheDocument();
   expect(screen.getByLabelText('机器人名称')).not.toBeVisible();
 });

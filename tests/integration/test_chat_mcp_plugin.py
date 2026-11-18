@@ -53,7 +53,7 @@ async def test_tool_request_context_is_available_only_during_the_ai_call(
         bot, event, "group-session"
     ) as (tools, token):
         assert tools == (
-            "memory", "naraka_query", "naraka_search", "mention_member",
+            "file_send", "memory", "naraka_query", "naraka_search", "mention_member",
             "local_workflow_tasks", "local_workflow_cancel",
         )
         assert token is not None

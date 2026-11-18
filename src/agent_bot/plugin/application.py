@@ -44,6 +44,7 @@ from agent_bot.integrations.onebot import (
     ConversationQueueProcessor,
     DrawingCommandHandler,
     EventContextService,
+    GreetingService,
     GroupAutoSpeakTrigger,
     MessageRouting,
     NarakaCommandHandler,
@@ -62,6 +63,7 @@ from agent_bot.materials.receiver import MaterialReceiver
 from agent_bot.media.config import MediaConfig
 from agent_bot.media.receiver import VideoAssetReceiver
 from agent_bot.media.resources import MediaResources
+from agent_bot.media.speech import SpeechService
 from agent_bot.memory_store import (
     ChatMemoryStoreError,
     GroupContextPolicy,
@@ -140,6 +142,12 @@ def _log_auto_speak_error(error_type: str) -> None:
     """记录已脱敏的自动发言异常类型。"""
 
     logger.warning("自动发言本轮失败：{}", error_type)
+
+
+def _log_greeting_error(error_type: str) -> None:
+    """仅记录主动问候的异常类型，不写入账号和提示词。"""
+
+    logger.warning("主动问候本轮失败：{}", error_type)
 
 
 _context = current_context()
@@ -230,7 +238,7 @@ def _publish_runtime_state(state: _RuntimeState) -> None:
     global access_policy, ai_client, model_guard, conversation_store, chat_service
     global group_recent_context_store
     global message_counter, auto_speak_service, naraka_client, naraka_service
-    global comfy_client, workflow_service, tts_client
+    global comfy_client, workflow_service
 
     state.conversation_store.update_policy(
         SessionContextPolicy(
@@ -269,7 +277,6 @@ def _publish_runtime_state(state: _RuntimeState) -> None:
     naraka_service = state.naraka_service
     comfy_client = state.comfy_client
     workflow_service = state.workflow_service
-    tts_client = state.tts_client
     if _queue_processor is not None:
         _bind_scheduled_executor(state)
 
@@ -367,18 +374,32 @@ if _context is not None:
 
 
 def _plugin_tool_names() -> tuple[ChatToolName, ...]:
-    """宿主实时服务授予B站及表情工具，停用插件不能沿用保存的启用列表。"""
+    """QQ 聊天仅授予交互工具；表情选择由宿主系统决策独立调用。"""
     if _context is None:
         return ()
     from agent_bot.plugins.bilibili.contracts import BILIBILI_TOOLS
-    from agent_bot.plugins.stickers.tool_contracts import STICKER_TOOLS
 
     names = set()
     if _context.runtime.bilibili_service is not None:
         names.update(BILIBILI_TOOLS)
-    if getattr(_context.runtime, "sticker_service", None) is not None:
-        names.update(STICKER_TOOLS)
     return tuple(sorted(names))
+
+
+def _gpt_sovits_service() -> SpeechService | None:
+    """借用 GPT-SoVITS 插件的生成服务，QQ 不保存客户端或资源所有权。"""
+    if _context is not None:
+        plugin = _context.runtime.gpt_sovits_plugin
+        return plugin if plugin is not None and plugin.available else None
+    return None
+
+
+def _workflow_plugin_enabled() -> bool:
+    """只有宿主实际装配并运行 Comfy 插件时才签发工作流工具。"""
+
+    if _context is None:
+        # 兼容旧的直接 NoneBot 入口：工作流服务本身仍受业务开关控制。
+        return True
+    return _context.runtime.comfy_plugin is not None
 
 
 _tool_session_manager = ChatToolSessionManager(
@@ -388,8 +409,10 @@ _tool_session_manager = ChatToolSessionManager(
     group_member_refresher=lambda bot, group_id: _refresh_group_members(bot, group_id),
     chat_context_provider=lambda event: _event_context.chat_context(event),
     workflow_service_provider=lambda: workflow_service,
+    workflow_plugin_enabled_provider=_workflow_plugin_enabled,
     image_tasks_provider=lambda: image_queue.image_tasks,
-    tts_service_provider=lambda: tts_client,
+    # 语音客户端由 GPT-SoVITS 插件公开借用，QQ 只负责会话授权和 OneBot 投递。
+    tts_service_provider=lambda: _gpt_sovits_service(),
     memory_store_provider=lambda: (
         _tagged_memory_store if plugin_config.chat_tagged_memory_enabled else None
     ),
@@ -432,6 +455,8 @@ _runtime_gate = _context.runtime.gate if _context is not None else RuntimeLeaseG
 _channel_ready = asyncio.Event()
 _channel_closed = False
 _auto_speak_task: asyncio.Task[None] | None = None
+_greeting_service: GreetingService | None = None
+_greeting_task: asyncio.Task[None] | None = None
 _ai_job_task: asyncio.Task[None] | None = None
 _ai_job_runner_task: asyncio.Task[None] | None = None
 _settings_refresh_task: asyncio.Task[None] | None = None
@@ -500,6 +525,9 @@ class _ConversationProcessor(ConversationQueueProcessor):
                 session_id, request_id, **kwargs,
             ),
             failure_recorder=lambda *args, **kwargs: chat_service.record_failure(*args, **kwargs),
+            sticker_service_provider=lambda: (
+                _context.runtime.sticker_service if _context is not None else None
+            ),
         )
 
 
@@ -511,7 +539,7 @@ image_queue = None
 
 def initialize_channel_runtime() -> None:
     """公共快照已建立后分配 QQ 客户端和队列，同步准备只注册处理器。"""
-    global _runtime_state, _queue_resources, _redis_client
+    global _runtime_state, _queue_resources, _redis_client, _greeting_service
     global conversation_queue, image_queue, _conversation_queue_store, _queue_processor
 
     if _runtime_state is None:
@@ -538,6 +566,13 @@ def initialize_channel_runtime() -> None:
     image_queue = _queue_resources.image_queue
     _queue_processor = processor
     _bind_scheduled_executor(_runtime_state)
+    _greeting_service = GreetingService(
+        config_provider=lambda: plugin_config,
+        bot_provider=_get_auto_speak_bot,
+        job_submitter=lambda job: conversation_queue.enqueue(job),
+        session_secret_provider=lambda: _session_secret,
+        on_error=_log_greeting_error,
+    )
 
 
 if _context is None:
@@ -716,6 +751,19 @@ async def start_auto_speak() -> None:
 
 
 @_legacy_startup
+async def start_greeting() -> None:
+    """启动私聊主动问候；是否启用和频率由运行配置决定。"""
+    global _greeting_task
+    if _greeting_service is None:
+        return
+    _greeting_task = start_background_task(
+        _greeting_task,
+        _greeting_service.run,
+        name="chat-greeting",
+    )
+
+
+@_legacy_startup
 async def start_ai_job_polling() -> None:
     """分别启动执行与投递轮询，两者均在租约内读取最新配置。"""
     global _ai_job_task, _ai_job_runner_task
@@ -763,6 +811,15 @@ async def stop_auto_speak() -> None:
     )
     if _auto_speak_task is task:
         _auto_speak_task = None
+
+
+async def stop_greeting() -> None:
+    """取消私聊主动问候并等待轮询任务释放。"""
+    global _greeting_task
+    task = _greeting_task
+    await stop_background_task(task, error_message="主动问候任务异常结束：{}")
+    if _greeting_task is task:
+        _greeting_task = None
 
 
 async def _close_runtime_state(state: _RuntimeState) -> None:
@@ -840,12 +897,23 @@ def acquire_runtime(*, wait: bool = True, read_only: bool = False):
 
 async def check_management_readiness() -> bool:
     """检查所选队列存储与消费者；本地模式不访问 Redis，QQ 未连接不影响就绪。"""
+    return await management_readiness_issue() is None
+
+
+async def management_readiness_issue() -> str | None:
+    """用固定错误码区分持久存储与消费者故障，不暴露数据库路径和任务。"""
     try:
         storage = _queue_resources if _queue_bootstrap.backend == "sqlite" else _redis_client
         reachable = await asyncio.wait_for(storage.ping(), timeout=2)
     except Exception:
-        return False
-    return bool(reachable and conversation_queue.running and image_queue.running)
+        return "QUEUE_STORAGE_UNAVAILABLE"
+    if not reachable:
+        return "QUEUE_STORAGE_UNAVAILABLE"
+    if conversation_queue is None or not conversation_queue.running:
+        return "TEXT_QUEUE_CONSUMER_STOPPED"
+    if image_queue is None or not image_queue.running:
+        return "IMAGE_QUEUE_CONSUMER_STOPPED"
+    return None
 
 
 async def _settings_refresh_loop() -> None:
@@ -1190,7 +1258,7 @@ async def close_clients() -> None:
         _channel_ready.set()
         storage = _queue_resources if _queue_bootstrap.backend == "sqlite" else _redis_client
         await close_actions([
-            stop_auto_speak, stop_ai_job_polling, stop_memory_cleanup,
+            stop_auto_speak, stop_greeting, stop_ai_job_polling, stop_memory_cleanup,
             *([conversation_queue.stop] if conversation_queue is not None else []),
             *([image_queue.stop] if image_queue is not None else []),
             *([_chat_mcp_server.stop] if _chat_mcp_server is not None else []),
@@ -1199,6 +1267,7 @@ async def close_clients() -> None:
               if _runtime_state is not None else []),
         ])
         return
+    await stop_greeting()
     await stop_ai_job_polling()
     try:
         try:

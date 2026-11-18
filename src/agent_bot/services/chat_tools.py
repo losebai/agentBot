@@ -24,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from agent_bot.agent.tools.policy import WORKFLOW_TOOLS
 from agent_bot.database_pool import finish_database_write
 from agent_bot.integrations.tagged_memory_store import (
     TaggedMemoryCapacityError,
@@ -32,7 +33,7 @@ from agent_bot.integrations.tagged_memory_store import (
 )
 from agent_bot.integrations.workflow_store import WorkflowNotFoundError
 from agent_bot.media.contracts import MediaOwner
-from agent_bot.media.speech import GeneratedSpeech, GptSoVitsError
+from agent_bot.media.speech import GeneratedSpeech, GptSoVitsError, SpeechService
 from agent_bot.mentions import (
     AmbiguousMentionTargetError,
     InvalidGroupMemberDataError,
@@ -135,10 +136,6 @@ class _WorkflowService(Protocol):
         workflow_sha256: str | None = None,
         duration_seconds: int | None = None,
     ) -> GeneratedWorkflowImage: ...
-
-
-class _TtsService(Protocol):
-    async def generate(self, text: str) -> GeneratedSpeech: ...
 
 
 class ImageTaskService(Protocol):
@@ -247,13 +244,15 @@ class ChatToolContext:
     # 仅真实主人入站事件签发；不从群消息、模型参数或自动任务继承。
     material_library_access: bool = False
     workflow_request_scope: str = field(default_factory=lambda: secrets.token_hex(16))
-    tts_service: _TtsService | None = None
+    tts_service: SpeechService | None = None
     tts_collector: SpeechCollector | None = field(default=None, repr=False)
     job_id: str | None = None
     operation_store: ToolOperationStore | None = field(default=None, repr=False)
     deadline_at: float | None = None
     memory_session: MemorySession | None = field(default=None, repr=False)
     bot_config_tools: BotConfigTools | None = field(default=None, repr=False)
+    # 插件生命周期把 Comfy 能力写入会话快照，避免仅凭历史授权直接调用工作流。
+    workflow_plugin_enabled: bool = True
 
     def ensure_active(self) -> None:
         """工具回调和实际副作用均不得超过原消息的绝对截止时间。"""
@@ -352,6 +351,8 @@ class ChatToolRegistry:
             raise ChatToolError("NOT_FOUND", "工具不存在")
         if name not in context.allowed_tools:
             raise ChatToolError("FORBIDDEN", "当前请求未授权此工具")
+        if name in WORKFLOW_TOOLS and not context.workflow_plugin_enabled:
+            raise ChatToolError("UNAVAILABLE", "工作流插件未启用")
         try:
             value = await definition.handler(dict(arguments or {}), context)
             content = _json_content(value)

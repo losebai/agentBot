@@ -16,13 +16,14 @@ from agent_bot.bootstrap import (
     scrub_runtime_environment,
 )
 from agent_bot.core.application import assemble_runtime
-from agent_bot.napcat.supervisor import NapCatSupervisor
+from agent_bot.napcat.supervisor import NapCatAccountManager, NapCatSupervisor
 from agent_bot.settings import VersionedSettings
 from agent_bot.startup_settings import StartupSettingsStore
 
 
 def create_application(
-    stored: VersionedSettings, admin: AdminConfig, *, napcat: NapCatSupervisor | None = None,
+    stored: VersionedSettings, admin: AdminConfig, *,
+    napcat: NapCatSupervisor | NapCatAccountManager | None = None,
     standalone_plugin: str | None = None,
 ) -> FastAPI:
     """独立进程只在内存固定插件选择；桌面可注入所属托管上下文。"""
@@ -47,6 +48,8 @@ def create_application(
     if not isinstance(app, FastAPI):
         raise ValueError("taobot management requires a FastAPI application")
     app.state.napcat = napcat
+    if napcat is not None and hasattr(napcat, "connection_settings"):
+        napcat.startup = startup
     if standalone_plugin is None:
         runtime, plugins = assemble_runtime(stored, driver, app)
     else:

@@ -31,6 +31,12 @@ class StaticConfigBase(BaseModel):
 
     model_config = ConfigDict(extra="ignore", hide_input_in_errors=True, str_strip_whitespace=True)
 
+    @field_validator("onebot_v11_account_tokens", mode="before", check_fields=False)
+    @classmethod
+    def preserve_onebot_tokens(cls, value: object) -> object:
+        """启动环境的 JSON 凭据也保留原字面值，最终约束统一由完整模型校验。"""
+        return RuntimeConfig.preserve_onebot_account_secrets(value)
+
     @field_validator("agent_bot_comfy_args", check_fields=False)
     @classmethod
     def validate_comfy_arguments(cls, value: list[str]) -> list[str]:
@@ -51,6 +57,8 @@ class StaticConfigBase(BaseModel):
             "command_sep",
             "chat_mcp_allowed_hosts",
             "agent_bot_comfy_args",
+            "onebot_v11_account_tokens",
+            "onebot_v11_accounts",
         }:
             return json.loads(value)
         if info.field_name == "session_expire_timeout":

@@ -9,6 +9,7 @@ import type { CompletionMetadata } from '../ai-types';
 import type { ChatMessage, ServiceStatus } from '../types';
 import { AgentChat } from '../components/AgentChat';
 import { MediaGenerator } from '../components/MediaGenerator';
+import { displayModel } from '../model-display';
 
 function newSession() {return Array.from(crypto.getRandomValues(new Uint8Array(12)),byte=>byte.toString(16).padStart(2,'0')).join('');}
 /** 每次切换卸载旧模式，释放执行、上传和附件预览。 */
@@ -63,6 +64,6 @@ function OrdinaryChat({token}:{token:string}) {
     <div className="conversation" aria-live="polite">{!messages.length&&!partial&&<div className="conversation-empty"><div className="bot-mark">TB</div><h2>开始一段对话</h2><p>发送消息，检查模型配置与服务连接。</p></div>}{messages.map((message,index)=><article className={`message ${message.role}`} key={index}><div className="message-avatar">{message.role==='user'?'你':'TB'}</div><div className="message-body"><span className="message-name">{message.role==='user'?'你':'taobot'}</span><MarkdownRenderer content={message.content}/></div></article>)}
       {partial&&<><article className="message user"><div className="message-avatar">你</div><div className="message-body"><MarkdownRenderer content={partial.prompt}/></div></article><article className="message assistant"><div className="message-avatar">TB</div><div className="message-body"><Tag>{partial.state}</Tag><MarkdownRenderer content={partial.content || (sending?'正在等待模型回复…':'此轮没有生成正文。')}/></div></article></>}
     </div><div className="composer"><label className="sr-only" htmlFor="chat-message">消息</label><Input.TextArea id="chat-message" value={input} maxLength={2000} disabled={sending} placeholder="输入消息…" autoSize={{minRows:2,maxRows:6}} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();void send();}}}/><div className="composer-footer"><span>{input.length}/2000 · Ctrl + Enter 发送</span>{sending?<Button danger onClick={()=>controller.current?.abort()}>停止生成</Button>:<Button type="primary" icon={<SendOutlined aria-hidden/>} disabled={!input.trim()} onClick={()=>void send()}>发送消息</Button>}</div></div>
-    {metadata&&<p className="result-metadata">{metadata.model} · {metadata.duration_ms} ms · {metadata.usage.total_tokens ?? '—'} tokens · 请求 {metadata.request_id}</p>}
+    {metadata&&<p className="result-metadata">{displayModel(metadata.model)} · {metadata.duration_ms} ms · {metadata.usage.total_tokens ?? '—'} tokens · 请求 {metadata.request_id}</p>}
   </div>;
 }

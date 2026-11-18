@@ -10,10 +10,11 @@ import { modelSettingNames, SettingsModelSelect, useSettingsModels } from '../co
 import { SettingsAgentSelect } from '../components/SettingsAgentSelect';
 import { useRunningPlugins } from '../plugin-runtime';
 import { quickSettingGroups, quickSettingNames } from './quick-settings';
+import { restartNotice } from '../restartFields';
 
 // 分类仅改变展示，共享同一草稿与版本；按字段用途归类，不用描述文本猜测。
 const categories = [
-  { key: 'quick', label: '快速设置', description: '集中修改常用模型、提示词、功能开关与 OneBot 接入，保存后同步到对应分类。' },
+  { key: 'quick', label: '快速设置', description: '集中修改常用模型、提示词、功能开关与访问权限，保存后同步到对应分类。' },
   { key: 'decision', label: '自动决策', description: '统一判断是否自动回复、主动发言、执行任务、归纳记忆、反思和吸取经验。选择独立模型并开启后热更新。' },
   { key: 'basic', label: '基础设置', description: '服务资源、会话与其他基础配置。' },
   { key: 'llm', label: 'LLM设置', description: '模型、Agent、推理、图片理解与生成和提示词。' },
@@ -52,7 +53,9 @@ const nativeAudioSettingNames = new Set([
 ]);
 // 兼容旧服务端快照：菜单开关、内部搜索预算和旧全局模型均不能编辑或提交。
 const hiddenSettingNames = new Set(['app_enabled_plugins', 'chat_web_search_max_steps', 'chat_auto_decision_prompt',
-  'chat_model', 'chat_vision_model', 'chat_image_model']);
+  'chat_model', 'chat_vision_model', 'chat_image_model',
+  'onebot_v11_access_token', 'onebot_v11_secret', 'onebot_v11_ws_urls', 'onebot_v11_api_roots',
+  'onebot_v11_account_tokens', 'onebot_v11_accounts']);
 
 /** 仅展示当前决策方式的依赖，切换方式时不删除另一方式的草稿或已存值。 */
 function visibleDecisionField(name: string, backend: string, unified = false): boolean {
@@ -82,7 +85,7 @@ function fieldCategory(field: SettingField): Category {
   if (name.startsWith('chat_sticker_')) return 'stickers';
   if (gptSoVitsSettingNames.has(name)) return 'gpt_sovits';
   if (replySettingNames.has(name) || [
-    'chat_auto_', 'chat_group_', 'chat_user_message_', 'chat_job_', 'chat_multi_reply_',
+    'chat_auto_', 'chat_greeting_', 'chat_group_', 'chat_user_message_', 'chat_job_', 'chat_multi_reply_',
   ].some(prefix => name.startsWith(prefix))) return 'reply';
   if (name.startsWith('agent_bot_napcat_') || qqSettingNames.has(name) || [
     'onebot_', 'chat_allowed_', 'chat_blocked_',
@@ -275,6 +278,11 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
           value={String(value)} onChange={change}>
           <option value="interval">定时模式</option><option value="message">消息模式</option>
         </ChoiceSelect>
+          : field.name === 'chat_greeting_frequency' ? <ChoiceSelect id={id} disabled={readOnly}
+          value={String(value)} onChange={change}>
+          <option value="off">关闭</option><option value="low">低频（1 小时）</option>
+          <option value="medium">中频（30 分钟）</option><option value="high">高频（10 分钟）</option>
+        </ChoiceSelect>
           : modelSettingNames.has(field.name) ? <SettingsModelSelect id={id} value={String(value)}
           readOnly={readOnly} nullable={modelCanClear}
           directory={models} onChange={change} vision={field.name === 'chat_sticker_model'} />
@@ -308,9 +316,9 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_history_turns' && <small>存储上限 {String(value)} 轮（每轮按 2 条消息估算）；超限批量裁切后目标为 {retainedHistoryMessages} 条消息，约 {retainedHistoryMessages / 2} 轮。字符上限可能使实际更少；单次请求还受 100 条消息总上限约束，含系统、摘要与当前输入。正在处理的输入保留到请求结束。设为 0 不保留近期历史。</small>}
         {field.name === 'chat_history_max_chars' && <small>历史字符上限，独立于轮数；开启自动压缩时，裁到此上限与上下文压缩阈值中较小者的一半；关闭时只按此上限的一半裁切。是否生成摘要由“会话心智记忆”独立控制。</small>}
         {field.name === 'nickname' && <small>每行一个名称或别名，保存后热更新；留空关闭名字触发。</small>}
-        {field.name === 'chat_auto_decision_enabled' && <small>开启后自动行为先用统一模型判断，允许才执行；取代主动发言的单独决策。功能开关、暂停、黑名单和权限限制仍先检查。默认关闭以保留现有行为。</small>}
+        {field.name === 'chat_auto_decision_enabled' && <small>开启后自动行为先用统一模型判断，允许才执行；QQ 表情也由此模型决定是否发送及选取哪张。功能开关、暂停、黑名单和权限限制仍先检查。关闭时不会自动发送表情。</small>}
         {field.name === 'chat_auto_decision_knowledge_enabled' && <small>独立开关，默认关闭。开启后，每次模型调用结束及自我演变发生时，后台使用下方决策模型判断是否值得新增知识条目。只收录有来源、可复用的通用知识，拒绝个人资料与无依据结论；不控制回复、任务执行或人格变化。判断本身不会递归触发收录，结果在来源调用记录中查看。</small>}
-        {field.name === 'chat_auto_decision_model' && <small>所有自动判断共用此模型，生成回复和执行任务仍使用原模型。模型错误、超时或返回无效结果时停止本次自动动作，不切换模型；依据和结果在调用记录的系统调用中查看。</small>}
+        {field.name === 'chat_auto_decision_model' && <small>自动行为和 QQ 表情是否发送、选择候选共用此模型；表情语境检索仍使用下方独立模型。生成回复和执行任务仍使用原模型。模型错误、超时或返回无效结果时停止本次自动动作，不切换模型；依据和结果在调用记录的系统调用中查看。</small>}
         {field.name === 'chat_sticker_model' && <small>独立选择已启用且开启视觉能力的模型，用于图片说明和文字语境匹配。留空可先维护图库，手动填写说明。</small>}
         {field.name === 'chat_sticker_vision_prompt' && <small>可补充希望识别的细节或表达风格；留空使用默认识图要求，自定义标签不会被识图覆盖。</small>}
         {field.name === 'superusers' && <small>填写主人 QQ 号的 JSON 数组，如 ["123456789"]；保存后手动重启后端生效。QQ 用户均可使用配置查询工具，配置修改工具仅主人可用，留空数组不授权修改；密钥请在管理页面编辑。</small>}
@@ -323,6 +331,9 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_auto_speak_initial_delay_seconds' && <small>仅定时模式使用，设置启动后首次检查的延迟秒数。</small>}
         {field.name === 'chat_auto_speak_message_interval_seconds' && <small>仅消息模式使用，按群限制两次决策检查的最短间隔，单位秒；0 不限制，不影响定时模式。</small>}
         {field.name === 'chat_auto_speak_prompt' && <small>留空沿用人设与自动回复规则。message 使用触发时消息，interval 使用群里最新有效消息，无需填写生成引导句。</small>}
+        {field.name === 'chat_greeting_frequency' && <small>启用后按频率向主人 QQ 主动发送私聊问候；发送机器人离线时跳过本轮，恢复在线后继续调度。</small>}
+        {field.name === 'chat_greeting_bot_id' && <small>填写实际在线的发送机器人 QQ 号；问候会复用普通私聊队列和当前角色配置。</small>}
+        {field.name === 'chat_greeting_owner_id' && <small>填写接收问候的主人 QQ 号；启用主动问候时必须与发送机器人同时配置。</small>}
         {field.name === 'onebot_v11_access_token' && <small>{readOnly
           ? '当前字段由启动环境覆盖或缺少启动文件，请检查启动配置；与 NapCat Token 保持一致。'
           : '静态启动配置，可在这里保存；手动“服务→重启后端”后生效，请与 NapCat Token 保持一致。留空不修改。'}</small>}
@@ -352,7 +363,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
     {saved && <Alert message="配置已保存；请查看应用版本与重启提示。" type="success" showIcon className="notice" />}
     {snapshot && <div className="version-strip"><span>数据库版本 {snapshot.database_revision} · 运行时版本 {snapshot.applied_revision}</span>
       <Tag color={snapshot.database_revision === snapshot.applied_revision && !snapshot.restart_required_fields.length ? 'green' : 'gold'}>
-        {snapshot.restart_required_fields.length ? `需要重启：${snapshot.restart_required_fields.join(', ')}` : snapshot.database_revision !== snapshot.applied_revision ? '等待热刷新' : '已应用'}</Tag></div>}
+        {snapshot.restart_required_fields.length ? restartNotice(snapshot.restart_required_fields, true) : snapshot.database_revision !== snapshot.applied_revision ? '等待热刷新' : '已应用'}</Tag></div>}
     <div className={`settings-layout${embedded && visibleCategories.length <= 1 ? ' settings-layout-single' : ''}`}>
       {(!embedded || visibleCategories.length > 1) && <nav className="settings-navigation" aria-label="机器人配置分类">
         {visibleCategories.map(item => <button key={item.key} type="button"

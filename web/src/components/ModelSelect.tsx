@@ -2,6 +2,7 @@ import { Select } from 'antd';
 import { useId } from 'react';
 import type { AiModel } from '../ai-types';
 import { useSelectionValidity } from './ChoiceSelect';
+import { displayModel } from '../model-display';
 
 /** 旧别名不能占用其他记录的稳定引用命名空间；分页未加载目标时同样拒绝确认。 */
 export function ambiguousModelReference(models: AiModel[], value: string) {
@@ -45,7 +46,7 @@ export function ModelSelect({ id, models, value, onChange, disabled, loading, pl
   }
   // 未加载或停用的已有身份只作为禁用项保留，不产生 onChange，也不改选其他记录。
   if (current && (!selected || !selected.enabled)) options.unshift({ label: '当前配置', options: [{
-    value: current, label: selected ? `${selected.upstream_model}（已停用）` : `保留当前配置（${current}）`,
+    value: current, label: selected ? `${selected.upstream_model}（已停用）` : `保留当前配置（${displayModel(String(current))}）`,
     disabled: true, search: '',
   }] });
   return <span ref={root} className="choice-control"><Select id={id ?? generatedId} className="model-select" value={current} disabled={disabled} loading={loading}

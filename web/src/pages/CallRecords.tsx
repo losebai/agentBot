@@ -12,6 +12,7 @@ import { DetailDialog } from '../components/DetailDialog';
 import { AgentToolSteps } from '../components/AgentToolSteps';
 import { RecordPagination } from '../components/RecordPagination';
 import { RecordJson } from '../components/RecordJson';
+import { displayModel } from '../model-display';
 
 const types = {ordinary: '普通调用', agent: 'Agent 调用', auto_speak: '自动发言决策', unknown: '历史未知类型'};
 const systemTypes = {auto_speak: '自动发言决策', command: '指令与自主任务'};
@@ -34,6 +35,7 @@ function automaticDecisionAction(data: unknown): string | undefined {
     discover_task: '发现任务', summarize_memory: '归纳记忆', apply_memory: '写入记忆',
     self_reflection: '自我反思', learn_experience: '吸取教训', evolve_personality: '演化习惯',
     knowledge_admission: '知识收录判断',
+    reply_actions: '回复侧表情与知识决策',
   };
   if (value.call_origin === 'automatic_decision' && typeof value.decision_action === 'string') {
     return names[value.decision_action] ?? value.decision_action;
@@ -178,7 +180,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
     </form>
     {busy && <div role="status" aria-label="正在加载记录"><Spin size="small" /> 正在加载记录…</div>}
     <div className="panel table-wrap" aria-busy={busy}><table className="data-table"><thead><tr><th>ID / 时间</th><th>类型 / 会话</th><th>模型</th><th>Token 用量</th><th>状态 / 耗时</th><th>操作</th></tr></thead><tbody>
-      {page.items.map(item => <tr key={item.id}><td>#{item.id}<small>{item.create_time?.replace('T', ' ') ?? '时间未知'}</small></td><td><Tag>{item.system_kind ? systemTypes[item.system_kind] : types[item.type]}</Tag><small>{item.session_Id ?? '—'}</small></td><td>{item.model ?? '—'}<small>{item.provider_name ?? '供应商未知'}</small></td><td><CallTokenUsage usage={item.usage} compact /></td><td>{statuses[item.status] ?? item.status}<small>{item.duration === null ? '耗时未知' : `${item.duration} ms`}</small></td><td><Button disabled={busy} onClick={() => void open(item.id)}>查看详情</Button></td></tr>)}
+      {page.items.map(item => <tr key={item.id}><td>#{item.id}<small>{item.create_time?.replace('T', ' ') ?? '时间未知'}</small></td><td><Tag>{item.system_kind ? systemTypes[item.system_kind] : types[item.type]}</Tag><small>{item.session_Id ?? '—'}</small></td><td>{displayModel(item.model)}<small>{item.provider_name ?? '供应商未知'}</small></td><td><CallTokenUsage usage={item.usage} compact /></td><td>{statuses[item.status] ?? item.status}<small>{item.duration === null ? '耗时未知' : `${item.duration} ms`}</small></td><td><Button disabled={busy} onClick={() => void open(item.id)}>查看详情</Button></td></tr>)}
     </tbody></table>{!busy && !page.items.length && <p className="empty-list">暂无符合条件的调用记录。</p>}</div>
     <RecordPagination current={pageNumber} pageSize={pageSize} total={total} loading={busy}
       countFailed={Boolean(countError)}
@@ -193,7 +195,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
       <p>来源：{detail.source} · 原始 ID：{detail.source_id}</p>
       {failureCode(detail.data) && <Alert type="error" message={`原调用失败：${failureCode(detail.data)}`} />}
       <h3>Token 用量</h3><CallTokenUsage usage={detail.usage} />
-      <h3>用户输入</h3><pre>{detail.content ?? '未记录'}</pre><h3>模型回复</h3><MarkdownRenderer content={detail.replay_context || '没有回复正文。'} />
+      <h3>用户输入</h3><pre>{detail.content ?? '未记录'}</pre><h3>模型回复</h3><MarkdownRenderer content={detail.status === 'failed' ? displayModel(detail.replay_context || '没有回复正文。') : detail.replay_context || '没有回复正文。'} />
       <RecordJson key={`context-${detail.id}`} title="请求上下文" value={detail.request_context} empty="历史记录未保存请求上下文。" />
       <RecordJson key={`data-${detail.id}`} title="响应数据" value={detail.data} empty="未记录" />
       {detail.type === 'agent' && <><h3>工具调用</h3><AgentToolSteps steps={detail.tool_steps ?? []} /></>}
@@ -203,12 +205,12 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
         <p>各次调用独立保留输入、输出、错误与用量。失败说明生成成功不表示原任务成功。</p>
         {detail.related_records!.map(record => <article key={record.id}>
           <h4>{failureExplanation(record.data) ? '失败说明' : '关联原调用'} #{record.id}</h4>
-          <p>状态：{statuses[record.status] ?? record.status} · 模型：{record.model ?? '未调用模型'}</p>
+          <p>状态：{statuses[record.status] ?? record.status} · 模型：{record.model ? displayModel(record.model) : '未调用模型'}</p>
           <p>请求 ID：{record.request_id ?? '—'}</p>
           {failureCode(record.data) && <Alert type="error" message={`失败原因：${failureCode(record.data)}`} />}
           <CallTokenUsage usage={record.usage} />
           <h4>输入</h4><pre>{record.content ?? '未记录'}</pre>
-          <h4>输出</h4><MarkdownRenderer content={record.replay_context || '没有回复正文。'} />
+          <h4>输出</h4><MarkdownRenderer content={record.status === 'failed' ? displayModel(record.replay_context || '没有回复正文。') : record.replay_context || '没有回复正文。'} />
           <RecordJson title="关联请求上下文" value={record.request_context} empty="未记录" />
           <RecordJson title="关联响应数据" value={record.data} empty="未记录" />
           {record.type === 'agent' && <AgentToolSteps steps={record.tool_steps ?? []} />}

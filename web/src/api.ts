@@ -1,6 +1,8 @@
-import type { BotInfo, ChatMessage, ChatResponse, ComfyStatus, DeadLetterClearResult, DeadLetterStatus, JsonValue, NapCatLogin, NapCatStatus, PluginInfo, ServiceStatus, SettingsSnapshot } from './types';
+import type { BotInfo, ChatMessage, ChatResponse, ComfyStatus, DeadLetterClearResult, DeadLetterStatus, JsonValue, NapCatAccount, NapCatConnectionPatch, NapCatLogin, NapCatProfilePatch, NapCatStatus, PluginInfo, ServiceStatus, SettingsSnapshot } from './types';
 import { readChatEvents } from './stream';
 import type { BilibiliQr, BilibiliStatus } from './components/BilibiliPlugin';
+import type { BilibiliPublicationPage } from './components/BilibiliPublications';
+import { displayModel } from './model-display';
 
 export class ApiFailure extends Error {
   constructor(message: string, public status: number, public code: string, public requestId?: string) {
@@ -38,7 +40,39 @@ export class ApiClient {
   napcatStatus(signal?: AbortSignal) { return this.request<NapCatStatus>('napcat/status', 'GET', undefined, signal); }
   /** QQ 插件只读取所属桌面能力，不接收可执行文件、端口或登录密钥。 */
   napcatPlugin(signal?: AbortSignal) {
-    return this.request<{ available: boolean; plugin_enabled: boolean; status: NapCatStatus; webui_port?: number | null }>('napcat/plugin', 'GET', undefined, signal);
+    return this.request<{ available: boolean; plugin_enabled: boolean; status: NapCatStatus; webui_port?: number | null; accounts?: NapCatAccount[] | null; startup_revision?: string | null; websocket_token_read_only?: boolean; connection_read_only?: boolean }>('napcat/plugin', 'GET', undefined, signal);
+  }
+  /** 读取总管理中已登记的多 QQ 实例，查询不会启动进程。 */
+  napcatAccounts(signal?: AbortSignal) { return this.request<NapCatAccount[]>('napcat/accounts', 'GET', undefined, signal); }
+  /** 新账号绑定独立密钥；省略密钥时由服务端生成，启动文件必须校验版本。 */
+  addNapcatAccount(account_id: string, name: string, startup_revision: string, websocket_token?: string, connection?: NapCatConnectionPatch) {
+    return this.request<NapCatAccount>('napcat/accounts', 'POST', { account_id, name, startup_revision, websocket_token, ...connection });
+  }
+  /** 地址、协议与密钥绑定同一 QQ 保存，不能提交其他账号的未编辑值。 */
+  updateNapcatAccountConnection(account_id: string, changes: NapCatConnectionPatch, startup_revision: string) {
+    return this.request<NapCatAccount>(`napcat/accounts/${encodeURIComponent(account_id)}/connection`, 'PATCH', { ...changes, startup_revision });
+  }
+  /** 卡片保存只包含已编辑字段，地址与密钥保持 QQ 归属。 */
+  updateNapcatAccountProfile(account_id: string, changes: NapCatProfilePatch, startup_revision: string) {
+    return this.request<NapCatAccount>(`napcat/accounts/${encodeURIComponent(account_id)}`, 'PATCH', { ...changes, startup_revision });
+  }
+  /** 删除账号和连接配置需要版本校验，不能误删其他窗口的修改。 */
+  deleteNapcatAccount(account_id: string, startup_revision: string) {
+    return this.request<{ deleted: boolean; account_id: string }>(`napcat/accounts/${encodeURIComponent(account_id)}`, 'DELETE', { startup_revision });
+  }
+  /** 掉线后明确重建所属扫码实例，避免复用已失效的二维码。 */
+  reloginNapcatAccount(account_id: string) {
+    return this.request<NapCatAccount>(`napcat/accounts/${encodeURIComponent(account_id)}/relogin`, 'POST', {});
+  }
+  /** 只提交目标账号的新密钥；响应不会回填秘密。 */
+  updateNapcatAccountToken(account_id: string, websocket_token: string, startup_revision: string) {
+    return this.request<NapCatAccount>(`napcat/accounts/${encodeURIComponent(account_id)}/token`, 'PATCH', { websocket_token, startup_revision });
+  }
+  /** 启动指定 QQ 的所属 NapCat 实例。 */
+  startNapcatAccount(account_id: string) { return this.request<NapCatAccount>(`napcat/accounts/${encodeURIComponent(account_id)}/start`, 'POST', {}); }
+  /** 显式把旧账号准备为本机扫码接入，端口、地址和密钥由后端管理。 */
+  prepareNapcatAccountScan(account_id: string, startup_revision: string) {
+    return this.request<NapCatAccount>(`napcat/accounts/${encodeURIComponent(account_id)}/scan`, 'POST', { startup_revision });
   }
   /** 用户显式启动所属 NapCat，不修改静态配置或重启后端。 */
   startNapcat() { return this.request<NapCatStatus>('napcat/start', 'POST', {}); }
@@ -50,6 +84,14 @@ export class ApiClient {
   napcatLogin(signal?: AbortSignal) { return this.request<NapCatLogin>('napcat/login', 'POST', {}, signal); }
   /** 用户显式换码，旧二维码不再保留在页面。 */
   refreshNapcatLogin(signal?: AbortSignal) { return this.request<NapCatLogin>('napcat/login/refresh', 'POST', {}, signal); }
+  /** 读取指定 QQ 的扫码状态，不把二维码放入 URL。 */
+  napcatAccountLogin(account_id: string, signal?: AbortSignal) {
+    return this.request<NapCatLogin>(`napcat/accounts/${encodeURIComponent(account_id)}/login`, 'POST', {}, signal);
+  }
+  /** 仅用户点击刷新时更换指定 QQ 的二维码。 */
+  refreshNapcatAccountLogin(account_id: string, signal?: AbortSignal) {
+    return this.request<NapCatLogin>(`napcat/accounts/${encodeURIComponent(account_id)}/login/refresh`, 'POST', {}, signal);
+  }
   /** 桌面读取密钥并构造 URL，交给默认浏览器，不接受页面传入地址。 */
   openNapcatAdmin() { return this.request<{ accepted: boolean }>('napcat/admin', 'POST', {}); }
   /** 页面卸载时取消读取，避免过期响应覆盖插件草稿。 */
@@ -68,6 +110,14 @@ export class ApiClient {
   bilibiliPollQr(id: string, signal?: AbortSignal) { return this.request<Pick<BilibiliQr, 'status'>>(`bilibili/login/qr/${encodeURIComponent(id)}`, 'GET', undefined, signal); }
   /** 清除本地授权，不声称其他设备退出。 */
   bilibiliClearLogin() { return this.request<{ cleared: boolean }>('bilibili/login', 'DELETE'); }
+  /** 当前登录账号的本地投稿记录，未知结果与已提交记录分开展示。 */
+  bilibiliPublications(page: number, signal?: AbortSignal) {
+    return this.request<BilibiliPublicationPage>(`bilibili/publications?page=${page}`, 'GET', undefined, signal);
+  }
+  /** 多张图文只提交同一会话的图片 ID，请求号固定到一次发布意图。 */
+  bilibiliPublishDynamic(body: { text: string; image_asset_ids: string[]; session_id: string; request_id: string }) {
+    return this.request<{ dynamic_id: string; url: string; status: string }>('bilibili/dynamics', 'POST', body);
+  }
   /** 运行草稿使用数据库版本；包含静态修改时另传启动文件版本防止覆盖外部编辑。 */
   updateSettings(expected_revision: number, values: Record<string, JsonValue>, startup_revision?: string | null) {
     return this.request<SettingsSnapshot>('settings', 'PATCH', { expected_revision, values,
@@ -85,5 +135,6 @@ export class ApiClient {
 }
 
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : '服务请求失败';
+  // API 和流式模型错误可以带目录引用；页面仅显示可读的失败信息。
+  return error instanceof Error ? displayModel(error.message) : '服务请求失败';
 }

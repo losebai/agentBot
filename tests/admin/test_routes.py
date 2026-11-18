@@ -1,5 +1,6 @@
 """Exercise real ASGI management routes with isolated persistence and HTTP transports."""
 
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -112,6 +113,17 @@ async def test_status_without_connected_bots_is_ready(api):
     assert response.json()["bot_count"] == 0
     assert response.json()["ai_backend"] == "python-ordinary"
     assert (await api.get("/api/v1/bots", headers=HEADERS)).json() == []
+
+
+async def test_status_reports_fixed_queue_issue_only_after_auth(api, admin_runtime):
+    """仅已认证状态页报告队列消费者故障，公共就绪探针继续保持最小响应。"""
+    admin_runtime.ready = False
+    admin_runtime.readiness_issue = AsyncMock(return_value="TEXT_QUEUE_CONSUMER_STOPPED")
+    assert (await api.get("/api/v1/status")).status_code == 401
+    response = await api.get("/api/v1/status", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["readiness_issue"] == "TEXT_QUEUE_CONSUMER_STOPPED"
+    assert (await api.get("/health/ready")).json() == {"status": "unavailable"}
 
 
 async def test_settings_conflict_and_secret_validation_are_safe(api):

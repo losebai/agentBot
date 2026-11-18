@@ -6,8 +6,7 @@ export const quickSettingGroups = [
   { key: 'prompts', label: '常用提示词', description: '调整日常回复与多条消息的表达规则。', fields: [
     'chat_system_prompt', 'chat_multi_reply_prompt',
   ] },
-  { key: 'onebot', label: 'OneBot 与访问权限', description: '配置 QQ 接入、主人账号和黑名单；启动配置需重启生效。', fields: [
-    'onebot_v11_access_token', 'onebot_v11_ws_urls', 'onebot_v11_api_roots',
+  { key: 'onebot', label: 'QQ 访问权限', description: '配置主人账号和黑名单；OneBot 地址和密钥在 QQ 账号卡片中分别管理。', fields: [
     'superusers', 'chat_allow_all', 'chat_allowed_users',
     'chat_blocked_groups', 'chat_blocked_users',
   ] },

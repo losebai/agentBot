@@ -154,6 +154,48 @@ def test_bootstrap_defaults_port_and_database(tmp_path: Path) -> None:
     assert config.database == "chat"
 
 
+@pytest.mark.parametrize("source", ["file", "environment"])
+def test_connection_defaults_ignore_unprefixed_settings(tmp_path: Path, monkeypatch, source):
+    """监听端口及其他通用环境名不能覆盖数据库、Redis 和队列的独立启动参数。"""
+    from agent_bot.bootstrap import QueueBootstrapConfig, load_queue_bootstrap_config
+
+    for model in (BootstrapConfig, RedisBootstrapConfig, QueueBootstrapConfig):
+        for field in model.model_fields.values():
+            monkeypatch.delenv(field.alias.upper(), raising=False)
+    unrelated = {
+        "HOST": "0.0.0.0", "PORT": "8081", "USER": "unrelated-account",
+        "PASSWORD": "unrelated-password", "DATABASE": "unrelated-database",
+        "BACKEND": "unrelated-backend", "SQLITE_PATH": "unrelated.sqlite3",
+    }
+    env_file = tmp_path / ".env"
+    if source == "file":
+        env_file.write_text("".join(f"{name}={value}\n" for name, value in unrelated.items()),
+                            encoding="utf-8")
+    else:
+        for name, value in unrelated.items():
+            monkeypatch.setenv(name, value)
+
+    assert load_bootstrap_config(env_file=str(env_file)) == BootstrapConfig()
+    assert load_redis_bootstrap_config(env_file=str(env_file)) == RedisBootstrapConfig()
+    assert load_queue_bootstrap_config(env_file=str(env_file)) == QueueBootstrapConfig()
+
+
+def test_database_prefixed_environment_overrides_files(tmp_path: Path, monkeypatch):
+    """前缀字段按环境、prod 文件、基础文件的顺序生效，密码保留字面值。"""
+    base, prod = tmp_path / ".env", tmp_path / ".env.prod"
+    base.write_text("CHAT_DB_BACKEND=mysql\nCHAT_DB_USER=offline\n"
+                    "CHAT_DB_PASSWORD=offline-${PORT}-literal\nCHAT_DB_PORT=3307\n",
+                    encoding="utf-8")
+    prod.write_text("CHAT_DB_PORT=3308\n", encoding="utf-8")
+    monkeypatch.setenv("PORT", "8081")
+    files = (str(base), str(prod))
+    assert load_bootstrap_config(env_file=files).port == 3308
+    monkeypatch.setenv("CHAT_DB_PORT", "3309")
+    loaded = load_bootstrap_config(env_file=files)
+    assert loaded.port == 3309
+    assert loaded.password.get_secret_value() == "offline-${PORT}-literal"
+
+
 def test_redis_bootstrap_reads_connection_without_exposing_password(tmp_path: Path) -> None:
     env_file = tmp_path / "bootstrap.env"
     env_file.write_text(

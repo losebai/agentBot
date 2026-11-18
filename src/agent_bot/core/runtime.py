@@ -155,7 +155,7 @@ def build_core_state(
             admin_media_tools=AdminMediaTools(
                 config,
                 workflow_service,
-                tts_client,
+                (gpt_sovits_owner if gpt_sovits_owner is not None else tts_client),
                 media_resources.store,
                 comfy_client=comfy_client,
                 resources=media_resources,

@@ -33,7 +33,7 @@ function mockSettings(snapshot: SettingsSnapshot) {
 }
 
 describe('快速设置', () => {
-  it('默认汇集常用项，切换原分类保留草稿，并统一提交提示词、开关和 OneBot 设置', async () => {
+  it('默认汇集常用项，切换原分类保留草稿，并统一提交提示词、开关和访问权限', async () => {
     const update = mockSettings(settingsSnapshot());
     render(<Settings token="offline" categoryKeys={['quick', 'basic', 'llm', 'memory', 'reply']} />);
     const nav = await screen.findByRole('navigation', { name: '机器人配置分类' });
@@ -53,25 +53,23 @@ describe('快速设置', () => {
     expect(screen.getByLabelText('会话记忆')).toBeChecked();
     expect(screen.getByLabelText('会话自动压缩')).not.toBeChecked();
     fireEvent.click(within(nav).getByRole('button', { name: '快速设置' }));
-    expect(await screen.findByLabelText('OneBot Token')).toHaveValue('');
-    fireEvent.change(screen.getByLabelText('OneBot Token'), { target: { value: 'new-token-for-offline-test' } });
+    expect(screen.queryByLabelText('OneBot Token')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('群黑名单'), { target: { value: '["123", "456"]' } });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(update).toHaveBeenCalledExactlyOnceWith(4, {
       chat_system_prompt: '简洁自然地回答', chat_memory_enabled: true,
       chat_memory_compression_enabled: false,
-      chat_llm_context_max_chars: 64000, onebot_v11_access_token: 'new-token-for-offline-test',
+      chat_llm_context_max_chars: 64000,
       chat_blocked_groups: ['123', '456'],
-    }, 'startup-one'));
+    }, undefined));
   });
 
-  it('搜索自动展开 OneBot 分组；环境覆盖的 Token 只读且不会随运行配置提交', async () => {
+  it('搜索不显示全局 OneBot Token，运行配置不携带旧全局凭据', async () => {
     const update = mockSettings(settingsSnapshot(true));
     render(<Settings token="offline" categoryKeys={['quick']} />);
     await screen.findByLabelText('系统提示词');
     fireEvent.change(screen.getByLabelText('搜索配置'), { target: { value: 'OneBot Token' } });
-    expect(await screen.findByLabelText('OneBot Token')).toBeDisabled();
-    expect(screen.getByLabelText('OneBot Token')).toHaveValue('');
+    expect(screen.queryByLabelText('OneBot Token')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('搜索配置'), { target: { value: '' } });
     fireEvent.change(await screen.findByLabelText('系统提示词'), { target: { value: '新规则' } });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
@@ -79,23 +77,16 @@ describe('快速设置', () => {
       { chat_system_prompt: '新规则' }, undefined));
   });
 
-  it('静态密钥留空保留原值，启动文件冲突时保留草稿供修正', async () => {
+  it('快速设置保留访问权限入口，地址和密钥交给 QQ 卡片管理', async () => {
     const update = mockSettings(settingsSnapshot());
     render(<Settings token="offline" categoryKeys={['quick']} />);
     fireEvent.change(await screen.findByLabelText('系统提示词'), { target: { value: '待保存规则' } });
-    const token = await screen.findByLabelText('OneBot Token');
-    fireEvent.change(token, { target: { value: 'temporary-token' } });
-    fireEvent.change(token, { target: { value: '' } });
+    expect(screen.queryByLabelText('OneBot Token')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('群黑名单')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(update).toHaveBeenCalledExactlyOnceWith(4,
       { chat_system_prompt: '待保存规则' }, undefined));
     await waitFor(() => expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled());
-    update.mockRejectedValueOnce(new Error('启动文件已变更，请重新加载'));
-    fireEvent.change(token, { target: { value: 'conflicting-token' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
-    expect(await screen.findByText('启动文件已变更，请重新加载')).toBeVisible();
-    expect(token).toHaveValue('conflicting-token');
-    expect(update).toHaveBeenLastCalledWith(4, { onebot_v11_access_token: 'conflicting-token' }, 'startup-one');
   });
 
   it('快速入口优先展示模型角色、提示词和 OneBot，移除决策及主动发言等高级项', async () => {
@@ -111,8 +102,8 @@ describe('快速设置', () => {
     await screen.findByLabelText('系统提示词');
     const groups = Array.from(document.querySelectorAll('.quick-settings .ant-collapse-header-text'))
       .map(element => element.textContent);
-    expect(groups).toEqual(['模型与身份', '常用提示词', 'OneBot 与访问权限', '常用开关']);
-    expect(screen.getByLabelText('OneBot Token')).toBeVisible();
+    expect(groups).toEqual(['模型与身份', '常用提示词', 'QQ 访问权限', '常用开关']);
+    expect(screen.queryByLabelText('OneBot Token')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('统一自动决策总开关')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('主动发言开关')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('定时任务')).not.toBeInTheDocument();

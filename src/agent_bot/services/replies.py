@@ -328,6 +328,9 @@ class LlmReplyComposer:
                     normalized = join_reply_array(text).strip() if text is not None else ""
                     if not normalized:
                         return None
+                    if failure:
+                        # 失败说明不把目录内部引用发给 QQ；错误码仍在调用记录里供排查。
+                        normalized = re.sub(r'\bmodel:[1-9][0-9]*\b', '所选模型', normalized)
                     if image_completed and contradicts_image_completion(normalized):
                         raise ValueError("image completion text contradicts confirmed delivery")
                     return GeneratedReply(text=normalized, requestId=intent.request_id)

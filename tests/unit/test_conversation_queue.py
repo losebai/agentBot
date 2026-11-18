@@ -26,6 +26,28 @@ from agent_bot.services.conversation_queue import (
 
 
 @pytest.mark.asyncio
+async def test_dispatcher_failure_reports_type_and_stops_readiness(
+    queue_store, monkeypatch, caplog,
+):
+    """不可重试的存储异常必须让队列失去就绪，并在日志中留下可定位类型。"""
+    monkeypatch.setattr(queue_store, "reclaim", AsyncMock(side_effect=ValueError("private-job")))
+    queue = ConversationQueue(
+        store=queue_store, processor=processor_mock(),
+        policy=QueuePolicy(1, 2, 0.01, 0.01, 600),
+    )
+    await queue.start()
+    try:
+        await asyncio.wait_for(queue._dispatcher_task, 1)
+    except ValueError:
+        pass
+    await asyncio.sleep(0)
+    assert not queue.running
+    assert "error=ValueError" in caplog.text
+    assert "private-job" not in caplog.text
+    await queue.stop()
+
+
+@pytest.mark.asyncio
 async def test_enqueue_reserves_slot_before_dispatch_and_releases_on_stop(queue_store) -> None:
     """突发请求不能在调度器启动前一起入队等待，停止后必须释放预留名额。"""
     await queue_store.reclaim(count=2, min_idle_ms=0)

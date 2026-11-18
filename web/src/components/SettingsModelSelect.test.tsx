@@ -40,7 +40,7 @@ it('旧别名与另一模型的稳定引用重名时保留未确认状态，不�
   const changed = vi.fn();
   render(<SettingsModelSelect id="model" value="model:2" readOnly={false} nullable
     directory={{ page: { items: [{ ...models[0], alias: 'model:2' }, models[1]], next_cursor: null }, busy: false, error: '', load: vi.fn() }} onChange={changed} />);
-  expect(screen.getByText('保留当前配置（model:2）')).toBeVisible();
+  expect(screen.getByText('保留当前配置（所选模型）')).toBeVisible();
   expect(changed).not.toHaveBeenCalled();
 });
 
@@ -48,7 +48,7 @@ it.each([null, 'next-page'])('规范格式旧别名指向其他ID时，即使目
   const changed = vi.fn();
   render(<SettingsModelSelect id="model" value="model:2" readOnly={false} nullable
     directory={{ page: { items: [{ ...models[0], alias: 'model:2' }], next_cursor }, busy: false, error: '', load: vi.fn() }} onChange={changed} />);
-  expect(screen.getByText('保留当前配置（model:2）')).toBeVisible();
+  expect(screen.getByText('保留当前配置（所选模型）')).toBeVisible();
   expect(screen.getByText('当前配置存在模型身份歧义，请先完成模型身份升级。')).toBeVisible();
   expect(changed).not.toHaveBeenCalled();
   fireEvent.mouseDown(screen.getByRole('combobox'));

@@ -93,6 +93,15 @@ class ApplicationRuntimeProvider:
         """禁用平台不检查其队列，启用平台需完成启动。"""
         return await self.runtime.is_ready() and await self.plugins.is_ready()
 
+    async def readiness_issue(self) -> str | None:
+        """从当前插件读取可公开的固定故障码，供状态页定位队列故障。"""
+        if not await self.runtime.is_ready():
+            return "CORE_NOT_READY"
+        qq = self.plugins.running_plugin("qqbot")
+        if qq is not None and (issue := await qq.readiness_issue()) is not None:
+            return issue
+        return "PLUGIN_NOT_READY" if not await self.plugins.is_ready() else None
+
     def bots(self):
         """本地连接来自已运行的插件。"""
         return self.plugins.bots()

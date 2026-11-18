@@ -229,6 +229,13 @@ class ApplicationRuntime:
             sticker_tools=StickerTools(lambda: self.sticker_service),
         )
 
+    def _publish_plugin_resources(self, state: CoreRuntimeState | None) -> None:
+        """把当前公共快照的资源代际告知插件，插件继续保留唯一释放权。"""
+        if self.gpt_sovits_plugin is not None:
+            self.gpt_sovits_plugin.publish_resources(
+                state.gpt_sovits_resources if state is not None else None
+            )
+
     async def _build_candidate(self, config: RuntimeConfig) -> CoreRuntimeState:
         """插件先分配本代资源，公共构建失败时立即归还所有未发布资源。"""
         comfy_resources = None
@@ -315,6 +322,7 @@ class ApplicationRuntime:
             if participant is not None:
                 new_qq = participant.build(config, replacement)
                 participant.publish(new_qq)
+            self._publish_plugin_resources(replacement)
             self._state = replacement
             published = True
         finally:
@@ -386,6 +394,7 @@ class ApplicationRuntime:
             try:
                 await self.gate.wait_until_idle()
                 state, self._state = self._state, None
+                self._publish_plugin_resources(None)
                 await close_actions(
                     [
                         *([lambda: close_core_state(state)] if state is not None else []),

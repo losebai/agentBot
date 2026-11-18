@@ -4,10 +4,10 @@ import type { MediaApi } from '../media-api';
 import type { MediaAsset } from '../media-types';
 
 interface UploadItem {key:string;file:File;state:'uploading'|'ready'|'failed'|'consumed';asset?:MediaAsset;error?:string}
-interface Props {api:MediaApi;sessionId:string;maximumCount:number;disabled?:boolean;consumedIds?:string[];onChange:(assets:MediaAsset[])=>void;onBusyChange?:(busy:boolean)=>void;label?:string;allowVideo?:boolean;onVideoChange?:(asset:MediaAsset|undefined)=>void}
+interface Props {api:MediaApi;sessionId:string;maximumCount:number;disabled?:boolean;consumedIds?:string[];onChange:(assets:MediaAsset[])=>void;onBusyChange?:(busy:boolean)=>void;label?:string;allowVideo?:boolean;onVideoChange?:(asset:MediaAsset|undefined)=>void;imageTypes?:string[];hint?:string}
 const EMPTY:string[]=[];
 /** 统一选择图片和可选投稿视频，保留原文件供重试，分别维护识图与投稿资产。 */
-export function MediaUpload({api,sessionId,maximumCount,disabled,onChange,onBusyChange,consumedIds=EMPTY,label='添加图片',allowVideo=false,onVideoChange}:Props){
+export function MediaUpload({api,sessionId,maximumCount,disabled,onChange,onBusyChange,consumedIds=EMPTY,label='添加图片',allowVideo=false,onVideoChange,imageTypes=['image/png','image/jpeg','image/webp','image/gif'],hint}:Props){
   const [items,setItems]=useState<UploadItem[]>([]),[error,setError]=useState('');
   const state=useRef(items),controllers=useRef(new Map<string,AbortController>()),epoch=useRef(0);
   const change=useRef(onChange),busyChange=useRef(onBusyChange),videoChange=useRef(onVideoChange);change.current=onChange;busyChange.current=onBusyChange;videoChange.current=onVideoChange;
@@ -35,9 +35,10 @@ export function MediaUpload({api,sessionId,maximumCount,disabled,onChange,onBusy
   }
   /** 客户端先检查整批限制，服务器仍是最终的文件校验边界。 */
   async function select(files:File[]){
-    const maximum=Math.min(8,Math.max(1,maximumCount));setError('');
-    const supported=['image/png','image/jpeg','image/webp','image/gif',...(allowVideo?['video/mp4']:[])];
-    if(files.some(f=>!supported.includes(f.type))){setError(allowVideo?'请选择 PNG、JPEG、WebP、静态 GIF 图片或 MP4 视频':'请选择 PNG、JPEG、WebP 或静态 GIF 图片');return;}
+    // 管理端图文发布最多九张，普通聊天仍由调用方的现有图片上限控制。
+    const maximum=Math.min(9,Math.max(1,maximumCount));setError('');
+    const supported=[...imageTypes,...(allowVideo?['video/mp4']:[])];
+    if(files.some(f=>!supported.includes(f.type))){setError(hint||'请选择支持的图片格式');return;}
     const images=files.filter(file=>file.type!=='video/mp4'),videos=files.filter(file=>file.type==='video/mp4');
     const existingImages=state.current.filter(item=>item.file.type!=='video/mp4');
     if(images.length+existingImages.length>maximum){setError(`最多 ${maximum} 张图片`);return;}
@@ -50,8 +51,8 @@ export function MediaUpload({api,sessionId,maximumCount,disabled,onChange,onBusy
   }
   /** 删除只取消当前浏览器请求，服务端已接收文件按保留期清理。 */
   function remove(key:string){controllers.current.get(key)?.abort();controllers.current.delete(key);update(state.current.filter(i=>i.key!==key));}
-  return <div className="media-upload"><label>{label}<input type="file" accept={`image/png,image/jpeg,image/webp,image/gif${allowVideo?',video/mp4':''}`} multiple disabled={disabled||items.some(i=>i.state==='uploading')} onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value='';void select(files);}}/></label>
-    <p>图片仅用于本次提问，继续识图请重新选择。单张 10 MiB，合计 20 MiB。{allowVideo&&'可同时添加 1 个 MP4 投稿视频，最大 100 MB。'}</p>{error&&<p role="alert">{error}</p>}
+  return <div className="media-upload"><label>{label}<input type="file" accept={`${imageTypes.join(',')}${allowVideo?',video/mp4':''}`} multiple disabled={disabled||items.some(i=>i.state==='uploading')} onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value='';void select(files);}}/></label>
+    <p>{hint||'图片仅用于本次提问，继续识图请重新选择。单张 10 MiB，合计 20 MiB。'}{allowVideo&&'可同时添加 1 个 MP4 投稿视频，最大 100 MB。'}</p>{error&&<p role="alert">{error}</p>}
     <ul>{items.map(i=><li key={i.key}><span>{i.file.name} · {i.state==='ready'?'已上传':i.state==='uploading'?'上传中':i.state==='consumed'?'已用于上一轮':i.error}</span>{(i.state==='failed'||i.state==='consumed')&&<button type="button" disabled={disabled||items.some(item=>item.state==='uploading')} onClick={()=>void upload(i.key)}>{i.state==='failed'?'重试':'重新上传'} {i.file.name}</button>}<button type="button" disabled={disabled} aria-label={`移除 ${i.file.name}`} onClick={()=>remove(i.key)}>移除</button></li>)}</ul>
   </div>;
 }

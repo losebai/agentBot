@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 async def test_idle_and_paused_worker_never_infers_then_resumes(job_store, job_clock):
-    """空闲和暂停不推理；恢复后刷新全局指令，原任务只生成一次。"""
+    """恢复时刷新独立全局指令，任务消息保留创建时的 Agent 人设且只执行一次。"""
     settings = SimpleNamespace(load=Mock(return_value=SimpleNamespace(
         config=config(chat_job_enabled=True, chat_mcp_enabled=True),
     )))
@@ -54,6 +54,9 @@ async def test_idle_and_paused_worker_never_infers_then_resumes(job_store, job_c
     await worker.run_cycle(settings, service)
     assert ai.sessions.knowledge_review_enabled
     assert provider.system_prompt == "更新后的全局提示词"
+    request = ai.complete.await_args.args[0]
+    assert request.messages[0].content == "可信系统提示"
+    assert all("更新后的全局提示词" not in message.content for message in request.messages)
     settings.load.return_value.config = config(
         chat_job_enabled=True, chat_mcp_enabled=True, chat_system_prompt="",
     )

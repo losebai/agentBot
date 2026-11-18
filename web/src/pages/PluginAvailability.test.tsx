@@ -52,7 +52,7 @@ it('插件运行后显示所属设置，QQ 配置随实际状态重新加载', a
   expect(screen.getByRole('button', { name: '快速设置' })).toHaveAttribute('aria-current', 'page');
 });
 
-it('未运行插件的工具不出现在候选和选中标签，修改通用工具仍保留原配置', async () => {
+it('未运行插件的工具不出现在候选和选中标签，内置工具仍可配置', async () => {
   servePlugins([plugin('bilibili', 'disabled'), plugin('qqbot', 'failed')]);
   const change = vi.fn();
   render(<AgentToolSelects token="offline" tools={['bilibili_reply_comment', 'memory']}
@@ -60,7 +60,7 @@ it('未运行插件的工具不出现在候选和选中标签，修改通用工�
   await waitFor(() => expect(screen.getByRole('combobox', { name: '关联远程服务（最多 3 个）' })).toBeEnabled());
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '允许工具' }));
   expect(screen.queryAllByText(/B站回复评论|bilibili_reply_comment/)).toHaveLength(0);
-  expect(screen.queryAllByText(/标签记忆|memory/)).toHaveLength(0);
+  expect(screen.getAllByText(/标签记忆|memory/).length).toBeGreaterThan(0);
   expect(screen.queryByText('B站我的视频 · bilibili_get_my_videos')).not.toBeInTheDocument();
   expect(screen.queryByText('B站发布图文动态 · bilibili_publish_dynamic')).not.toBeInTheDocument();
   fireEvent.click(await screen.findByText('网页读取 · read_url'));
@@ -75,6 +75,31 @@ it('只展示运行插件的工具，保存待启用状态不等于已经运行'
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '允许工具' }));
   await waitFor(() => expect(screen.getByText('B站视频投稿 · bilibili_publish_video')).toBeVisible());
   expect(screen.queryByText(/标签记忆/)).not.toBeInTheDocument();
+});
+
+it('工作流工具随 Comfy 插件运行，记忆、绘图任务和 Job 属于内置能力', async () => {
+  servePlugins([plugin('comfy', 'running'), plugin('qqbot', 'disabled')]);
+  render(<AgentToolSelects token="offline" tools={[]} mcpIds={[]}
+    onToolsChange={() => {}} onMcpsChange={() => {}} />);
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '关联远程服务（最多 3 个）' })).toBeEnabled());
+  const tools = screen.getByRole('combobox', { name: '允许工具' });
+  fireEvent.mouseDown(tools);
+  for (const [value, label] of [
+    ['local_workflow_list', '工作流列表'], ['local_workflow_tasks', '绘图任务列表'],
+    ['memory', '标签记忆'], ['job', '后台任务'],
+  ]) {
+    fireEvent.change(tools, { target: { value } });
+    expect(await screen.findByText(label + ' · ' + value)).toBeInTheDocument();
+  }
+
+  servePlugins([plugin('comfy', 'disabled'), plugin('qqbot', 'running')]);
+  fireEvent.click(screen.getByRole('button', { name: /刷新远程服务列表/ }));
+  fireEvent.change(tools, { target: { value: 'local_workflow_list' } });
+  await waitFor(() => expect(screen.queryByText('工作流列表 · local_workflow_list')).not.toBeInTheDocument());
+  fireEvent.change(tools, { target: { value: 'memory' } });
+  expect(await screen.findByText('标签记忆 · memory')).toBeInTheDocument();
+  fireEvent.change(tools, { target: { value: 'job' } });
+  expect(await screen.findByText('后台任务 · job')).toBeInTheDocument();
 });
 
 it('B站未运行时统一文件入口不开放视频类型', async () => {
@@ -141,6 +166,24 @@ it('GPT-SoVITS 运行时显示独立配置页并只提交语音设置', async ()
   fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
   await waitFor(() => expect(submitted).toEqual({ expected_revision: 3,
     values: { chat_tts_url: 'http://127.0.0.1:9880/tts' } }));
+});
+
+it.each([true, false])('语音生成随 GPT-SoVITS 运行状态 %s 展示，与 QQ 状态独立', async running => {
+  servePlugins([plugin('gpt_sovits', running ? 'running' : 'disabled'),
+    plugin('qqbot', running ? 'disabled' : 'running')]);
+  const changed = vi.fn();
+  render(<AgentToolSelects token="offline" tools={['tts_generate']} mcpIds={[]}
+    onToolsChange={changed} onMcpsChange={() => {}} />);
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '关联远程服务（最多 3 个）' })).toBeEnabled());
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '允许工具' }));
+  if (running) {
+    expect(await screen.findAllByText('GPT-SoVITS 语音生成 · tts_generate')).not.toHaveLength(0);
+    expect(screen.queryByText('发送文件（QQ） · file_send')).not.toBeInTheDocument();
+  } else {
+    expect(screen.queryByText('GPT-SoVITS 语音生成 · tts_generate')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByText('网页读取 · read_url'));
+    expect(changed).toHaveBeenCalledWith(['tts_generate', 'read_url']);
+  }
 });
 
 it('表情包默认显示列表，配置独立成Tab且切换保留草稿，保存仅提交编辑配置', async () => {

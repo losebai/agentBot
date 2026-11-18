@@ -23,10 +23,19 @@ class QQBotPlugin:
 
     def prepare(self, context: PluginContext) -> None:
         """纯校验后注册适配器，队列与客户端保留到异步启动。"""
-        from nonebot.adapters.onebot.v11 import Adapter
+        from agent_bot.integrations.onebot.adapter import AccountTokenAdapter
+        from agent_bot.onebot_config import connections_for_config
 
         validate_onebot_driver(context.driver, context.runtime.config)
-        context.driver.register_adapter(Adapter)
+        manager = getattr(context.app.state, "napcat", None) if context.app is not None else None
+        # 只有唯一旧账号可关联原连接；所有新账号都显式绑定独立的地址与凭据。
+        accounts = (manager.active_connections()
+                    if getattr(manager, "has_registered_accounts", False)
+                    else connections_for_config(context.runtime.config))
+        context.driver.register_adapter(
+            AccountTokenAdapter,
+            accounts=accounts,
+        )
         self._context = context
         bind_context(context)
         self._module = self._load_module()
@@ -51,6 +60,7 @@ class QQBotPlugin:
         await self._module.start_chat_mcp()
         await self._module.start_conversation_queue()
         await self._module.start_auto_speak()
+        await self._module.start_greeting()
         await self._module.start_ai_job_polling()
         self._context.runtime.bind_refresh_participant(self)
         self._module.mark_channel_ready()
@@ -70,6 +80,12 @@ class QQBotPlugin:
             and not self._closed
             and await self._module.check_management_readiness()
         )
+
+    async def readiness_issue(self) -> str | None:
+        """只返回平台插件或队列的固定故障码，供已认证的状态页解释未就绪。"""
+        if self._module is None or self._closed:
+            return "PLUGIN_NOT_READY"
+        return await self._module.management_readiness_issue()
 
     def bots(self):
         """只观察 OneBot 本地连接。"""
@@ -98,8 +114,9 @@ class QQBotPlugin:
         return self._module.get_runtime_state()
 
     async def pause(self) -> None:
-        """暂停自动发言，避免刷新期间提交新的消息。"""
+        """暂停自动发言和主动问候，避免刷新期间提交新的消息。"""
         await self._module.stop_auto_speak()
+        await self._module.stop_greeting()
 
     def build(self, config, core_state):
         """候选 QQ 快照借用同一候选公共快照。"""
@@ -114,5 +131,6 @@ class QQBotPlugin:
         await self._module._close_runtime_state(state)
 
     async def resume(self) -> None:
-        """刷新完成或失败恢复后重新按当前开关启动自动发言。"""
+        """刷新完成或失败恢复后按当前配置启动两种主动消息。"""
         await self._module.start_auto_speak()
+        await self._module.start_greeting()

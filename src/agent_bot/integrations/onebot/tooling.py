@@ -25,6 +25,7 @@ from agent_bot.integrations.onebot.memory_source import (
 )
 from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
 from agent_bot.jobs.contracts import JobRecord
+from agent_bot.media.speech import SpeechService
 from agent_bot.memory.contracts import QuotedMemorySource
 from agent_bot.memory.embeddings import EmbeddingClient
 from agent_bot.memory.retrieval import HybridMemorySearch
@@ -46,7 +47,6 @@ from agent_bot.services.workflow_inputs import workflow_input_scope
 GroupMemberRefresher = Callable[[Bot, int], Awaitable[object]]
 
 if TYPE_CHECKING:
-    from agent_bot.integrations.gpt_sovits import GptSoVitsClient
     from agent_bot.services.bot_config_tools import BotConfigTools
 
 
@@ -81,7 +81,8 @@ class ChatToolSessionManager:
         workflow_service_provider: Callable[[], WorkflowExecutionService | None] = (
             lambda: None
         ),
-        tts_service_provider: Callable[[], GptSoVitsClient | None] = lambda: None,
+        workflow_plugin_enabled_provider: Callable[[], bool] = lambda: True,
+        tts_service_provider: Callable[[], SpeechService | None] = lambda: None,
         operation_store_provider: Callable[[], ToolOperationStore | None] = lambda: None,
         memory_store_provider: Callable[[], TaggedMemoryStore | None] = lambda: None,
         image_tasks_provider: Callable[[], ImageTaskService | None] = lambda: None,
@@ -100,6 +101,7 @@ class ChatToolSessionManager:
         self._group_member_refresher = group_member_refresher
         self._chat_context_provider = chat_context_provider
         self._workflow_service_provider = workflow_service_provider
+        self._workflow_plugin_enabled_provider = workflow_plugin_enabled_provider
         self._tts_service_provider = tts_service_provider
         self._operation_store_provider = operation_store_provider
         self._memory_store_provider = memory_store_provider
@@ -157,8 +159,10 @@ class ChatToolSessionManager:
             tools.append("mention_member")
         if config.chat_image_generation_enabled and self._image_tasks_provider() is not None:
             tools.append("image_generate")
+        workflow_plugin_enabled = self._workflow_plugin_enabled_provider()
         if (
-            config.chat_local_workflow_enabled
+            workflow_plugin_enabled
+            and config.chat_local_workflow_enabled
             and self._workflow_service_provider() is not None
         ):
             tools.extend(
@@ -168,7 +172,7 @@ class ChatToolSessionManager:
                     "local_workflow_generate_video",
                 )
             )
-        if self._image_tasks_provider() is not None:
+        if workflow_plugin_enabled and self._image_tasks_provider() is not None:
             tools.extend(("local_workflow_tasks", "local_workflow_cancel"))
         if config.chat_tts_enabled and self._tts_service_provider() is not None:
             tools.append("tts_generate")
@@ -188,6 +192,7 @@ class ChatToolSessionManager:
 
         tools = self.available_tools(event)
         config = self._config_provider()
+        workflow_plugin_enabled = self._workflow_plugin_enabled_provider()
         store = self._store_provider()
         material_library_access = (
             config.chat_mcp_enabled and str(event.user_id) != str(bot.self_id)
@@ -235,6 +240,7 @@ class ChatToolSessionManager:
                 group_member_provider if isinstance(event, GroupMessageEvent) else None
             ),
             allowed_tools=frozenset(tools),
+            workflow_plugin_enabled=workflow_plugin_enabled,
             material_library_access=material_library_access,
             material_store=self._material_store_provider(),
             file_sender=self._file_sender,
@@ -299,7 +305,9 @@ class ChatToolSessionManager:
 
         context = ChatToolContext(
             session_id=job.session_id, user_id=job.sender_id, bot_user_id=job.bot_id,
-            allowed_tools=tools, bot=bot, group_id=group_id,
+            allowed_tools=tools,
+            workflow_plugin_enabled=self._workflow_plugin_enabled_provider(),
+            bot=bot, group_id=group_id,
             chat_context=ChatContext(
                 botId=job.bot_id, senderId=job.sender_id, scene=job.scene, groupId=job.group_id,
             ),
@@ -344,6 +352,7 @@ class ChatToolSessionManager:
             user_id=job.user_id if has_user_memory_source(job) else None,
         ))
         workflow_service = self._workflow_service_provider()
+        workflow_plugin_enabled = self._workflow_plugin_enabled_provider()
         tts_service = self._tts_service_provider()
         if not set(job.chat_tools).issubset(available_tools):
             raise RuntimeError("queued chat tool configuration changed")
@@ -377,6 +386,7 @@ class ChatToolSessionManager:
             naraka_service=self._naraka_service_provider(),
             group_member_provider=group_member_provider if group_id is not None else None,
             allowed_tools=frozenset(job.chat_tools),
+            workflow_plugin_enabled=workflow_plugin_enabled,
             material_library_access=material_library_access,
             bot_config_tools=self._bot_config_tools_provider(),
             workflow_service=workflow_service,

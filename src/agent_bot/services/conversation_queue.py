@@ -87,6 +87,8 @@ class ConversationJob(BaseModel):
     group_id: str | None = Field(default=None, alias="groupId", pattern=_QQ_ID_PATTERN)
     user_id: str = Field(alias="userId", pattern=_QQ_ID_PATTERN)
     prompt: str = Field(min_length=1, max_length=20_000)
+    sticker_id: str | None = Field(default=None, alias="stickerId", pattern=r"^[a-f0-9]{32}$")
+    sticker_tenant_id: int | None = Field(default=None, alias="stickerTenantId", ge=1)
     # 与可混入引用和转发的模型prompt分开，旧持久任务不能自动补造本人来源。
     memory_source_text: str | None = Field(
         default=None, alias="memorySourceText", max_length=20_000,
@@ -178,6 +180,11 @@ class ConversationJob(BaseModel):
     def validate_target_and_mode(self) -> ConversationJob:
         """校验目标、工具和开画分段；旧 v2 未存分段时保留单段兼容语义。"""
 
+        if self.sticker_id is not None and (
+            not self.job_id.startswith("sticker-job-") or self.request_id != self.job_id
+            or self.ai_job_id is not None or self.chat_tools or self.media_output is not None
+        ):
+            raise ValueError("sticker job cannot generate conversation content")
         if self.scene == "group" and self.group_id is None:
             raise ValueError("group conversation job requires groupId")
         if self.scene == "private" and (
@@ -733,7 +740,7 @@ class ConversationQueue:
     def _job_semaphore(self, job: ConversationJob) -> asyncio.Semaphore:
         """文本与后台图片、语音分别使用独立执行额度。"""
         return self._media_semaphore if (
-            job.background_image or job.media_output == "AUDIO"
+            job.background_image or job.sticker_id is not None or job.media_output == "AUDIO"
         ) else self._semaphore
 
     @asynccontextmanager
@@ -749,7 +756,7 @@ class ConversationQueue:
                 yield
             return
         if reserved is None:
-            if semaphore.locked() and not job.background_image:
+            if semaphore.locked() and not (job.background_image or job.sticker_id is not None):
                 raise ChatBusyError("conversation concurrency limit reached")
             await semaphore.acquire()
         try:

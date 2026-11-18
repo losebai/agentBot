@@ -2,12 +2,15 @@
 
 import json
 from datetime import datetime
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image
 
 from agent_bot.agent.errors import AgentError
+from agent_bot.ai.errors import AiError
 
 
 def sticker(id="a" * 32, **changes):
@@ -50,7 +53,11 @@ class Library:
 
     async def read(self, id, *, preview=False):
         """视觉只读静态预览，发送时才能取到原始GIF。"""
-        return await self.get(id), b"preview-png" if preview else b"GIF89a-original"
+        if preview:
+            output = BytesIO()
+            Image.new("RGB", (2, 2), "red").save(output, format="PNG")
+            return await self.get(id), output.getvalue()
+        return await self.get(id), b"GIF89a-original"
 
     async def set_analysis(self, id, *, expected_revision, error=None, **values):
         """用修订检查模拟存储边界，识图不能覆盖并发编辑。"""
@@ -75,7 +82,7 @@ def service(rows=(), *, model="model:7"):
                                chat_sticker_vision_prompt="自定义识图要求",
                                chat_sticker_timeout_seconds=60),
         state=SimpleNamespace(ai_client=SimpleNamespace(
-            agent_service=SimpleNamespace(complete=complete),
+            python_service=SimpleNamespace(complete=complete),
         )),
         media_resources=SimpleNamespace(store=SimpleNamespace(
             put=AsyncMock(return_value=SimpleNamespace(id="c" * 32)),
@@ -91,71 +98,13 @@ async def test_empty_library_does_not_call_model_or_require_provider():
     complete.assert_not_awaited()
 
 
-async def test_context_search_uses_independent_model_and_saved_metadata():
-    """语境匹配有情绪和用途输入，不能误用聊天Agent配置或再次上传图片。"""
-    current, complete, _ = service([sticker()])
-    complete.return_value = SimpleNamespace(content=json.dumps({"matches": [
-        {"id": "a" * 32, "score": 0.95, "reason": "符合加班受挫的无奈"},
-    ]}))
-    result = await current.search("今晚又加班，方案还被退回了")
-    assert result["matches"][0]["sticker"]["id"] == "a" * 32
-    request, authority = complete.await_args.args
-    assert request.model == "model:7" and request.agent_code is None
-    assert request.tools == request.mcp_services == () and not request.attachment_ids
-    assert "加班，方案还被退回" in request.prompt
-    assert "适合加班受挫" in request.prompt and "无奈" in request.prompt
-    assert authority.allowed_tools == ()
-
-
-async def test_model_cannot_invent_matching_sticker_ids():
-    """模型只可推荐本批候选中的真实表情，否则整次检索明确失败。"""
-    current, complete, _ = service([sticker()])
-    complete.return_value = SimpleNamespace(content=json.dumps({"matches": [
-        {"id": "b" * 32, "score": 0.95, "reason": "虚构"},
-    ]}))
-    with pytest.raises(AgentError) as rejected:
-        await current.search("加班")
-    assert rejected.value.code == "STICKER_SEARCH_INVALID"
-
-
-async def test_ranking_accepts_redundant_name_but_uses_library_identity():
-    """兼容已出现的附加名称，最终名称和文件身份仍取自真实候选。"""
-    current, complete, _ = service([sticker(tags=())])
-    complete.return_value = SimpleNamespace(content=json.dumps({"matches": [
-        {"id": "a" * 32, "name": "模型提供的错误名称", "score": 0.95, "reason": "符合语境"},
-    ]}))
-    result = await current.search("今晚又加班，累瘫了")
-    assert result["matches"][0]["sticker"]["name"] == "猫猫崩溃"
-    assert result["matches"][0]["sticker"]["tags"] == []
-
-
-@pytest.mark.parametrize("matches", [
-    [{"id": "b" * 32, "name": "猫猫崩溃", "score": 0.9, "reason": "伪造ID"}],
-    [{"id": "a" * 32, "name": "猫猫崩溃", "score": 1.1, "reason": "评分越界"}],
-    [{"id": "a" * 32, "score": 0.9, "reason": "重复"}] * 2,
-    [{"id": "a" * 32, "score": 0.9, "reason": "额外字段", "url": "https://invalid"}],
-])
-async def test_ranking_name_compatibility_does_not_relax_candidate_validation(matches):
-    """接纳冗余名称不能允许假ID、非法评分、重复项或任意扩展字段。"""
-    current, complete, _ = service([sticker()])
-    complete.return_value = SimpleNamespace(content=json.dumps({"matches": matches}))
-    with pytest.raises(AgentError) as rejected:
-        await current.search("加班")
-    assert rejected.value.code == "STICKER_SEARCH_INVALID"
-
-
-async def test_no_semantic_match_never_becomes_random_selection():
-    """有图库但语境不匹配时保持空列表，禁用项也不能进入候选。"""
+async def test_search_uses_saved_metadata_without_another_model():
+    """当前 Agent 收到真实图库候选，检索不需要额外付费模型。"""
     current, complete, _ = service([sticker(), sticker("b" * 32, enabled=False)])
-    complete.return_value = SimpleNamespace(content='{"matches":[]}')
+    result = await current.search("今晚加班好累")
+    assert [match["sticker"]["id"] for match in result["matches"]] == ["a" * 32]
     assert (await current.search("解释微积分"))["matches"] == []
-    assert "b" * 32 not in complete.await_args.args[0].prompt
-
-
-async def test_tag_filter_cannot_be_bypassed_by_model():
-    """管理员标签参与明确过滤，未满足标签的表情不能发送到检索模型。"""
-    current, complete, _ = service([sticker()])
-    assert (await current.search("开心", tags=["庆祝"]))["matches"] == []
+    assert (await current.search("加班", tags=["庆祝"]))["matches"] == []
     complete.assert_not_awaited()
 
 
@@ -168,16 +117,30 @@ async def test_visual_analysis_preserves_manual_tags_and_uses_png_preview():
     saved = await current.analyze("a" * 32, expected_revision=1)
     assert saved.description == "猫猫捂脸" and saved.tags == ("加班", "崩溃")
     assert saved.analysis_status == "ready"
-    request, _ = complete.await_args.args
-    assert request.model == "model:7" and request.attachment_ids == ("c" * 32,)
-    assert "自定义识图要求" in request.prompt and request.tools == ()
-    assert runtime.media_resources.store.put.await_args.kwargs["data"] == b"preview-png"
+    request = complete.await_args.args[0]
+    assert request.model == "model:7" and request.image_mime_type == "image/png"
+    assert request.image_data and "自定义识图要求" in request.prompt
+    runtime.media_resources.store.put.assert_not_awaited()
+
+
+def test_preview_is_attached_to_the_system_call_without_extra_messages():
+    """管理员识图默认无 messages，普通模型仍收到真实预览及受控提示词。"""
+    from agent_bot.ai.providers.langchain import LangChainProvider
+    from ai.test_providers import call
+
+    configured = call("openai-chat")
+    configured = configured.model_copy(update={"request": configured.request.model_copy(update={
+        "image_data": b"preview", "image_mime_type": "image/png",
+    })})
+    messages = LangChainProvider("openai-chat").agent_call(configured).messages
+    assert len(messages) == 1 and messages[0].text == "hi"
+    assert messages[0].images[0].data == b"preview"
 
 
 async def test_visual_failure_is_visible_without_losing_saved_metadata():
     """上游失败记录明确状态，不丢原件、不覆盖人工信息、不泄漏原始错误。"""
     current, complete, _ = service([sticker()])
-    complete.side_effect = AgentError("AI_UPSTREAM_AUTH_REJECTED", status_code=502)
+    complete.side_effect = AiError("AI_UPSTREAM_AUTH_REJECTED", status_code=502)
     saved = await current.analyze("a" * 32, expected_revision=1)
     assert saved.analysis_status == "failed"
     assert saved.description == "一只趴在桌上的疲惫猫" and saved.tags == ("加班", "崩溃")

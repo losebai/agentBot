@@ -207,11 +207,9 @@ async def test_failure_operation_uses_task_type_instead_of_available_tools(
         job, ChatAiUnavailableError("private upstream body", error_code="AI_UPSTREAM_UNAVAILABLE"),
     )
 
-    assert len(composer.intents) == 1
-    facts = composer.intents[0].facts
-    assert facts.operation == operation
-    assert facts.error_code == "AI_UPSTREAM_UNAVAILABLE"
-    assert "private upstream body" not in composer.intents[0].model_dump_json()
+    assert not composer.intents
+    assert chat_plugin._ConversationProcessor()._operation_name(job) == operation
+
 
 
 async def test_model_failure_explanation_receives_successful_tool_count(monkeypatch, chat_plugin):
@@ -223,10 +221,8 @@ async def test_model_failure_explanation_receives_successful_tool_count(monkeypa
         queued_job(prompt="查看电脑状态"),
         ChatAiProtocolError("private", error_code="AI_RESPONSE_INVALID", completed_tool_calls=2),
     )
-    facts = composer.intents[0].facts
-    assert facts.completed_tool_calls == 2
-    assert facts.error_code == "AI_RESPONSE_INVALID" and facts.operation == "conversation"
-    assert "private" not in facts.model_dump_json()
+    assert not composer.intents
+
 
 
 @pytest.fixture
@@ -1119,9 +1115,9 @@ async def test_workflow_agent_rejection_uses_llm_explanation(
     with pytest.raises(ChatAiRejectedError) as caught:
         await processor.generate(job)
     await processor.deliver_failure(job, caught.value)
-    assert len(composer.intents) == 1
+    assert not composer.intents
     bot.call_api.assert_awaited_once()
-    assert str(bot.call_api.await_args.kwargs["message"]) == "不应生成的二次解释"
+    assert str(bot.call_api.await_args.kwargs["message"]) == "这次处理失败了，请稍后再试。"
     diagnostic = next(
         record.getMessage()
         for record in caplog.records
@@ -1287,7 +1283,7 @@ async def test_processor_commits_media_placeholder_only_after_delivery(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [
-    ChatAiImageError("sensitive"), ValueError("sensitive"),
+    ValueError("sensitive"),
 ])
 async def test_processor_composes_sanitized_failure_once(monkeypatch, chat_plugin, error) -> None:
     """非模型自身的业务错误只提供脱敏事实，并投递一次模型生成的解释。"""
@@ -1308,6 +1304,7 @@ async def test_processor_composes_sanitized_failure_once(monkeypatch, chat_plugi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [
+    ChatAiImageError("sensitive"),
     ChatAiUnavailableError("sensitive"),
     ChatAiUnavailableError("sensitive", status_code=503),
     ChatAiRejectedError("sensitive", status_code=403),
@@ -1321,7 +1318,7 @@ async def test_processor_composes_sanitized_failure_once(monkeypatch, chat_plugi
 async def test_processor_failure_sends_only_llm_explanation(
     monkeypatch: pytest.MonkeyPatch, chat_plugin: Any, error: Exception, tools: tuple[str, ...],
 ) -> None:
-    """模型或工具失败通过无工具LLM说明，启用@能力不阻止已生成回复。"""
+    """模型及依赖失败只用固定文案，禁止第二次模型调用或泄露目录引用。"""
 
     composer = RecordingComposer()
     bot = onebot_mock()
@@ -1330,13 +1327,11 @@ async def test_processor_failure_sends_only_llm_explanation(
 
     await chat_plugin._ConversationProcessor().deliver_failure(queued_job(chatTools=tools), error)
 
-    assert len(composer.intents) == 1
-    bot.call_api.assert_awaited_once()
-    call = bot.call_api.await_args
-    assert call.args == ("send_group_msg",) and call.kwargs["group_id"] == 20001
-    text = str(call.kwargs["message"])
-    assert text == "不应生成的二次解释" and "sensitive" not in str(composer.intents)
-    assert composer.intents[0].facts.error_code == getattr(error, "error_code", None)
+    assert not composer.intents
+    bot.call_api.assert_awaited_once_with(
+        "send_group_msg", group_id=20001,
+        message=Message(MessageSegment.text("这次处理失败了，请稍后再试。")),
+    )
 
 
 
@@ -1451,9 +1446,10 @@ async def test_processor_rejects_blank_model_reply_without_second_model(
         await processor.generate(job)
     await processor.deliver_failure(job, caught.value)
 
-    assert len(composer.intents) == 1
+    assert not composer.intents
     bot.call_api.assert_awaited_once()
     assert isinstance(caught.value, ChatAiProtocolError)
+
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,4 @@
-"""表情检索与投递的模型参数，不接受文件路径、外部URL或伪造用户身份。"""
+"""当前聊天 Agent 的表情工具参数，不接受路径、URL 或伪造身份。"""
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 

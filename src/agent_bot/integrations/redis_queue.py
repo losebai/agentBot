@@ -106,11 +106,11 @@ class RedisConversationQueueStore:
             raise ValueError("conversation queue job exceeds hard size limit")
         digest_payload = (
             job.model_dump_json(by_alias=True, exclude={"created_at"})
-            if job.ai_job_id is not None else payload
+            if job.ai_job_id is not None or job.sticker_id is not None else payload
         )
         digest = hashlib.sha256(digest_payload.encode("utf-8")).hexdigest()
         deduplicate = (
-            job.background_image or job.ai_job_id is not None
+            job.background_image or job.ai_job_id is not None or job.sticker_id is not None
             or self._image_task_store is not None
         )
         receipt_key = self._receipt_prefix + hashlib.sha256(job.job_id.encode()).hexdigest()
@@ -471,6 +471,7 @@ class ConversationQueueResources:
     store: RedisConversationQueueStore
     queue: ConversationQueue
     image_queue: ConversationQueue
+    sticker_queue: ConversationQueue
 
 
 def build_conversation_queue(
@@ -533,9 +534,17 @@ def build_conversation_queue(
         store=image_store, processor=processor, policy=queue.policy,
         image_tasks=ImageTaskManager(image_tasks, image_store),
     )
+    sticker_store = RedisConversationQueueStore(
+        redis_client, key_prefix=f"{bootstrap.key_prefix}:stickers",
+        group_name="chat-sticker-workers", consumer_name=f"sticker-worker-{uuid.uuid4().hex}",
+        max_pending=config.chat_queue_max_pending,
+        result_ttl_seconds=config.chat_queue_result_ttl_seconds,
+    )
+    sticker_queue = ConversationQueue(store=sticker_store, processor=processor, policy=queue.policy)
     return ConversationQueueResources(
         redis_client=redis_client,
         store=store,
         queue=queue,
         image_queue=image_queue,
+        sticker_queue=sticker_queue,
     )

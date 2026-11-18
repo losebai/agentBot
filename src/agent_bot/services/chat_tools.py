@@ -247,6 +247,9 @@ class ChatToolContext:
     tts_service: SpeechService | None = None
     tts_collector: SpeechCollector | None = field(default=None, repr=False)
     job_id: str | None = None
+    sticker_submitter: Callable[[str, int | None], Awaitable[str]] | None = field(
+        default=None, repr=False,
+    )
     operation_store: ToolOperationStore | None = field(default=None, repr=False)
     deadline_at: float | None = None
     memory_session: MemorySession | None = field(default=None, repr=False)

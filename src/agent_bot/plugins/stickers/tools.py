@@ -1,21 +1,17 @@
-"""将共享表情库绑定到真实入口，原件只交付附件而不再次喂给聊天模型。"""
+"""将图库绑定到真实 QQ 会话，聊天模型只选择元数据中的表情 ID。"""
 
 from __future__ import annotations
 
-import base64
 import json
 
 from agent_bot.agent.contracts import ToolDefinition, ToolResult
 from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.local_media import project_local_schema, validate_local_call
-from agent_bot.ai.errors import AiError
-from agent_bot.media_artifacts import ImageArtifact
 from agent_bot.plugins.stickers.tool_contracts import (
     STICKER_TOOLS,
     StickerSearchArguments,
     StickerSendArguments,
 )
-from agent_bot.services.tool_images import record_tool_images
 
 _DESCRIPTIONS = {
     "sticker_search": (
@@ -27,10 +23,10 @@ _DESCRIPTIONS = {
         "自然语言回复不展示检索评分和内部ID。"
     ),
     "sticker_send": (
-        "选择本请求sticker_search推荐的一张表情包，随本轮回复投递，保留原始动画。"
+        "选择本请求sticker_search推荐的一张表情包，立即提交独立图片消息，保留原始动画。"
         "可以按聊天语气自主选图，无需用户确认；当前请求至多一张，可搭配简短自然文字。"
         "id必须来自本轮检索，不能凭空编造或传URL、路径。"
-        "成功只表示已登记到本轮投递，不能声称独立消息已送达，也不需要等待或轮询。"
+        "成功只表示图片已持久排队，不能声称对方已收到，也不需要等待或轮询。"
     ),
 }
 
@@ -69,7 +65,8 @@ class StickerToolSession:
 
     async def _authorize(self, name: str):
         """每次调用复核令牌、原始会话与白名单，不能借另一会话的图片权限。"""
-        if name not in self.authority.allowed_tools or name not in STICKER_TOOLS:
+        if (name not in self.authority.allowed_tools or name not in STICKER_TOOLS
+                or (name == "sticker_send" and self.authority.entry != "qq")):
             raise AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)
         if self.authority.entry == "qq":
             if self.bridge is None:
@@ -84,26 +81,20 @@ class StickerToolSession:
         return service
 
     async def call(self, call) -> ToolResult:
-        """检索格式错误明确反馈而不终止聊天；投递原件独立进入持久附件链。"""
+        """检索候选交由当前模型判断，发送请求独立进入持久队列。"""
         service = await self._authorize(call.name)
         validate_local_call(call)
         if call.name == "sticker_search":
             args = StickerSearchArguments.model_validate(call.arguments)
-            try:
-                value = await service.search(args.context, limit=args.limit)
-            except AiError as error:
-                # 已确认的只读检索格式错误可交回模型继续正文；期限、授权和取消仍中断执行。
-                if error.code not in {"STICKER_SEARCH_INVALID", "AI_RESPONSE_INVALID"}:
-                    raise
-                return ToolResult(
-                    call_id=call.call_id, name=call.name, is_error=True,
-                    content=json.dumps({
-                        "code": error.code,
-                        "message": "表情包检索结果无效，本轮未获得新的可发送候选。"
-                        "请继续正常文字回复，不声称已发送表情包。",
-                    }, ensure_ascii=False),
-                )
+            value = await service.search(args.context, limit=args.limit,
+                                         session_id=self.request.session_id)
             self.selected.update(match["sticker"]["id"] for match in value["matches"])
+            # Agent 只需要语义候选；管理页的完整 StickerView 仍由服务接口返回。
+            value = {"matches": [dict(match, sticker={
+                key: match["sticker"][key] for key in (
+                    "id", "name", "tags", "description", "emotion", "usage_hint",
+                )
+            }) for match in value["matches"]]}
             return ToolResult(call_id=call.call_id, name=call.name,
                               content=json.dumps(value, ensure_ascii=False))
         args = StickerSendArguments.model_validate(call.arguments)
@@ -114,26 +105,17 @@ class StickerToolSession:
                 raise AgentError("STICKER_SEND_LIMIT", status_code=409)
             return ToolResult(call_id=call.call_id, name=call.name,
                               content='{"status":"already_registered"}')
-        item, data = await service.store.read(args.id)
+        item = await service.store.get(args.id)
         if not item.enabled:
             raise AgentError("STICKER_UNAVAILABLE", status_code=409)
         await self._authorize(call.name)
-        attachments = ()
-        if self.authority.entry == "qq":
-            record_tool_images((ImageArtifact(
-                mime_type=item.mime_type, data=base64.b64encode(data).decode("ascii"),
-            ),))
-        else:
-            if self.media_store is None or self.scope is None:
-                raise AgentError("MEDIA_NOT_READY", status_code=503)
-            attachments = (await self.media_store.put(
-                owner=self.scope.owner, scope=self.scope, purpose="output",
-                data=data, mime_type=item.mime_type,
-            ),)
+        context = await self.bridge.context(self.authority)
+        if context.sticker_submitter is None:
+            raise AgentError("STICKER_SEND_UNAVAILABLE", status_code=503)
+        await context.sticker_submitter(item.id, None)
         self.sent_id = args.id
         return ToolResult(
             call_id=call.call_id, name=call.name,
             content=json.dumps({"id": item.id, "name": item.name,
                                 "status": "registered_for_delivery"}, ensure_ascii=False),
-            attachments=attachments,
         )

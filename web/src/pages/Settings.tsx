@@ -23,7 +23,7 @@ const categories = [
   { key: 'reply', label: '自动回复设置', description: '关键词回复、回复限制、群聊上下文、主动发言与定时任务。' },
   { key: 'games', label: '游戏资讯设置', description: '永劫无间账号凭据、服务器、赛季与查询限制。' },
   { key: 'comfy', label: 'Comfy', description: '本地 ComfyUI 连接和工作流。' },
-  { key: 'stickers', label: '表情包设置', description: '图库识图模型、自定义识图要求与语境匹配超时。' },
+  { key: 'stickers', label: '表情包设置', description: '图库上传识图模型、自定义识图要求与识图超时。' },
   { key: 'gpt_sovits', label: 'GPT-SoVITS', description: '固定参考音色、语言、语速、输出目录和请求限制。' },
 ] as const;
 type Category = typeof categories[number]['key'];
@@ -319,7 +319,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_auto_decision_enabled' && <small>开启后自动行为先用统一模型判断，允许才执行；QQ 表情也由此模型决定是否发送及选取哪张。功能开关、暂停、黑名单和权限限制仍先检查。关闭时不会自动发送表情。</small>}
         {field.name === 'chat_auto_decision_knowledge_enabled' && <small>独立开关，默认关闭。开启后，每次模型调用结束及自我演变发生时，后台使用下方决策模型判断是否值得新增知识条目。只收录有来源、可复用的通用知识，拒绝个人资料与无依据结论；不控制回复、任务执行或人格变化。判断本身不会递归触发收录，结果在来源调用记录中查看。</small>}
         {field.name === 'chat_auto_decision_model' && <small>自动行为和 QQ 表情是否发送、选择候选共用此模型；表情语境检索仍使用下方独立模型。生成回复和执行任务仍使用原模型。模型错误、超时或返回无效结果时停止本次自动动作，不切换模型；依据和结果在调用记录的系统调用中查看。</small>}
-        {field.name === 'chat_sticker_model' && <small>独立选择已启用且开启视觉能力的模型，用于图片说明和文字语境匹配。留空可先维护图库，手动填写说明。</small>}
+        {field.name === 'chat_sticker_model' && <small>选择已启用且开启视觉能力的模型，仅用于上传识图。聊天表情检索由当前 Agent 调用图库工具完成；留空仍可手动填写图库说明。</small>}
         {field.name === 'chat_sticker_vision_prompt' && <small>可补充希望识别的细节或表达风格；留空使用默认识图要求，自定义标签不会被识图覆盖。</small>}
         {field.name === 'superusers' && <small>填写主人 QQ 号的 JSON 数组，如 ["123456789"]；保存后手动重启后端生效。QQ 用户均可使用配置查询工具，配置修改工具仅主人可用，留空数组不授权修改；密钥请在管理页面编辑。</small>}
         {field.name === 'chat_agent_max_steps' && <small>按实际工具调用次数计数，所有 Agent 和联网请求共用。默认 5，可填写任意正整数；留空不限次数，仍遵守请求超时。</small>}

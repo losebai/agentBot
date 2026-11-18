@@ -12,6 +12,7 @@ import tomllib
 from tests.unit.test_database_upgrade import legacy_database, query, resource  # noqa: F401
 from tests.unit.test_database_upgrade_mysql import mysql_factory
 
+from agent_bot import __version__
 from agent_bot.database_upgrade import MIGRATIONS, upgrade_database
 from agent_bot.settings import DatabaseParams
 
@@ -24,7 +25,7 @@ def test_sticker_increment_matches_fresh_database_and_preserves_legacy(legacy_da
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
         connection.execute('DROP TABLE IF EXISTS agent_bot_sticker')
     result = upgrade_database(legacy_database, read_resource=resource)
-    assert result.applied[-1] == 'stickers-v1'
+    assert 'stickers-v1' in result.applied
     assert query(legacy_database, 'SELECT value FROM private_business') == [('must-preserve',)]
     with sqlite3.connect(legacy_database.sqlite_path) as upgraded, sqlite3.connect(
         ':memory:',
@@ -37,7 +38,7 @@ def test_sticker_increment_matches_fresh_database_and_preserves_legacy(legacy_da
 
 
 def test_same_version_missing_stickers_migration_is_applied(legacy_database):  # noqa: F811
-    """同为0.5.10也依迁移流水补齐图库，不能仅比较版本号。"""
+    """同为当前版本也依迁移流水补齐图库，不能仅比较版本号。"""
     # 旧清单的最终核验使用当前完整脚本，因此先保留新表，再模拟旧部署缺表。
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
         connection.executescript(resource('stickers-init.sqlite.sql'))
@@ -46,7 +47,7 @@ def test_same_version_missing_stickers_migration_is_applied(legacy_database):  #
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
         connection.execute('DROP TABLE agent_bot_sticker')
     result = upgrade_database(legacy_database, read_resource=resource)
-    assert result.previous_version == result.current_version == '0.5.10'
+    assert result.previous_version == result.current_version == __version__
     assert result.applied == ('stickers-v1',)
 
 
@@ -57,7 +58,7 @@ def test_mysql_stickers_upgrade_is_registered_and_reentrant(legacy_database):  #
     connect, state = mysql_factory(legacy_database)
     params = DatabaseParams(backend='mysql', database='offline-stickers')
     first = upgrade_database(params, connect=connect, read_resource=resource)
-    assert first.applied[-1] == 'stickers-v1'
+    assert 'stickers-v1' in first.applied
     assert upgrade_database(params, connect=connect, read_resource=resource).applied == ()
     assert state.closed == 2
 

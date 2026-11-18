@@ -62,6 +62,8 @@ class ToolPolicy:
             raise AgentError("AGENT_TOOL_NAME_CONFLICT", status_code=409)
         allowed = set(configured) & set(authority.allowed_tools)
         if authority.entry == "admin":
+            # 管理聊天没有 QQ 发送目标，图库图片只允许真实 QQ 会话发送。
+            allowed.discard("sticker_send")
             allowed -= QQ_ONLY_TOOLS
             # ChatToolBridge 代表带令牌的 QQ 会话；管理端不能因为工具名相同
             # 而伪造该会话。真正的本地适配器使用 builtin/media 来源。

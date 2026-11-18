@@ -116,6 +116,8 @@ class AiService:
         if sum(len(message.content) for message in request.messages) > self.maximum_context_chars:
             raise AiError("AI_CONTEXT_TOO_LARGE", status_code=422)
         resolved = await self.catalog.resolve(request.model)
+        if request.image_data is not None and not resolved.model.media.vision_enabled:
+            raise AiError("MEDIA_VISION_UNSUPPORTED", status_code=422)
         provider = self.providers.get(resolved.provider.protocol)
         if provider is None:
             raise AiError("AI_PROTOCOL_UNSUPPORTED", status_code=422)

@@ -1,210 +1,163 @@
-"""QQ 表情经宿主系统决策、原队列附件交付，拒绝伪造候选。"""
+"""当前聊天 Agent 选图；正文与表情图片各用自己的持久投递记录。"""
 
+import asyncio
 import base64
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import pytest
-
-from agent_bot.ai.automatic_decision import (
-    AutomaticDecisionService,
-    parse_reply_decision,
-    parse_sticker_choice,
-)
-from agent_bot.ai.errors import AiError
+from agent_bot.ai.call_origin import automatic_decision_scope
+from agent_bot.ai.call_records import python_record
+from agent_bot.ai.chat_errors import ChatAiUnavailableError
 from agent_bot.integrations.onebot.queue_processor import ConversationQueueProcessor
 from agent_bot.services.conversation_queue import (
     ConversationJob,
     ConversationResult,
     PersistedGeneratedReply,
 )
-from agent_bot.services.tool_images import capture_tool_images
 from stickers.test_service import sticker
 
 
-@pytest.mark.parametrize('content', [
-    '{"id":"b","reason":"伪造的图片"}',
-    '{"id":"a","id":null,"reason":"冲突"}',
-    '{"id":"a","reason":""}',
-    '{"id":"a","reason":"可用","target":"其他群"}',
-])
-def test_sticker_decision_rejects_unauthorized_or_ambiguous_output(content):
-    """决策不能通过虚构 ID、重复字段或额外目标绕过宿主绑定。"""
-    with pytest.raises(AiError, match='STICKER_DECISION_INVALID'):
-        parse_sticker_choice(content, {'a'})
+async def test_sticker_analysis_is_system_ordinary_call():
+    """后台识图属于系统调用，不能伪造管理员 Agent 调用。"""
+    row = {
+        'execution_id': 'a' * 32, 'session_id': 'admin_stickers',
+        'request_id': 'sticker-request', 'prompt': '识图', 'content': '{}',
+        'created_at': datetime(2026, 11, 18), 'duration_ms': 20,
+        'model': 'model', 'status': 'completed',
+    }
+    async with automatic_decision_scope('sticker_analysis'):
+        record = python_record(row, 'ordinary', knowledge_review_enabled=True)
+    assert record['type'] == 'ordinary'
+    assert record['data']['system_kind'] == 'command'
+    assert record['data']['decision_action'] == 'sticker_analysis'
+    assert 'knowledge_review' not in record['data']
 
 
-async def test_reply_decision_uses_system_model_and_allows_explicit_no_image():
-    """一次系统调用可不选图，且知识未授权时必须明确给出 null。"""
-    item = sticker()
-    requests = []
-
-    async def complete(request, *, validate_content):
-        """模拟归档前验证的独立普通文本请求。"""
-        requests.append(request)
-        validate_content('{"id":null,"reason":"本轮应只回复文字","knowledge":null}')
-
-    decision = AutomaticDecisionService(SimpleNamespace(complete=complete), SimpleNamespace(
-        chat_auto_decision_enabled=True, chat_auto_decision_model='model:decision',
-        chat_auto_decision_timeout_seconds=20,
-    ))
-    assert await decision.decide_reply(
-        context='当前回复比较严肃',
-        matches=[{'sticker': item.model_dump(), 'score': 0.9}],
-        source=None,
-        session_id='qq-session', request_id='qq-request',
-    ) == (None, None)
-    assert requests[0].model == 'model:decision'
-    assert requests[0].request_id == 'reply-decision-qq-request'
-    assert [message.role for message in requests[0].messages] == ['system', 'user']
-    assert '当前回复比较严肃' in requests[0].messages[1].content
-
-
-@pytest.mark.parametrize('kind', ['TEXT', 'TOOL_REPLY'])
-async def test_qq_processor_registers_system_selected_original_for_queue_delivery(kind):
-    """独立决策的真实 ID 读取原件，队列按已绑定会话把原件作为首段发送。"""
-    item = sticker()
-    data = b'GIF89a-original'
-    service = SimpleNamespace(
-        search=AsyncMock(return_value={'matches': [
-            {'sticker': item.model_dump(), 'score': 0.95},
-        ]}),
-        store=SimpleNamespace(read=AsyncMock(return_value=(item, data))),
-    )
-    decision = SimpleNamespace(decide_reply=AsyncMock(return_value=(item.id, None)))
-
-    @asynccontextmanager
-    async def lease():
-        """测试运行时租约只限制依赖可用的时间。"""
-        yield
-
+async def test_model_failure_uses_fixed_reply_without_another_model_call():
+    """模型报错使用固定提示，不能再次调用模型解释内部错误。"""
     processor = object.__new__(ConversationQueueProcessor)
-    processor._config_provider = lambda: SimpleNamespace(
-        chat_auto_decision_enabled=True, chat_auto_decision_knowledge_enabled=False)
-    processor._sticker_service_provider = lambda: service
-    processor._chat_service_provider = lambda: SimpleNamespace(
-        client=SimpleNamespace(automatic_decision=decision),
-    )
-    processor._runtime_lease = lease
-    processor._receive_queued = None
-    processor._outgoing_recorder = None
+    gateway = SimpleNamespace(send_processing_error=AsyncMock())
+    processor._reply_gateway = gateway
     processor._bot_provider = lambda _: SimpleNamespace(self_id='12345')
-    processor._reply_gateway = SimpleNamespace(send_media_bot=AsyncMock(
-        return_value={'message_id': 123456},
-    ))
+    processor._reply_composer = SimpleNamespace(compose=AsyncMock())
     job = ConversationJob(
         jobId='job', requestId='qq-request', createdAt=1, sessionId='qq-session',
         botId='12345', scene='group', groupId='67890', userId='55555', prompt='你好',
     )
-    result = ConversationResult(
-        kind=kind, reply=PersistedGeneratedReply(text='好呀', requestId='qq-request'),
-        deliveryParts=('好呀',),
-    )
-    processor._generate = AsyncMock(return_value=result)
-    prepared = await processor.generate(job)
-    images = SimpleNamespace(items=prepared.tool_images)
-    assert len(images.items) == 1
-    assert images.items[0].mime_type == 'image/gif'
-    assert base64.b64decode(images.items[0].data) == data
-    decision.decide_reply.assert_awaited_once()
-    assert decision.decide_reply.await_args.kwargs['session_id'] == 'qq-session'
-    assert await processor.delivery_count(job, prepared) == 2
-    await processor.deliver_part(job, prepared, 0)
-    sent = processor._reply_gateway.send_media_bot.await_args.kwargs
-    assert sent['scene'] == 'group' and sent['target_id'] == '67890'
-    assert sent['segment'].type == 'image'
-    assert sent['segment'].data['file'] == 'base64://' + images.items[0].data
-
-    # 无候选时直接跳过表情，不触碰图片原件。
-    service.search.return_value = {'matches': []}
-    service.store.read.reset_mock()
-    with capture_tool_images() as skipped:
-        await processor._decide_reply(job, result)
-    service.store.read.assert_not_awaited()
-    assert decision.decide_reply.await_count == 1
-    assert not skipped.items
+    await processor._deliver_failure(job, ChatAiUnavailableError('model:60 failed'))
+    gateway.send_processing_error.assert_awaited_once()
+    processor._reply_composer.compose.assert_not_awaited()
 
 
-def test_reply_decision_rejects_unsubstantiated_knowledge_and_extra_targets():
-    """合并后仍验证逐字来源，并禁止借知识字段携带伪造发送目标。"""
-    source = {'input': '解释原子提交', 'output': 'SQLite支持事务原子提交。'}
-    with pytest.raises(AiError, match='REPLY_DECISION_INVALID'):
-        parse_reply_decision('''{"id":null,"reason":"不发图","knowledge":{
-            "allow":true,"reason":"方法","evidence_excerpt":"未出现的来源",
-            "knowledge":{"title":"事务","content":"SQLite支持事务原子提交。","tags":["数据库"]}
-        }}''', set(), source)
-    with pytest.raises(AiError, match='REPLY_DECISION_INVALID'):
-        parse_reply_decision('{"id":null,"reason":"不发图","knowledge":null,"target":"其他群"}',
-                             set(), None)
-
-
-@pytest.mark.parametrize('failure', [
-    AiError('AI_TIMEOUT', status_code=504),
-    AttributeError('missing decision dependency'),
-])
-@pytest.mark.parametrize('knowledge_enabled', [False, True])
-async def test_qq_reply_survives_optional_decision_failure(
-    failure, knowledge_enabled, caplog, monkeypatch,
-):
-    """正文生成成功后，附加判断及其清理失败也不阻断原队列投递。"""
-    item = sticker()
-    service = SimpleNamespace(search=AsyncMock(return_value={'matches': [
-        {'sticker': item.model_dump(), 'score': 0.9},
-    ]}))
+async def test_selected_sticker_uses_independent_gateway_without_material_put():
+    """原图由图片任务读取，正文生成不等待图片 OneBot 投递。"""
+    item, data = sticker(), b'GIF89a-original'
+    store = SimpleNamespace(read=AsyncMock(return_value=(item, data)))
+    service = SimpleNamespace(store=store)
 
     @asynccontextmanager
     async def lease():
-        """测试运行时依赖作用域。"""
+        """模拟本轮热更新租约。"""
         yield
 
-    gateway = SimpleNamespace(send_bot_exact_part=AsyncMock())
     processor = object.__new__(ConversationQueueProcessor)
-    processor._config_provider = lambda: SimpleNamespace(
-        chat_auto_decision_enabled=True, chat_auto_decision_knowledge_enabled=knowledge_enabled,
-        chat_active_actions_paused=False, chat_auto_decision_timeout_seconds=30,
-    )
     processor._sticker_service_provider = lambda: service
-    reviews = SimpleNamespace(
-        claim_reply=AsyncMock(return_value={
-            'id': 1, 'token': 'claim', 'status': 'completed', 'input': '资料', 'output': '结论',
-        }),
-        finish=AsyncMock(),
-        release_reply=AsyncMock(side_effect=AttributeError('release unavailable')),
-    )
-    if knowledge_enabled:
-        from agent_bot.integrations.onebot import queue_processor
-
-        monkeypatch.setattr(queue_processor, 'KnowledgeReviewStore',
-                            lambda *args, **kwargs: reviews)
-    processor._chat_service_provider = lambda: SimpleNamespace(client=SimpleNamespace(
-        automatic_decision=SimpleNamespace(
-            decide_reply=AsyncMock(side_effect=failure),
-            service=SimpleNamespace(sessions=SimpleNamespace(params=None, connect=None)),
-        ),
-    ))
     processor._runtime_lease = lease
-    processor._outgoing_recorder = None
     processor._receive_queued = None
+    processor._outgoing_recorder = None
     processor._bot_provider = lambda _: SimpleNamespace(self_id='12345')
+    gateway = SimpleNamespace(send_sticker_bot=AsyncMock(), send_media_bot=AsyncMock())
     processor._reply_gateway = gateway
     job = ConversationJob(
-        jobId='auto-failed-decision', requestId='auto-failed-decision', createdAt=1,
-        sessionId='qq-session', botId='12345', scene='group', groupId='67890',
-        userId='55555', prompt='你好',
+        jobId='sticker-job-' + 'b' * 32, requestId='sticker-job-' + 'b' * 32,
+        createdAt=1, sessionId='qq-session', botId='12345', scene='group',
+        groupId='67890', userId='55555', prompt='[表情消息]', stickerId=item.id,
     )
-    reply = ConversationResult(
-        kind='TEXT', reply=PersistedGeneratedReply(text='正文已生成', requestId=job.request_id),
-        deliveryParts=('正文已生成',),
+    result = await processor._generate_sticker(job)
+    assert result.kind == 'TOOL_IMAGES'
+    assert base64.b64decode(result.tool_images[0].data) == data
+    await processor.deliver_part(job, result, 0)
+    sent = gateway.send_sticker_bot.await_args.kwargs
+    assert sent['target_id'] == job.group_id
+    assert sent['segment'].data['file'] == 'base64://' + result.tool_images[0].data
+    gateway.send_media_bot.assert_not_awaited()
+
+
+async def test_sticker_gateway_never_writes_material_library():
+    """实际 OneBot 图片发送走无素材引用的持久回执，不复制图库图片。"""
+    from nonebot.adapters.onebot.v11 import MessageSegment
+
+    from agent_bot.integrations.onebot.outgoing import DeliveryScope, OutgoingRecorder
+    from agent_bot.integrations.onebot.replies import OneBotReplyGateway
+
+    material = SimpleNamespace(put=AsyncMock(), add_category=AsyncMock())
+    recorder = OutgoingRecorder(
+        service_provider=lambda: None, store_provider=lambda: None,
+        materials_provider=lambda: material,
+        scope_provider=AsyncMock(return_value=DeliveryScope(
+            'session', 'a' * 32, 'request', bot_id='12345', group_id='67890',
+        )),
     )
-    processor._generate = AsyncMock(return_value=reply)
-    prepared = await processor.generate(job)
-    assert prepared == reply
-    assert await processor.delivery_count(job, prepared) == 1
-    await processor.deliver_part(job, prepared, 0)
-    assert gateway.send_bot_exact_part.await_args.kwargs['reply'].text == '正文已生成'
-    assert '回复侧附加决策失败' in caplog.text
-    assert type(failure).__name__ in caplog.text
-    if knowledge_enabled:
-        reviews.finish.assert_awaited_once()
-        assert '回复知识来源释放失败' in caplog.text
+
+    async def deliver(scope, key, text, ids, sender):
+        """以真实网关发送函数确认平台调用和回执正文。"""
+        assert scope.bot_id == '12345' and scope.group_id == '67890'
+        assert text == '[已发送表情包]' and ids == ()
+        return await sender()
+
+    recorder._deliver = deliver
+    gateway = object.__new__(OneBotReplyGateway)
+    gateway.recorder = recorder
+    bot = SimpleNamespace(self_id='12345', send_group_msg=AsyncMock(return_value={
+        'message_id': 42,
+    }))
+    await gateway.send_sticker_bot(
+        bot, scene='group', target_id='67890',
+        segment=MessageSegment.image('base64://' + base64.b64encode(b'GIF89a').decode()),
+    )
+    bot.send_group_msg.assert_awaited_once()
+    material.put.assert_not_awaited()
+    material.add_category.assert_not_awaited()
+
+
+async def test_body_can_send_while_sticker_platform_send_is_pending():
+    """图片平台调用悬挂期间正文仍独立投递，不占用表情队列等待。"""
+    processor = object.__new__(ConversationQueueProcessor)
+    processor._outgoing_recorder = None
+    processor._bot_provider = lambda _: SimpleNamespace(self_id='12345')
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_sticker(*args, **kwargs):
+        """模拟图片上传尚未返回平台回执。"""
+        started.set()
+        await release.wait()
+
+    gateway = SimpleNamespace(send_sticker_bot=AsyncMock(side_effect=slow_sticker),
+                              send_bot_exact_part=AsyncMock())
+    processor._reply_gateway = gateway
+    sticker_job = ConversationJob(
+        jobId='sticker-job-' + 'b' * 32, requestId='sticker-job-' + 'b' * 32,
+        createdAt=1, sessionId='qq-session', botId='12345', scene='group',
+        groupId='67890', userId='55555', prompt='[表情消息]', stickerId='a' * 32,
+    )
+    image = ConversationResult(kind='TOOL_IMAGES', toolImages=(
+        {'mimeType': 'image/gif', 'data': base64.b64encode(b'GIF89a').decode()},
+    ))
+    body = ConversationResult(kind='TEXT', reply=PersistedGeneratedReply(
+        text='你好', requestId='reply',
+    ), deliveryParts=('你好',))
+    image_task = asyncio.create_task(processor.deliver_part(sticker_job, image, 0))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        text_job = ConversationJob(
+            jobId='chat-job', requestId='reply', createdAt=1, sessionId='qq-session',
+            botId='12345', scene='group', groupId='67890', userId='55555', prompt='你好',
+        )
+        await asyncio.wait_for(processor.deliver_part(text_job, body, 0), 1)
+        gateway.send_bot_exact_part.assert_awaited_once()
+        assert not image_task.done()
+    finally:
+        release.set()
+        await image_task

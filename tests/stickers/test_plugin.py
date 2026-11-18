@@ -69,44 +69,15 @@ async def test_tool_runtime_obeys_agent_and_qq_authorization_intersection():
         assert json.loads(result.content)["matches"]
 
 
-async def test_context_search_batches_all_metadata_without_silent_truncation():
-    """图库超出一轮提示预算时遍历全部分页和批次，最后一张也有机会被匹配。"""
-    rows = [sticker(f"{index:032x}", description="猫" * 1000,
-                    usage_hint="表达加班疲惫" * 100) for index in range(1, 48)]
+async def test_context_search_scans_later_pages_without_model():
+    """游标遍历所有启用页，最后一页匹配仍能被当前模型看到。"""
+    rows = [sticker(f"{index:032x}", description="天气晴朗", tags=(),
+                    emotion="平静", usage_hint="闲聊") for index in range(1, 48)]
+    rows[-1] = sticker(f"{47:032x}", description="加班疲惫", usage_hint="加班无奈")
     current, complete, _ = service(rows)
-    target = f"{47:032x}"
-
-    async def ranking(request, authority):
-        """只模拟真实模型边界，期待的目标ID来自人工构造的最后一条。"""
-        assert len(request.prompt) < 32000
-        matches = [{"id": target, "score": 0.9, "reason": "符合累瘫的语境"}]
-        return SimpleNamespace(content=json.dumps({
-            "matches": matches if target in request.prompt else [],
-        }))
-
-    complete.side_effect = ranking
-    result = await current.search("今天工作好累")
-    assert len(result["matches"]) == 1 and result["matches"][0]["sticker"]["id"] == target
-    assert complete.await_count > 1
-
-
-async def test_disabling_a_visited_sticker_cannot_skip_later_candidates():
-    """模型等待期间停用前页条目，仍必须访问没有被停用的末页表情。"""
-    rows = [sticker(f"{index:032x}", description="猫" * 1000) for index in range(1, 42)]
-    current, complete, _ = service(rows)
-    target = f"{41:032x}"
-
-    async def rank_and_disable(request, authority):
-        """模拟管理员在第一次模型往返期间停用已访问条目。"""
-        current.store.rows[0] = current.store.rows[0].model_copy(update={"enabled": False})
-        result = [{"id": target, "score": 0.95, "reason": "仍然符合语境"}]
-        return SimpleNamespace(content=json.dumps({
-            "matches": result if target in request.prompt else [],
-        }))
-
-    complete.side_effect = rank_and_disable
-    result = await current.search("猫猫加班")
-    assert [item["sticker"]["id"] for item in result["matches"]] == [target]
+    result = await current.search("加班无奈")
+    assert [row["sticker"]["id"] for row in result["matches"]] == [f"{47:032x}"]
+    complete.assert_not_awaited()
 
 
 async def test_candidate_cursor_survives_disabling_previous_rows(store):

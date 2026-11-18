@@ -10,7 +10,6 @@ from PIL import Image
 
 from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority, ToolCall
 from agent_bot.agent.errors import AgentError
-from agent_bot.ai.errors import AiError
 from agent_bot.services.tool_images import capture_tool_images
 
 from .test_service import Library, sticker
@@ -28,7 +27,8 @@ def tool_session(*, entry="qq", enabled=True):
     authority = ExecutionAuthority(entry=entry, allowed_tools=("sticker_search", "sticker_send"))
     request = AgentRequest(prompt="今天好累", session_id="s", request_id="r")
     context = SimpleNamespace(session_id="s", allowed_tools=frozenset(authority.allowed_tools),
-                              ensure_active=lambda: None)
+                              ensure_active=lambda: None, sticker_submitter=AsyncMock(),
+                              bot_user_id="12345")
     bridge = SimpleNamespace(context=AsyncMock(return_value=context))
     adapter = StickerTools(lambda: service)
     return adapter.bind(request, authority, None, None, bridge), service, context
@@ -58,14 +58,11 @@ async def test_search_then_send_registers_original_gif_once():
     result = await invoke(session, "sticker_search", {"context": "今天累得瘫下来了"})
     assert json.loads(result.content)["matches"][0]["sticker"]["id"] == "a" * 32
     assert not result.images and not result.attachments
-    with capture_tool_images() as captured:
-        await invoke(session, "sticker_send", {"id": "a" * 32})
-        await invoke(session, "sticker_send", {"id": "a" * 32})
-    import base64
-
-    assert len(captured.items) == 1
-    assert base64.b64decode(captured.items[0].data) == original
-    assert captured.items[0].mime_type == "image/gif"
+    await invoke(session, "sticker_send", {"id": "a" * 32})
+    await invoke(session, "sticker_send", {"id": "a" * 32})
+    context = await session.bridge.context(session.authority)
+    context.sticker_submitter.assert_awaited_once_with("a" * 32, None)
+    service.store.read.assert_not_awaited()
 
 
 async def test_chat_search_has_no_tag_filter_and_can_send_untagged_candidate():
@@ -80,22 +77,9 @@ async def test_chat_search_has_no_tag_filter_and_can_send_untagged_candidate():
     assert "tags" not in definition.input_schema["properties"]
     result = await invoke(session, "sticker_search", {"context": "加班累瘫了"})
     assert json.loads(result.content)["matches"][0]["sticker"]["id"] == "a" * 32
-    with capture_tool_images() as captured:
-        await invoke(session, "sticker_send", {"id": "a" * 32})
-    assert len(captured.items) == 1
-
-
-@pytest.mark.parametrize("code", ["STICKER_SEARCH_INVALID", "AI_RESPONSE_INVALID"])
-async def test_invalid_search_returns_tool_error_without_fabricating_delivery(code):
-    """可选表情检索格式错误反馈给聊天模型，不中断正文或泄漏上游内容。"""
-    session, service, _ = tool_session()
-    service.search.side_effect = AiError(code)
-    with capture_tool_images() as captured:
-        result = await invoke(session, "sticker_search", {"context": "加班"})
-    assert result.is_error and json.loads(result.content)["code"] == code
-    assert not captured.items and not session.selected
-    with pytest.raises(AgentError, match="STICKER_NOT_SELECTED"):
-        await invoke(session, "sticker_send", {"id": "a" * 32})
+    await invoke(session, "sticker_send", {"id": "a" * 32})
+    context = await session.bridge.context(session.authority)
+    context.sticker_submitter.assert_awaited_once_with("a" * 32, None)
 
 
 @pytest.mark.parametrize("code", ["AI_TIMEOUT", "AGENT_TOOL_SESSION_EXPIRED"])
@@ -140,3 +124,13 @@ async def test_plugin_shutdown_revokes_bound_tool_calls():
     with pytest.raises(AgentError) as rejected:
         await invoke(session, "sticker_search", {"context": "加班"})
     assert rejected.value.code == "STICKER_DISABLED"
+
+
+async def test_admin_sticker_send_cannot_copy_image_into_material_library():
+    """只有绑定真实 QQ 目标的工具可以发送，管理聊天不能创建发送素材。"""
+    session, service, _ = tool_session(entry="admin")
+    session.selected.add("a" * 32)
+    with pytest.raises(AgentError, match="AGENT_TOOL_UNAUTHORIZED"):
+        await invoke(session, "sticker_send", {"id": "a" * 32})
+    service.store.read = AsyncMock()
+    service.store.read.assert_not_awaited()

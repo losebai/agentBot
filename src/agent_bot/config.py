@@ -349,7 +349,7 @@ class PluginConfig(BaseModel):
         le=300,
     )
 
-    # 表情视觉与语境匹配使用同一独立目录模型，未选择时不借用聊天模型。
+    # 仅上传识图使用该视觉模型；聊天检索由当前 Agent 调用图库工具完成。
     chat_sticker_model: str = Field(default="", max_length=255)
     chat_sticker_vision_prompt: str = Field(default="", max_length=4000)
     chat_sticker_timeout_seconds: float = Field(default=60, gt=0, le=300, allow_inf_nan=False)
@@ -930,9 +930,9 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_auto_decision_knowledge_enabled": "启用知识收录判断",
     "chat_auto_decision_model": "统一自动决策模型",
     "chat_auto_decision_timeout_seconds": "统一自动决策超时秒数",
-    "chat_sticker_model": "表情包视觉与语境检索模型",
+    "chat_sticker_model": "表情包上传识图模型",
     "chat_sticker_vision_prompt": "表情包自定义识图要求",
-    "chat_sticker_timeout_seconds": "表情包识图与检索超时 (秒)",
+    "chat_sticker_timeout_seconds": "表情包上传识图超时 (秒)",
     "app_enabled_plugins": "启用的内置插件 (重启生效)",
     "agent_bot_napcat_mode": "NapCat 静态模式 (插件启动仅作用于当前实例)",
     "agent_bot_napcat_webui_port": "NapCat 登录页端口 (启动配置，重启生效)",

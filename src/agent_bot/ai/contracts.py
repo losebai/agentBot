@@ -281,12 +281,17 @@ class TextRequest(AiModel):
     request_id: str = Field(min_length=1, max_length=256)
     prompt: str = Field(min_length=1, max_length=32000)
     messages: tuple[ChatMessage, ...] = ()
+    image_data: bytes | None = Field(default=None, max_length=2 * 1024 * 1024,
+                                     repr=False, exclude=True)
+    image_mime_type: Literal["image/png", "image/jpeg", "image/webp"] | None = None
     options: LlmRequestOptions = Field(default_factory=LlmRequestOptions)
     timeout_seconds: float = Field(default=300, gt=0, le=300, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_messages(self):
         """校验消息结构和单条长度；总上下文预算由服务端运行配置决定。"""
+        if (self.image_data is None) != (self.image_mime_type is None):
+            raise ValueError("incomplete image input")
         messages = self.messages or (ChatMessage(role="user", content=self.prompt),)
         if not self.prompt.strip() or not self.model.strip():
             raise ValueError("empty text")

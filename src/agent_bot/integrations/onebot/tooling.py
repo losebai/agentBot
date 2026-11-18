@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
@@ -92,6 +93,7 @@ class ChatToolSessionManager:
         bot_config_tools_provider: Callable[[], BotConfigTools | None] = lambda: None,
         file_sender: Callable[..., Awaitable[object]] | None = None,
         automatic_decision_provider: Callable[[], object | None] = lambda: None,
+        sticker_submitter: Callable[[ConversationJob], Awaitable[str]] | None = None,
     ) -> None:
         """保存实时依赖；配置工具只借用宿主明确注入的配置服务。"""
 
@@ -112,6 +114,7 @@ class ChatToolSessionManager:
         self._bot_config_tools_provider = bot_config_tools_provider
         self._file_sender = file_sender
         self._automatic_decision_provider = automatic_decision_provider
+        self._sticker_submitter = sticker_submitter
 
     def available_tools(self, event: MessageEvent) -> tuple[ChatToolName, ...]:
         """真人可查询配置，修改配置、宿主能力及 B站写工具仅授予超级用户。"""
@@ -253,6 +256,21 @@ class ChatToolSessionManager:
             tts_collector=speech_collector,
             deadline_at=time.monotonic() + remaining_timeout(config.chat_timeout_seconds),
         )
+        if "sticker_send" in tools and self._sticker_submitter is not None:
+            async def submit_sticker(sticker_id: str, tenant_id: int | None) -> str:
+                """直连聊天和持久聊天共用图库投递队列及原消息目标。"""
+                source_id = f"{bot.self_id}:{event.message_id}"
+                digest = hashlib.sha256(source_id.encode()).hexdigest()[:32]
+                return await self._sticker_submitter(ConversationJob(
+                    jobId=f"sticker-job-{digest}", requestId=f"sticker-job-{digest}",
+                    createdAt=time.time(), sessionId=session_id, botId=bot.self_id,
+                    scene="group" if isinstance(event, GroupMessageEvent) else "private",
+                    groupId=str(event.group_id) if isinstance(event, GroupMessageEvent) else None,
+                    userId=str(event.user_id), prompt="[表情消息]", stickerId=sticker_id,
+                    stickerTenantId=tenant_id,
+                ))
+
+            context.sticker_submitter = submit_sticker
         context.memory_session = self._memory_session(
             context, source_text=event.original_message.extract_plain_text(),
             source_event_id=f"qq:{bot.self_id}:{event.message_id}",
@@ -403,6 +421,19 @@ class ChatToolSessionManager:
             operation_store=self._operation_store_provider(),
             deadline_at=time.monotonic() + remaining_timeout(config.chat_timeout_seconds),
         )
+        if "sticker_send" in job.chat_tools and self._sticker_submitter is not None:
+            async def submit_sticker(sticker_id: str, tenant_id: int | None) -> str:
+                """由真实队列任务固定会话目标，工具只能选择本轮已检索的 ID。"""
+                digest = hashlib.sha256(job.job_id.encode()).hexdigest()[:32]
+                return await self._sticker_submitter(ConversationJob(
+                    jobId=f"sticker-job-{digest}", requestId=f"sticker-job-{digest}",
+                    createdAt=time.time(), sessionId=job.session_id, botId=job.bot_id,
+                    scene=job.scene, groupId=job.group_id, userId=job.user_id,
+                    prompt="[表情消息]", stickerId=sticker_id, stickerTenantId=tenant_id,
+                    historyGenerationId=job.history_generation_id,
+                ))
+
+            context.sticker_submitter = submit_sticker
         # 只有真人 QQ 入队请求可将持久化原提示作为来源；自动发言和任务产物无本人原话。
         has_source = has_user_memory_source(job)
         context.memory_session = self._memory_session(

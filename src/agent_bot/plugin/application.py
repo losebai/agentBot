@@ -374,14 +374,17 @@ if _context is not None:
 
 
 def _plugin_tool_names() -> tuple[ChatToolName, ...]:
-    """QQ 聊天仅授予交互工具；表情选择由宿主系统决策独立调用。"""
+    """QQ 聊天将已启动的表情工具直接授予当前 Agent。"""
     if _context is None:
         return ()
     from agent_bot.plugins.bilibili.contracts import BILIBILI_TOOLS
+    from agent_bot.plugins.stickers.tool_contracts import STICKER_TOOLS
 
     names = set()
     if _context.runtime.bilibili_service is not None:
         names.update(BILIBILI_TOOLS)
+    if _context.runtime.sticker_service is not None:
+        names.update(STICKER_TOOLS)
     return tuple(sorted(names))
 
 
@@ -422,6 +425,7 @@ _tool_session_manager = ChatToolSessionManager(
     automatic_decision_provider=lambda: ai_client.automatic_decision,
     catalog_provider=lambda: model_guard.catalog,
     plugin_tools_provider=_plugin_tool_names,
+    sticker_submitter=lambda job: sticker_queue.store.enqueue(job),
     bot_config_tools_provider=lambda: getattr(
         get_driver().server_app.state, "bot_config_tools", None,
     ),
@@ -535,12 +539,14 @@ _queue_resources = None
 _redis_client = None
 conversation_queue = None
 image_queue = None
+sticker_queue = None
 
 
 def initialize_channel_runtime() -> None:
     """公共快照已建立后分配 QQ 客户端和队列，同步准备只注册处理器。"""
     global _runtime_state, _queue_resources, _redis_client, _greeting_service
-    global conversation_queue, image_queue, _conversation_queue_store, _queue_processor
+    global conversation_queue, image_queue, sticker_queue
+    global _conversation_queue_store, _queue_processor
 
     if _runtime_state is None:
         _runtime_state = _build_runtime_state(plugin_config)
@@ -564,6 +570,7 @@ def initialize_channel_runtime() -> None:
     _conversation_queue_store = _queue_resources.store
     conversation_queue = _queue_resources.queue
     image_queue = _queue_resources.image_queue
+    sticker_queue = _queue_resources.sticker_queue
     _queue_processor = processor
     _bind_scheduled_executor(_runtime_state)
     _greeting_service = GreetingService(
@@ -725,6 +732,7 @@ async def start_conversation_queue() -> None:
     """启动明确选择的本地或 Redis 持久队列，不在连接失败时切换后端。"""
 
     await image_queue.start()
+    await sticker_queue.start()
     await conversation_queue.start()
 
 
@@ -1261,6 +1269,7 @@ async def close_clients() -> None:
             stop_auto_speak, stop_greeting, stop_ai_job_polling, stop_memory_cleanup,
             *([conversation_queue.stop] if conversation_queue is not None else []),
             *([image_queue.stop] if image_queue is not None else []),
+            *([sticker_queue.stop] if sticker_queue is not None else []),
             *([_chat_mcp_server.stop] if _chat_mcp_server is not None else []),
             *([storage.aclose] if storage is not None else []),
             *([lambda: _close_runtime_state(_runtime_state)]
@@ -1274,6 +1283,7 @@ async def close_clients() -> None:
             await conversation_queue.stop()
         finally:
             await image_queue.stop()
+            await sticker_queue.stop()
     finally:
         try:
             storage = _queue_resources if _queue_bootstrap.backend == "sqlite" else _redis_client

@@ -139,6 +139,14 @@ class OutgoingRecorder:
         text = f"[视频 附件ID={asset.id} 大小={asset.size_bytes}]"
         return await self._deliver(scope, key, text, (), sender)
 
+    async def send_sticker(
+        self, sender: Callable[[], Awaitable[Any]], *, key: str,
+        request_id: str | None = None,
+    ) -> Any:
+        """记录表情发送回执，图库原件不进入聊天素材库。"""
+        scope = _scope.get() or await self.scope_provider(request_id)
+        return await self._deliver(scope, key, "[已发送表情包]", (), sender)
+
     async def send_file(
         self, *, name: str, data: bytes, text: str, request_id: str,
         sender: Callable[[], Awaitable[Any]],

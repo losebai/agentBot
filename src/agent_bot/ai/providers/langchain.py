@@ -280,14 +280,26 @@ class LangChainProvider:
 
     def agent_call(self, call: ProviderCall) -> AgentModelCall:
         """普通文本禁用工具，Responses 按来源移走全局设定并保留其他系统消息。"""
+        messages = [
+            TurnMessage(role=m.role, text=m.content) for m in call.request.messages
+            if not (self.protocol == "openai-responses" and m.role == "system"
+                    and m.global_prompt and not m.current_context)
+        ]
+        if not messages:
+            messages = [TurnMessage(role="user", text=call.request.prompt)]
+        if call.request.image_data is not None:
+            from agent_bot.media.contracts import ModelImage
+
+            # 静态预览只用于本次模型输入，不进入历史、工具和归档正文。
+            messages[-1] = messages[-1].model_copy(update={"images": (
+                ModelImage(media_type=call.request.image_mime_type,
+                           data=call.request.image_data,
+                           source_size_bytes=len(call.request.image_data)),
+            )})
         return AgentModelCall(
             resolved=call.resolved,
             credential=call.credential,
-            messages=tuple(
-                TurnMessage(role=m.role, text=m.content) for m in call.request.messages
-                if not (self.protocol == "openai-responses" and m.role == "system"
-                        and m.global_prompt and not m.current_context)
-            ),
+            messages=tuple(messages),
             options=call.request.options,
             timeout_seconds=call.request.timeout_seconds,
             final_only=True,

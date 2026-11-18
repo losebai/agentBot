@@ -21,6 +21,7 @@ const builtinTools = [
   ['bot_config_update', '修改机器人配置（仅主人）'],
   ['naraka_search', '永劫无间搜索（QQ）'], ['mention_member', '群成员 @（QQ）'],
   ['file_send', '发送文件（QQ）'],
+  ['sticker_search', '表情包检索'], ['sticker_send', '表情包发送'],
   ['image_generate', '模型直接生图'],
   ['local_workflow_list', '工作流列表'], ['local_workflow_generate_image', '工作流生图'], ['local_workflow_generate_video', '工作流生视频'],
   ['local_workflow_tasks', '绘图任务列表'], ['local_workflow_cancel', '取消绘图任务'],
@@ -32,7 +33,7 @@ const pluginTools: Record<string, string> = {
   bilibili_login_status: 'bilibili', bilibili_get_my_videos: 'bilibili', bilibili_get_comments: 'bilibili',
   bilibili_reply_comment: 'bilibili', bilibili_publish_video: 'bilibili',
   bilibili_publish_dynamic: 'bilibili',
-  // 历史表情工具配置只保留展示；QQ 表情选择现由系统决策调用。
+  // 当前聊天 Agent 直接调用图库工具，停用插件时保留原有授权草稿。
   sticker_search: 'stickers', sticker_send: 'stickers',
   tts_generate: 'gpt_sovits',
   naraka_query: 'qqbot', naraka_search: 'qqbot', mention_member: 'qqbot',

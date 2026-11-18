@@ -62,6 +62,15 @@ class OneBotReplyGateway:
             message=Message(MODEL_CONFIGURATION_ERROR_MESSAGE),
         )
 
+    async def send_processing_error(
+        self, bot: Bot, *, scene: Literal["private", "group"], target_id: str,
+    ) -> None:
+        """调用失败时发送固定提示，避免再次调用模型生成暴露内部模型引用的说明。"""
+        await self._send_bot_message(
+            bot, scene=scene, target_id=target_id,
+            message=Message("这次处理失败了，请稍后再试。"),
+        )
+
     async def send_reply_file(
         self, bot: Bot, *, scene: Literal["private", "group"], target_id: str,
         reply: GeneratedReply,
@@ -291,6 +300,18 @@ class OneBotReplyGateway:
             message=self._media_message(segment, prefix),
         )
 
+    async def send_sticker_bot(
+        self, bot: Bot, *, scene: Literal["private", "group"], target_id: str,
+        segment: MessageSegment,
+    ) -> dict[str, Any]:
+        """表情原件直接投递 OneBot，回执不创建素材条目。"""
+        if segment.type != "image":
+            raise ValueError("sticker must be an image")
+        return await self._send_bot_message(
+            bot, scene=scene, target_id=target_id,
+            message=Message(segment), sticker=True,
+        )
+
     async def send_video_asset_bot(
         self, bot: Bot, *, scene: Literal["private", "group"], target_id: str,
         segment: MessageSegment, asset: MediaAssetView,
@@ -313,6 +334,7 @@ class OneBotReplyGateway:
         request_id: str | None = None,
         key: str = "message",
         video_asset: MediaAssetView | None = None,
+        sticker: bool = False,
     ) -> dict[str, Any]:
         """投递前登记发送意图，成功后保存可见内容和素材引用。"""
 
@@ -336,6 +358,8 @@ class OneBotReplyGateway:
                 return await self.recorder.send_video_asset(
                     video_asset, sender, key=key, request_id=request_id,
                 )
+            if sticker:
+                return await self.recorder.send_sticker(sender, key=key, request_id=request_id)
             return await self._recorded_message(message, sender, key=key, request_id=request_id)
 
     async def _recorded_message(

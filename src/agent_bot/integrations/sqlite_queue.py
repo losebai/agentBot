@@ -76,11 +76,12 @@ class SqliteConversationQueueStore:
             raise ValueError("conversation queue job exceeds hard size limit")
         digest_payload = (
             job.model_dump_json(by_alias=True, exclude={"created_at"})
-            if job.ai_job_id is not None else payload
+            if job.ai_job_id is not None or job.sticker_id is not None else payload
         )
         digest = hashlib.sha256(digest_payload.encode("utf-8")).hexdigest()
         deduplicate = (
-            job.background_image or job.ai_job_id is not None or self._image_task_store is not None
+            job.background_image or job.ai_job_id is not None or job.sticker_id is not None
+            or self._image_task_store is not None
         )
 
         def insert(connection: sqlite3.Connection) -> str:
@@ -355,6 +356,7 @@ class SqliteConversationQueueResources:
     store: SqliteConversationQueueStore
     queue: ConversationQueue
     image_queue: ConversationQueue
+    sticker_queue: ConversationQueue
 
     async def ping(self) -> bool:
         """读取已初始化的队列表，检测文件及结构可用性。"""
@@ -365,6 +367,7 @@ class SqliteConversationQueueResources:
         """短事务每次自行关闭连接，停止队列即可完成资源释放。"""
         await self.queue.stop()
         await self.image_queue.stop()
+        await self.sticker_queue.stop()
 
 
 def build_sqlite_conversation_queue(
@@ -398,4 +401,11 @@ def build_sqlite_conversation_queue(
         store=image_store, processor=processor, policy=policy,
         image_tasks=ImageTaskManager(image_tasks, image_store),
     )
-    return SqliteConversationQueueResources(store=store, queue=queue, image_queue=image_queue)
+    sticker_store = SqliteConversationQueueStore(
+        path, key_prefix=f"{key_prefix}:stickers", max_pending=config.chat_queue_max_pending,
+        result_ttl_seconds=config.chat_queue_result_ttl_seconds,
+    )
+    sticker_queue = ConversationQueue(store=sticker_store, processor=processor, policy=policy)
+    return SqliteConversationQueueResources(
+        store=store, queue=queue, image_queue=image_queue, sticker_queue=sticker_queue,
+    )

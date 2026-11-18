@@ -116,6 +116,25 @@ async def test_concurrent_duplicate_is_atomic_and_survives_completion(tmp_path):
     assert await store.source_length() == 0
 
 
+async def test_sticker_job_survives_restart_and_deduplicates_after_send(tmp_path):
+    """Agent 同轮重试不会重发表情，未投递的选图在重启后仍可恢复。"""
+    path = tmp_path / "stickers.sqlite3"
+    first = local_store(path, key_prefix="stickers", max_pending=1)
+    await first.initialize()
+    selected = job("sticker-job-" + "a" * 32).model_copy(update={
+        "request_id": "sticker-job-" + "a" * 32, "sticker_id": "b" * 32,
+    })
+    identifier = await first.enqueue(selected)
+    restored = local_store(path, key_prefix="stickers", max_pending=1)
+    await restored.initialize()
+    assert (await restored.read_new(count=1, block_ms=1))[0].job == selected
+    assert await restored.enqueue(selected.model_copy(update={"created_at": time.time()})) == (
+        identifier
+    )
+    await restored.complete(identifier)
+    assert await restored.enqueue(selected) == identifier
+
+
 async def test_namespaces_isolate_capacity_and_deletion(tmp_path):
     """同一本地文件中的文本和图片队列互不占用配额或误删状态。"""
     path = tmp_path / "queue.sqlite3"

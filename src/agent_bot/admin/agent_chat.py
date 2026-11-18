@@ -92,7 +92,7 @@ class AgentChatProbe:
             names += tuple(sorted(bilibili.allowed_tools))
         stickers = getattr(self.service().tool_runtime, "sticker_tools", None)
         if stickers is not None:
-            names += tuple(sorted(stickers.allowed_tools))
+            names += tuple(sorted(stickers.allowed_tools - {"sticker_send"}))
         host = getattr(self.service().tool_runtime, 'host_tools', None)
         if host is not None:
             names += tuple(sorted(host.allowed_tools))

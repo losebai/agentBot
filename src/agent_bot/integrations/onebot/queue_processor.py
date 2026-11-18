@@ -17,7 +17,6 @@ from nonebot.adapters.onebot.v11.exception import ActionFailed, ApiNotAvailable,
 from websockets.exceptions import ConnectionClosedError
 
 from agent_bot.agent.errors import AgentError
-from agent_bot.ai.call_origin import reply_review_request
 from agent_bot.ai.chat_errors import (
     ChatAiError,
     ChatAiProtocolError,
@@ -35,9 +34,7 @@ from agent_bot.integrations.onebot.outgoing import OutgoingRecorder
 from agent_bot.integrations.onebot.replies import OneBotReplyGateway
 from agent_bot.integrations.workflow_store import WorkflowNotFoundError
 from agent_bot.jobs.contracts import JobRecord
-from agent_bot.knowledge.review import KnowledgeReviewStore
 from agent_bot.media.contracts import MediaOwner, MediaScope
-from agent_bot.media_artifacts import ImageArtifact
 from agent_bot.model_guard import (
     ModelGuardUnavailableError,
     model_configuration_error_code,
@@ -76,7 +73,6 @@ from agent_bot.services.reply_text import clean_internal_reply_text, contradicts
 from agent_bot.services.tool_images import (
     capture_tool_images,
     current_tool_images,
-    record_tool_images,
 )
 from agent_bot.services.tool_operations import (
     ImageEffect,
@@ -162,75 +158,17 @@ class ConversationQueueProcessor:
         self._failure_recorder = failure_recorder
         self._sticker_service_provider = sticker_service_provider
 
-    async def _decide_reply(self, job: ConversationJob, result: ConversationResult) -> None:
-        """正文落定后一次判断知识和表情；知识继续使用原来源事务收尾。"""
+    async def _generate_sticker(self, job: ConversationJob) -> ConversationResult:
+        """Agent 已选择真实 ID 后，从图库读取原件交给独立图片任务。"""
         service = self._sticker_service_provider()
-        config = self._config_provider()
-        sticker_enabled = service is not None and config.chat_auto_decision_enabled
-        knowledge_enabled = (config.chat_auto_decision_knowledge_enabled
-                             and not config.chat_active_actions_paused)
-        if (not (sticker_enabled or knowledge_enabled)
-                or job.laya_decision or job.ai_job_reply is not None
-                or result.kind not in {"TEXT", "TOOL_REPLY"} or result.reply is None
-                or result.reply_as_file or current_tool_images()):
-            return
-        context = f"当前消息：{job.prompt[-2000:]}\n已生成的回复：{result.reply.text[:2000]}"
+        if service is None:
+            raise AgentError("STICKER_DISABLED", status_code=503)
         async with self._runtime_lease():
-            decision = self._chat_service_provider().client.automatic_decision
-            if decision is None:
-                raise AgentError("REPLY_DECISION_UNAVAILABLE", status_code=503)
-            reviews = (KnowledgeReviewStore(decision.service.sessions.params,
-                                             connect=decision.service.sessions.connect)
-                       if knowledge_enabled else None)
-            matches = []
-            if sticker_enabled:
-                try:
-                    matches = (await service.search(context, limit=3))['matches']
-                except (AgentError, AiError) as error:
-                    code = error.error_code if isinstance(error, AgentError) else error.code
-                    if code not in {'STICKER_SEARCH_INVALID', 'AI_RESPONSE_INVALID'}:
-                        raise
-                    # 素材排序格式失效时仍可审查本轮知识，表情不使用未经核实的候选。
-                    logger.warning('表情候选无效：request_id=%s code=%s',
-                                   job.request_id, code)
-            claim = (await reviews.claim_reply(job.session_id, job.request_id,
-                                               config.chat_auto_decision_timeout_seconds)
-                     if reviews is not None else None)
-            if not matches and claim is None:
-                return
-            try:
-                selected, admission = await decision.decide_reply(
-                    context=context, matches=matches, source=claim,
-                    session_id=job.session_id, request_id=job.request_id,
-                )
-            except asyncio.CancelledError:
-                if claim is not None:
-                    await reviews.finish(claim, error_code='KNOWLEDGE_REVIEW_INTERRUPTED')
-                raise
-            except Exception as error:
-                if claim is not None:
-                    await reviews.finish(claim, error_code=(
-                        error.code if isinstance(error, AiError) else 'KNOWLEDGE_REVIEW_FAILED'))
-                if not isinstance(error, AiError) or error.code not in {
-                    'REPLY_DECISION_INVALID', 'STICKER_DECISION_INVALID', 'AI_RESPONSE_INVALID',
-                }:
-                    raise
-                # 畸形决策保留已生成正文，原调用及知识失败状态均可在记录中核对。
-                logger.warning(
-                    "回复决策结果无效：request_id=%s code=%s", job.request_id, error.code,
-                )
-                return
-            if claim is not None:
-                assert admission is not None
-                await reviews.finish(claim, admission=admission)
-            if selected is None:
-                return
-            item, data = await service.store.read(selected)
+            item, data = await service.store.read(job.sticker_id)
             if not item.enabled:
                 raise AgentError("STICKER_UNAVAILABLE", status_code=409)
-            # 图片仅由已绑定的 QQ 队列发送；决策模型不持有目标、路径或原件字节。
-            record_tool_images((ImageArtifact(
-                mime_type=item.mime_type, data=base64.b64encode(data).decode("ascii"),
+            return ConversationResult(kind="TOOL_IMAGES", toolImages=(WorkflowImageArtifact(
+                mimeType=item.mime_type, data=base64.b64encode(data).decode("ascii"),
             ),))
 
     def _scheduled_parent(self, job: JobRecord) -> ConversationJob:
@@ -334,58 +272,13 @@ class ConversationQueueProcessor:
                 job, self._config_provider().chat_session_secret.get_secret_value(),
             )
         source_token = current_conversation_source.set(binding)
-        # 只有真实 QQ 回复的原始调用推迟给回复侧统一审查；其他来源仍由后台领取。
-        initial_config = self._config_provider()
-        defer = (job.request_id if initial_config.chat_auto_decision_knowledge_enabled
-                 and not initial_config.chat_active_actions_paused
-                 and not job.laya_decision and job.ai_job_reply is None else None)
-        review_token = reply_review_request.set(defer)
+        # 原始来源只在本轮生成中有效；知识收录由独立后台流程领取。
         try:
             async with self._delivery_scope(job, "generate"):
                 with capture_tool_images() as images:
                     result = await self._generate(job)
-                    reply_review_request.reset(review_token)
-                    review_token = None
-                    try:
-                        await self._decide_reply(job, result)
-                    except Exception as error:
-                        # 正文已生成；表情或知识的附加判断失败不得抹掉可投递的回复。
-                        # 仅记录可信的错误类型、代码和位置，不输出模型正文或用户消息。
-                        trace = error.__traceback__
-                        while trace is not None and trace.tb_next is not None:
-                            trace = trace.tb_next
-                        source = (
-                            f"{trace.tb_frame.f_globals.get('__name__', 'unknown')}."
-                            f"{trace.tb_frame.f_code.co_name}:{trace.tb_lineno}"
-                            if trace is not None else "none"
-                        )
-                        logger.warning(
-                            "回复侧附加决策失败：request_id=%s error=%s code=%s source=%s",
-                            job.request_id, type(error).__name__,
-                            error.code if isinstance(error, AiError) else
-                            error.error_code if isinstance(error, AgentError) else None,
-                            source,
-                        )
         finally:
-            if review_token is not None:
-                reply_review_request.reset(review_token)
-            try:
-                if defer is not None:
-                    decision = self._chat_service_provider().client.automatic_decision
-                    if decision is not None:
-                        sessions = decision.service.sessions
-                        reviews = KnowledgeReviewStore(sessions.params, connect=sessions.connect)
-                        await reviews.release_reply(job.session_id, job.request_id)
-            except Exception as error:
-                # 待审核状态可由后台按期限领取；清理失败不能替换正文或原始生成异常。
-                logger.warning(
-                    "回复知识来源释放失败：request_id=%s error=%s code=%s",
-                    job.request_id, type(error).__name__,
-                    error.code if isinstance(error, AiError) else None,
-                )
-            finally:
-                # 数据库释放失败也必须恢复请求局部来源，不能污染下一条 QQ 任务。
-                current_conversation_source.reset(source_token)
+            current_conversation_source.reset(source_token)
         if images.items:
             result = ConversationResult.model_validate(result.model_copy(update={
                 "tool_images": images.items,
@@ -394,6 +287,8 @@ class ConversationQueueProcessor:
 
     async def _generate(self, job: ConversationJob) -> ConversationResult:
         """固化本轮 QQ 正文协议并绑定媒体提交器，生成和投递共用原队列。"""
+        if job.sticker_id is not None:
+            return await self._generate_sticker(job)
 
         async with self._runtime_lease():
             # 模型提示和最终解析必须来自同一快照，热更新不能在生成中途切换协议。
@@ -996,7 +891,8 @@ class ConversationQueueProcessor:
     async def _receive_original(self, job: ConversationJob) -> None:
         """生成与缓存投递共享接收登记，仓库按请求去重并保留首次原时间。"""
         if (
-            self._receive_queued is not None and not job.background_image
+            self._receive_queued is not None and job.sticker_id is None
+            and not job.background_image
             and job.ai_job_id is None and job.auto_speak_max_reply_chars is None
         ):
             # 旧任务没有独立原话，必须显式未知，不能让ChatContext重新把拼装prompt当本人证据。
@@ -1115,11 +1011,16 @@ class ConversationQueueProcessor:
         if index < len(result.tool_images):
             validated = ConversationResult.model_validate(result.model_dump(by_alias=True))
             image = validated.tool_images[index]
-            await self._reply_gateway.send_media_bot(
-                self._bot_provider(job.bot_id), scene=job.scene,
-                target_id=job.group_id or job.user_id,
-                segment=MessageSegment.image(f"base64://{image.data}"), prefix=None,
+            arguments = dict(
+                scene=job.scene, target_id=job.group_id or job.user_id,
+                segment=MessageSegment.image(f"base64://{image.data}"),
             )
+            if job.sticker_id is not None:
+                await self._reply_gateway.send_sticker_bot(self._bot_provider(job.bot_id),
+                                                           **arguments)
+            else:
+                await self._reply_gateway.send_media_bot(self._bot_provider(job.bot_id),
+                                                         prefix=None, **arguments)
             return
         index -= len(result.tool_images)
         if result.kind in {"SILENT", "IMAGE_QUEUED"}:
@@ -1283,7 +1184,8 @@ class ConversationQueueProcessor:
     async def deliver_failure(self, job: ConversationJob, error: Exception) -> None:
         """先保存原失败再解释，说明失败也不能丢失事实；仅平台确认的提示记为助手消息。"""
         try:
-            if self._failure_recorder is not None and not job.background_image:
+            if (self._failure_recorder is not None and not job.background_image
+                    and job.sticker_id is None):
                 async with self._runtime_lease():
                     await self._failure_recorder(
                         job.session_id, job.prompt, request_id=job.request_id,
@@ -1299,8 +1201,12 @@ class ConversationQueueProcessor:
                             "chat_tools": list(job.chat_tools),
                         },
                     )
-            async with self._delivery_scope(job, "failure"):
-                await self._deliver_failure(job, error)
+            if job.sticker_id is None:
+                async with self._delivery_scope(job, "failure"):
+                    await self._deliver_failure(job, error)
+            else:
+                logger.warning("表情消息失败：request_id=%s error=%s",
+                               job.request_id, type(error).__name__)
         finally:
             if self._finish_received_callback is not None:
                 async with self._runtime_lease():
@@ -1311,7 +1217,8 @@ class ConversationQueueProcessor:
     ) -> None:
         """结束真实用户请求，可注明模型沉默；派生任务不伪造用户占位。"""
         if (
-            self._finish_received_callback is not None and not job.background_image
+            self._finish_received_callback is not None and job.sticker_id is None
+            and not job.background_image
             and job.ai_job_id is None and job.auto_speak_max_reply_chars is None
         ):
             await self._finish_received_callback(
@@ -1338,6 +1245,14 @@ class ConversationQueueProcessor:
             )
             return
         if isinstance(error, _SILENT_FAILURES):
+            return
+        if isinstance(error, (ChatAiError, AiError, AgentError, AttributeError,
+                              ModelGuardUnavailableError)):
+            # 主模型或内部依赖失败时，失败说明不能再次调用模型或展示模型目录引用。
+            await self._reply_gateway.send_processing_error(
+                self._bot_provider(job.bot_id), scene=job.scene,
+                target_id=job.group_id or job.user_id,
+            )
             return
         unavailable_workflow = isinstance(error, WorkflowNotFoundError)
         intent = ReplyIntent(
@@ -1381,6 +1296,9 @@ class ConversationQueueProcessor:
 
     async def commit(self, job: ConversationJob, result: ConversationResult) -> None:
         """普通轮次保存用户请求；主动发言和后台结果由真实出站日志独立承载。"""
+        if job.sticker_id is not None:
+            # 单独的图片消息已由持久队列投递，不追加对话正文。
+            return
 
         if job.ai_job_id is not None:
             # 定时结果只有确认发送的助手消息；沉默或已排队的结果同样需要确认消费。

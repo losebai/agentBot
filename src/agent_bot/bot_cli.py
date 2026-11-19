@@ -17,7 +17,9 @@ from agent_bot.core.application import assemble_runtime
 
 def run_bot() -> None:
     """合并启动静态值和数据库运行值，校验连接能力后启动机器人。"""
+    from agent_bot.runtime_logging import configure_daily_log
 
+    configure_daily_log()
     stored = load_startup_settings()
     scrub_runtime_environment()
     nonebot.init(

@@ -54,6 +54,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def start_service(*, standalone_plugin: str | None = None) -> int:
     """公共入口与插件进程复用同一安全初始化、配置升级和退出编排。"""
+    from agent_bot.runtime_logging import configure_daily_log
+
+    configure_daily_log()
     from agent_bot.admin.config import AdminConfig
     from agent_bot.bootstrap import load_startup_settings
     from agent_bot.cli_errors import describe_config_error

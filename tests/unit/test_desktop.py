@@ -61,7 +61,41 @@ def test_backend_reports_own_readiness_and_closes_on_parent_exit(tmp_path, occup
         assert backend.process.poll() is not None
         if not occupy_port:
             assert backend.process.returncode == 0
-            assert "Application shutdown complete" in backend.log_path.read_text(encoding="utf-8")
+            assert "Application shutdown complete" in backend.daily_log_path().read_text(
+                encoding="utf-8",
+            )
+
+
+def test_desktop_log_rotates_by_day_and_appends_after_restart(tmp_path):
+    """桌面输出跨午夜分文件，同一天再次启动不覆盖早前的日志。"""
+    from datetime import date
+
+    from agent_bot.desktop import BackendProcess
+
+    def run(lines: str, days: tuple[date, ...]) -> BackendProcess:
+        """前台等待子进程结束，逐行注入日期以验证轮转边界。"""
+        backend = BackendProcess(
+            [sys.executable, "-c", f"print({lines!r}, end='', flush=True)"],
+            tmp_path, tmp_path / "backend.log",
+        )
+        days_iter = iter(days)
+        backend._log_day = lambda: next(days_iter)
+        backend.start()
+        try:
+            assert backend.finished.wait(8)
+            assert backend.process.returncode == 0
+        finally:
+            backend.stop()
+        return backend
+
+    first = date(2026, 11, 18)
+    second = date(2026, 11, 19)
+    run("before midnight\nafter midnight\n", (first, second))
+    run("same day restart\n", (second,))
+    assert (tmp_path / "backend-2026-11-18.log").read_text() == "before midnight\n"
+    assert (tmp_path / "backend-2026-11-19.log").read_text() == (
+        "after midnight\nsame day restart\n"
+    )
 
 
 def test_cli_entry_does_not_import_gui(tmp_path):

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -46,6 +47,7 @@ class BackendProcess:
         self.command = command
         self.directory = directory
         self.log_path = log_path
+        self._log_day = date.today
         from agent_bot.napcat.desktop_ui import NapCatDesktopState
 
         self.napcat_state = NapCatDesktopState()
@@ -91,10 +93,12 @@ class BackendProcess:
         threading.Thread(target=self._read_output, daemon=True).start()
 
     def _read_output(self) -> None:
-        """就绪只接受所属子进程的通知，避免端口冲突时误开其他实例。"""
+        """私有通知不落盘，普通输出按本地日期追加，跨午夜切换日志文件。"""
         assert self.process is not None and self.process.stdout is not None
+        log = None
+        active_path = None
         try:
-            with self.log_path.open("w", encoding="utf-8") as log, self.process.stdout:
+            with self.process.stdout:
                 for line in self.process.stdout:
                     if line.strip() == _NAPCAT_LOGIN:
                         if self.on_napcat_login is not None and self.napcat_snapshot().webui_ready:
@@ -113,6 +117,12 @@ class BackendProcess:
                             # 畸形私有通知不落盘，避免未知字段把秘密带入日志。
                             pass
                         continue
+                    day_path = self.daily_log_path()
+                    if day_path != active_path:
+                        if log is not None:
+                            log.close()
+                        log = day_path.open("a", encoding="utf-8")
+                        active_path = day_path
                     log.write(line)
                     log.flush()
                     if line.startswith(_READY):
@@ -124,12 +134,20 @@ class BackendProcess:
                         # 仅接受后端专用通道中已脱敏的错误，不把日志或 traceback 展示到页面。
                         self.error = json.loads(line.removeprefix(_ERROR))
         finally:
+            if log is not None:
+                log.close()
             self.process.wait()
             if self.job is not None:
                 self.job.close()
             self.napcat_state = self.napcat_snapshot()
             self.finished.set()
             self._ready.set()
+
+    def daily_log_path(self) -> Path:
+        """按桌面机器的本地日期分文件；同一天重启继续追加原文件。"""
+        return self.log_path.with_name(
+            f"{self.log_path.stem}-{self._log_day():%Y-%m-%d}{self.log_path.suffix}",
+        )
 
     def napcat_snapshot(self) -> NapCatDesktopState:
         """后端退出立即撤销登录就绪，覆盖输出线程尚未处理退出通知的间隙。"""
@@ -217,7 +235,7 @@ class DesktopController:
             # RuntimeError 来自私有脱敏通道；操作系统异常可能含路径，统一显示日志入口。
             detail = str(error) if isinstance(error, RuntimeError) else "无法创建服务进程。"
             raise RuntimeError(
-                f"智能体服务启动失败：{detail}\n详情：logs/desktop-agent.log"
+                f"智能体服务启动失败：{detail}\n详情：logs/{agent.daily_log_path().name}"
             ) from None
         if not self.closed.is_set():
             threading.Thread(target=self._watch_agent, args=(agent,), daemon=True).start()
@@ -281,7 +299,7 @@ class DesktopController:
         with self._operation:
             if not self.closed.is_set() and self.agent is agent:
                 self.show_status("智能体服务已停止，请使用“服务 → 重启智能体服务”。\n"
-                                 "详情：logs/desktop-agent.log")
+                                 f"详情：logs/{agent.daily_log_path().name}")
 
     def restart(self, port: int | None = None) -> None:
         """先验证和保存新端口，再停止旧后端，整个交接只允许一个操作进行。"""
@@ -339,7 +357,7 @@ class DesktopController:
                     message = str(exc) if isinstance(exc, RuntimeError) else "无法启动后端进程。"
                     self.show_status(
                         f"{message}\n可通过“服务”菜单修改端口或重启后端。\n"
-                        "详情：logs/desktop-backend.log",
+                        f"详情：logs/{backend.daily_log_path().name}",
                     )
         finally:
             self._operation.release()
@@ -351,7 +369,7 @@ class DesktopController:
             if not self.closed.is_set() and self.backend is backend:
                 if not self._open_agent():
                     self.show_status("后端已停止，可通过“服务”菜单重新启动。\n"
-                                     "详情：logs/desktop-backend.log")
+                                     f"详情：logs/{backend.daily_log_path().name}")
 
     def stop(self) -> None:
         """退出桌面才统一停止两个同级进程，任一停止失败也必须回收另一个。"""

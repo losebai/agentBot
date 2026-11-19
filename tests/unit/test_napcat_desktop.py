@@ -91,7 +91,7 @@ def test_parent_job_handshake_and_safe_napcat_notifications(tmp_path):
     assert backend.process.poll() == 0
     assert backend.napcat_state.webui_ready is False
     assert backend.napcat_state.state == "stopped"
-    assert "AGENT_BOT_NAPCAT_OPEN_LOGIN" not in (tmp_path / "backend.log").read_text()
+    assert "AGENT_BOT_NAPCAT_OPEN_LOGIN" not in backend.daily_log_path().read_text()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 父进程异常退出清理")

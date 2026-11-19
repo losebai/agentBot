@@ -126,6 +126,7 @@ function initialValue(field: SettingField): string | boolean {
   if (field.name === 'chat_llm_context_max_chars') return String(Number(field.value) / 1000);
   // 名称列表按行展示，管理员无需编辑 JSON。
   if (field.name === 'nickname') return (field.value as string[]).join('\n');
+  if (field.name === 'chat_greeting_groups') return (field.value as string[]).join('\n');
   return settingKind(field) === 'json' ? JSON.stringify(field.value, null, 2) : String(field.value);
 }
 
@@ -138,6 +139,10 @@ function patchValue(field: SettingField, value: DraftValue): JsonValue {
   if (field.name === 'nickname') {
     // 留空明确关闭名称触发；名称在后端统一去重并随运行快照生效。
     return String(value).split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+  }
+  if (field.name === 'chat_greeting_groups') {
+    // 每行或逗号填写一个群号；只提交当前字段，服务端负责去重及合法性校验。
+    return String(value).split(/[\s,，]+/).map(id => id.trim()).filter(Boolean);
   }
   if (kind === 'number') {
     if (String(value).trim() === '' || !Number.isFinite(Number(value))) throw new Error(`${settingLabel(field)}需要填写数字`);
@@ -289,6 +294,9 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
           : field.name === 'nickname' ? <Input.TextArea id={id} disabled={readOnly}
           value={String(value)} placeholder="每行填写一个名称或别名，如：桃桃"
           autoSize={{minRows: 2, maxRows: 6}} onChange={event => change(event.target.value)} />
+          : field.name === 'chat_greeting_groups' ? <Input.TextArea id={id} disabled={readOnly}
+          value={String(value)} placeholder="每行填写一个群号，最多 20 个"
+          autoSize={{minRows: 2, maxRows: 6}} onChange={event => change(event.target.value)} />
           : field.name === 'chat_llm_reasoning_effort' ? <ChoiceSelect id={id} disabled={readOnly}
           value={String(value)} onChange={change}>
           <option value="">未设置（使用模型默认）</option>
@@ -331,9 +339,10 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_auto_speak_initial_delay_seconds' && <small>仅定时模式使用，设置启动后首次检查的延迟秒数。</small>}
         {field.name === 'chat_auto_speak_message_interval_seconds' && <small>仅消息模式使用，按群限制两次决策检查的最短间隔，单位秒；0 不限制，不影响定时模式。</small>}
         {field.name === 'chat_auto_speak_prompt' && <small>留空沿用人设与自动回复规则。message 使用触发时消息，interval 使用群里最新有效消息，无需填写生成引导句。</small>}
-        {field.name === 'chat_greeting_frequency' && <small>启用后按频率向主人 QQ 主动发送私聊问候；发送机器人离线时跳过本轮，恢复在线后继续调度。</small>}
-        {field.name === 'chat_greeting_bot_id' && <small>填写实际在线的发送机器人 QQ 号；问候会复用普通私聊队列和当前角色配置。</small>}
-        {field.name === 'chat_greeting_owner_id' && <small>填写接收问候的主人 QQ 号；启用主动问候时必须与发送机器人同时配置。</small>}
+        {field.name === 'chat_greeting_frequency' && <small>启用后按频率向主人 QQ 和目标群发送问候；发送机器人离线时保留本轮，恢复在线后继续调度。</small>}
+        {field.name === 'chat_greeting_bot_id' && <small>填写实际在线的发送机器人 QQ 号；问候复用普通会话队列和当前角色配置。</small>}
+        {field.name === 'chat_greeting_owner_id' && <small>填写接收私聊问候的主人 QQ 号；也可以只填写下方目标群。</small>}
+        {field.name === 'chat_greeting_groups' && <small>每行填写一个 QQ 群号，最多 20 个；可与主人私聊同时启用，留空则不向群发送。</small>}
         {field.name === 'onebot_v11_access_token' && <small>{readOnly
           ? '当前字段由启动环境覆盖或缺少启动文件，请检查启动配置；与 NapCat Token 保持一致。'
           : '静态启动配置，可在这里保存；手动“服务→重启后端”后生效，请与 NapCat Token 保持一致。留空不修改。'}</small>}

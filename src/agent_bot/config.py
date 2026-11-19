@@ -239,12 +239,13 @@ class PluginConfig(BaseModel):
         default=0, ge=0, le=2592000, allow_inf_nan=False,
     )
     chat_auto_speak_max_reply_chars: int = Field(default=500, ge=1, le=1000)
-    # 私聊主动问候独立于群聊自动发言，使用同一普通会话队列。
+    # 私聊与群聊主动问候独立于群聊自动发言，目标均通过普通会话队列投递。
     chat_greeting_frequency: Literal["off", "low", "medium", "high"] = "off"
     chat_greeting_bot_id: SecretStr | None = Field(default=None, repr=False)
     chat_greeting_owner_id: str | None = Field(
         default=None, pattern=r"^[1-9][0-9]{4,19}$",
     )
+    chat_greeting_groups: set[str] = Field(default_factory=set, repr=False)
     onebot_v11_access_token: SecretStr = Field(repr=False)
     # 旧凭据映射只保留迁移读取；新账号以完整连接记录绑定地址和密钥。
     onebot_v11_account_tokens: dict[str, SecretStr] = Field(default_factory=dict, repr=False)
@@ -412,6 +413,23 @@ class PluginConfig(BaseModel):
             raise ValueError("invalid auto-speak group ID")
         return groups
 
+    @field_validator("chat_greeting_groups", mode="before")
+    @classmethod
+    def normalize_greeting_groups(cls, value: object) -> set[str]:
+        """按自动发言的群号格式校验多个问候目标，避免非法目标进入队列。"""
+        if isinstance(value, str):
+            value = json.loads(value) if value.strip().startswith("[") else value.split(",")
+        elif type(value) is int:
+            value = [value]
+        if not isinstance(value, (list, tuple, set, frozenset)):
+            raise ValueError("invalid greeting groups")
+        groups = {str(item).strip() for item in value if str(item).strip()}
+        if len(groups) > 20:
+            raise ValueError("greeting supports at most 20 group targets")
+        if any(not re.fullmatch(r"[1-9][0-9]{4,19}", item) for item in groups):
+            raise ValueError("invalid greeting group ID")
+        return groups
+
     @model_validator(mode="after")
     def validate_python_background_capabilities(self) -> "PluginConfig":
         """统一决策替代发言单独决策依赖，其余后台授权保持独立。"""
@@ -438,9 +456,9 @@ class PluginConfig(BaseModel):
             if self.chat_max_concurrent_requests < 2:
                 raise ValueError("auto-speak requires at least 2 concurrent AI requests")
         if self.chat_greeting_frequency != "off" and not (
-            self.chat_greeting_bot_id and self.chat_greeting_owner_id
+            self.chat_greeting_bot_id and (self.chat_greeting_owner_id or self.chat_greeting_groups)
         ):
-            raise ValueError("greeting requires bot and owner")
+            raise ValueError("greeting requires bot and target")
         return self
 
     @field_validator("chat_tts_reference_audio_path", "chat_tts_reference_text", mode="before")
@@ -1096,4 +1114,5 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_greeting_frequency": "主动问候频率：关闭、低频(1小时)、中频(30分钟)或高频(10分钟)",
     "chat_greeting_bot_id": "主动问候发送机器人 QQ 号",
     "chat_greeting_owner_id": "主动问候主人 QQ 号",
+    "chat_greeting_groups": "主动问候目标群列表",
 }

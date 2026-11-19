@@ -17,7 +17,7 @@ const snapshot = {
 };
 
 describe('配置编辑', () => {
-  it('主动问候选择频率后只提交编辑的机器人和主人账号', async () => {
+  it('主动问候选择频率后只提交编辑的机器人、主人和目标群', async () => {
     let submitted: unknown;
     const fields = [
       { name: 'chat_greeting_frequency', description: '主动问候频率', kind: 'string', value: 'off',
@@ -26,6 +26,8 @@ describe('配置编辑', () => {
         nullable: true, secret_is_set: false, restart_required: false },
       { name: 'chat_greeting_owner_id', description: '主动问候主人 QQ 号', kind: 'string', value: null,
         nullable: true, secret_is_set: false, restart_required: false },
+      { name: 'chat_greeting_groups', description: '主动问候目标群列表', kind: 'json', value: ['20001'],
+        nullable: false, secret_is_set: false, restart_required: false },
     ];
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
       if (init?.method === 'PATCH') submitted = JSON.parse(init.body);
@@ -42,10 +44,14 @@ describe('配置编辑', () => {
     fireEvent.change(screen.getByLabelText('主动问候主人 QQ 号'), {
       target: { value: '10001' },
     });
+    expect(screen.getByLabelText('主动问候目标群列表')).toHaveValue('20001');
+    fireEvent.change(screen.getByLabelText('主动问候目标群列表'), {
+      target: { value: '20001\n20002,20003' },
+    });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1, values: {
       chat_greeting_frequency: 'medium', chat_greeting_bot_id: '90001',
-      chat_greeting_owner_id: '10001',
+      chat_greeting_owner_id: '10001', chat_greeting_groups: ['20001', '20002', '20003'],
     } }));
   });
 

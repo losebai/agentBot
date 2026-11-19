@@ -1,4 +1,4 @@
-"""按运行配置定时创建私聊主动问候任务。"""
+"""按运行配置定时创建私聊及群聊主动问候任务。"""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class GreetingBot(Protocol):
 
 
 class GreetingService:
-    """读取当前运行配置，低频轮询并把问候交给普通会话队列。"""
+    """读取当前运行配置，定时把各个问候目标交给普通会话队列。"""
 
     def __init__(
         self,
@@ -52,8 +52,8 @@ class GreetingService:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._poll_interval_seconds = poll_interval_seconds
         self._on_error = on_error
-        self._next_run_at: datetime | None = None
-        self._signature: tuple[str, str | None, str | None] | None = None
+        self._next_run_at: dict[tuple[str, str], datetime] = {}
+        self._signature: tuple[str, str | None, str | None, tuple[str, ...]] | None = None
         self._run_lock = asyncio.Lock()
 
     async def run(self) -> None:
@@ -68,47 +68,68 @@ class GreetingService:
             await self._sleep(self._poll_interval_seconds)
 
     async def run_once(self) -> bool:
-        """到期且机器人在线时入队一次，返回本轮是否成功入队。"""
+        """逐个提交已到期的私聊及群聊目标，失败的目标留待下轮重试。"""
         async with self._run_lock:
             now = self._clock().astimezone(timezone.utc)
             config = self._config_provider()
             frequency = getattr(config, "chat_greeting_frequency", "off")
             bot_secret = getattr(config, "chat_greeting_bot_id", None)
             owner_id = getattr(config, "chat_greeting_owner_id", None)
+            group_ids = tuple(sorted(getattr(config, "chat_greeting_groups", ())))
             bot_id = (
                 bot_secret.get_secret_value()
                 if bot_secret is not None and hasattr(bot_secret, "get_secret_value")
                 else bot_secret
             )
-            signature = (frequency, bot_id, owner_id)
+            signature = (frequency, bot_id, owner_id, group_ids)
             if signature != self._signature:
                 self._signature = signature
                 interval = GREETING_INTERVALS.get(frequency)
-                self._next_run_at = now + interval if interval is not None else None
+                self._next_run_at = (
+                    {target: now + interval for target in self._targets(owner_id, group_ids)}
+                    if interval is not None else {}
+                )
                 return False
             interval = GREETING_INTERVALS.get(frequency)
             # 全局暂停的主动行为不能新增任务；恢复后保留已到期的这一轮。
-            if interval is None or not bot_id or not owner_id or config.chat_active_actions_paused:
+            if interval is None or not bot_id or config.chat_active_actions_paused:
                 return False
-            if self._next_run_at is None or now < self._next_run_at:
+            due = [target for target, next_run in self._next_run_at.items() if now >= next_run]
+            if not due:
                 return False
             bot = self._bot_provider(str(bot_id))
             if bot is None:
                 return False
-            job = self._job(bot, str(owner_id), now)
-            try:
-                await self._job_submitter(job)
-            except Exception as error:
-                self._report_error(error)
-                return False
-            self._next_run_at = now + interval
-            return True
+            submitted = False
+            for scene, target_id in due:
+                job = self._job(bot, scene, target_id, now, config)
+                try:
+                    await self._job_submitter(job)
+                except Exception as error:
+                    self._report_error(error)
+                    continue
+                self._next_run_at[(scene, target_id)] = now + interval
+                submitted = True
+            return submitted
 
-    def _job(self, bot: GreetingBot, owner_id: str, now: datetime) -> ConversationJob:
-        """构造无工具私聊任务，让普通队列负责模型和 OneBot 投递。"""
+    @staticmethod
+    def _targets(owner_id: str | None, group_ids: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+        """保留独立私聊目标，并按稳定顺序构建多个群聊目标。"""
+        private = (("private", str(owner_id)),) if owner_id else ()
+        return private + tuple(("group", item) for item in group_ids)
+
+    def _job(
+        self, bot: GreetingBot, scene: str, target_id: str, now: datetime, config: object,
+    ) -> ConversationJob:
+        """构造无工具问候任务，群聊以机器人自身为身份，避免冒充群成员。"""
         bot_id = str(bot.self_id)
+        group_id = target_id if scene == "group" else None
+        user_id = bot_id if group_id is not None else target_id
         session_id = external_session_id(
-            build_session_scope(bot_id=bot_id, user_id=owner_id),
+            build_session_scope(
+                bot_id=bot_id, user_id=user_id, group_id=group_id,
+                group_shared=bool(getattr(config, "chat_group_shared_session", False)),
+            ),
             self._session_secret_provider(),
         )
         job_id = f"greeting-{uuid.uuid4().hex}"
@@ -118,16 +139,20 @@ class GreetingService:
             createdAt=now.timestamp(),
             sessionId=session_id,
             botId=bot_id,
-            scene="private",
-            userId=owner_id,
-            user=owner_id,
-            userName="主人",
+            scene=scene,
+            groupId=group_id,
+            userId=user_id,
+            user=target_id if group_id is None else None,
+            userName="主人" if group_id is None else None,
             chatContext=ChatContext(
-                botId=bot_id, scene="private", senderId=owner_id, senderName="主人",
+                botId=bot_id, scene=scene, groupId=group_id, senderId=user_id,
+                senderName="主人" if group_id is None else None,
             ),
-            prompt="请自然地向主人主动问候，简短表达关心并开启轻松对话。",
+            prompt=("请自然地向主人主动问候，简短表达关心并开启轻松对话。"
+                    if group_id is None else "请自然地在群里开启轻松对话，发送一条简短问候。"),
             systemPromptAppend=(
-                "这是配置的定时主动问候。请只发送一条自然、简短的私聊问候，"
+                "这是配置的定时主动问候。请只发送一条自然、简短的"
+                f"{'群聊' if group_id is not None else '私聊'}问候，"
                 "不要提及定时任务、内部配置或系统实现。"
             ),
             autoSpeakMaxReplyChars=300,

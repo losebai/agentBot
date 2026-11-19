@@ -20,6 +20,8 @@ def make_config(**overrides: object) -> SimpleNamespace:
         "chat_greeting_frequency": "low",
         "chat_greeting_bot_id": SecretStr("90001"),
         "chat_greeting_owner_id": "10001",
+        "chat_greeting_groups": set(),
+        "chat_group_shared_session": False,
         "chat_active_actions_paused": False,
     }
     values.update(overrides)
@@ -207,6 +209,59 @@ async def test_job_is_private_tool_free_and_bounded() -> None:
     assert job.chat_context.scene == "private"
 
 
+async def test_multiple_groups_and_private_target_keep_separate_due_times() -> None:
+    """同轮按目标入队，群失败只保留该群到期状态，不重复成功目标。"""
+    config = make_config(chat_greeting_groups={"20001", "20002"})
+    clock = Clock()
+    jobs: list[ConversationJob] = []
+    failed = True
+
+    async def submitter(job: ConversationJob) -> str:
+        """模拟一个群首次入队失败，验证其他群和私聊不受牵连。"""
+        nonlocal failed
+        if job.group_id == "20002" and failed:
+            failed = False
+            raise RuntimeError("queue unavailable")
+        jobs.append(job)
+        return "queued"
+
+    service = build_service(config, clock=clock, jobs=jobs, submitter=submitter)
+    assert await service.run_once() is False
+    clock.now += timedelta(hours=1)
+    assert await service.run_once() is True
+    assert [(job.scene, job.group_id) for job in jobs] == [
+        ("private", None), ("group", "20001"),
+    ]
+    assert await service.run_once() is True
+    assert [job.group_id for job in jobs] == [None, "20001", "20002"]
+    for job in jobs[1:]:
+        assert job.user_id == "90001"
+        assert job.chat_context.scene == "group"
+        assert job.chat_context.group_id == job.group_id
+        assert job.chat_context.sender_id == "90001"
+        assert job.chat_tools == ()
+        assert job.session_id != jobs[0].session_id
+    assert jobs[1].session_id != jobs[2].session_id
+    assert await service.run_once() is False
+
+
+async def test_group_only_targets_and_config_change_restart_countdown() -> None:
+    """无主人 QQ 也可发群；更改目标群后重计时并移除旧群。"""
+    config = make_config(chat_greeting_owner_id=None, chat_greeting_groups={"20001"})
+    clock = Clock()
+    jobs: list[ConversationJob] = []
+    service = build_service(config, clock=clock, jobs=jobs)
+    assert await service.run_once() is False
+    clock.now += timedelta(minutes=30)
+    config.chat_greeting_groups = {"20002"}
+    assert await service.run_once() is False
+    clock.now += timedelta(minutes=30)
+    assert await service.run_once() is False
+    clock.now += timedelta(minutes=30)
+    assert await service.run_once() is True
+    assert [job.group_id for job in jobs] == ["20002"]
+
+
 def make_plugin_config(**overrides: object) -> PluginConfig:
     """构造最小完整插件配置，供问候字段验证复用。"""
     return PluginConfig(
@@ -216,11 +271,22 @@ def make_plugin_config(**overrides: object) -> PluginConfig:
     )
 
 
-def test_greeting_defaults_to_off_and_requires_two_qq_ids() -> None:
-    """默认关闭；启用时必须同时配置发送机器人和主人。"""
+def test_greeting_defaults_to_off_and_requires_bot_and_target() -> None:
+    """默认关闭；启用时要求发送机器人和至少一个私聊或群聊目标。"""
     assert make_plugin_config().chat_greeting_frequency == "off"
-    with pytest.raises(ValidationError, match="greeting requires bot and owner"):
+    with pytest.raises(ValidationError, match="greeting requires bot and target"):
         make_plugin_config(chat_greeting_frequency="low")
+    assert make_plugin_config(
+        chat_greeting_frequency="high", chat_greeting_bot_id="90001",
+        chat_greeting_groups=["20001", "20002"],
+    ).chat_greeting_groups == {"20001", "20002"}
+
+
+@pytest.mark.parametrize("groups", [["01234"], ["abc"], list(map(str, range(10000, 10021)))])
+def test_greeting_rejects_invalid_group_targets(groups: list[str]) -> None:
+    """禁止非法群号和超过 20 个的群目标。"""
+    with pytest.raises(ValidationError):
+        make_plugin_config(chat_greeting_groups=groups)
 
 
 @pytest.mark.parametrize("field", ["chat_greeting_bot_id", "chat_greeting_owner_id"])

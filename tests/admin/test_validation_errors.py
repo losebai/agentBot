@@ -67,21 +67,44 @@ async def test_greeting_requires_qq_ids_and_redacts_saved_bot(api, admin_store) 
     assert missing.status_code == 422
     assert "chat_greeting_bot_id" in missing.json()["message"]
     assert "chat_greeting_owner_id" in missing.json()["message"]
+    assert "chat_greeting_groups" in missing.json()["message"]
     assert admin_store.load().revision == 1
 
     saved = await api.patch("/api/v1/settings", headers=HEADERS, json={
         "expected_revision": 1, "values": {
             "chat_greeting_frequency": "medium", "chat_greeting_bot_id": "90001",
             "chat_greeting_owner_id": "10001",
+            "chat_greeting_groups": ["20001", "20002"],
         },
     })
     assert saved.status_code == 200
     fields = {field["name"]: field for field in saved.json()["fields"]}
     assert fields["chat_greeting_frequency"]["value"] == "medium"
+    assert set(fields["chat_greeting_groups"]["value"]) == {"20001", "20002"}
     assert fields["chat_greeting_bot_id"]["kind"] == "secret"
     assert fields["chat_greeting_bot_id"]["value"] is None
     assert fields["chat_greeting_bot_id"]["secret_is_set"] is True
     assert "90001" not in saved.text
+
+
+async def test_greeting_accepts_groups_without_private_target(api) -> None:
+    """管理接口允许仅配置多个群目标，同时拒绝无效群号。"""
+    invalid = await api.patch("/api/v1/settings", headers=HEADERS, json={
+        "expected_revision": 1, "values": {
+            "chat_greeting_groups": ["20001", "invalid"],
+        },
+    })
+    assert invalid.status_code == 422
+    assert "chat_greeting_groups" in invalid.json()["message"]
+    saved = await api.patch("/api/v1/settings", headers=HEADERS, json={
+        "expected_revision": 1, "values": {
+            "chat_greeting_frequency": "high", "chat_greeting_bot_id": "90001",
+            "chat_greeting_groups": ["20001", "20002"],
+        },
+    })
+    assert saved.status_code == 200
+    fields = {field["name"]: field for field in saved.json()["fields"]}
+    assert set(fields["chat_greeting_groups"]["value"]) == {"20001", "20002"}
 
 
 async def test_agent_history_validation_identifies_relevant_fields(api) -> None:

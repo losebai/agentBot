@@ -80,11 +80,15 @@ _RULES: dict[str, tuple[tuple[str, ...], str]] = {
     "invalid auto-speak group ID": (("chat_auto_speak_groups",), "必须填写有效的 QQ 群号"),
     "auto-speak supports at most 20 group targets": (
         ("chat_auto_speak_groups",), "目标群最多为 20 个"),
-    "greeting requires bot and owner": (
-        ("chat_greeting_bot_id", "chat_greeting_owner_id"),
-        "启用主动问候必须填写发送机器人和主人 QQ",
+    "greeting requires bot and target": (
+        ("chat_greeting_bot_id", "chat_greeting_owner_id", "chat_greeting_groups"),
+        "启用主动问候必须填写发送机器人，以及主人 QQ 或目标群",
     ),
     "invalid greeting bot ID": (("chat_greeting_bot_id",), "必须填写有效的问候机器人 QQ 号"),
+    "invalid greeting groups": (("chat_greeting_groups",), "必须填写 QQ 群号列表"),
+    "invalid greeting group ID": (("chat_greeting_groups",), "必须填写有效的 QQ 群号"),
+    "greeting supports at most 20 group targets": (
+        ("chat_greeting_groups",), "问候目标群最多为 20 个"),
 }
 
 _SETTING_RULES = {

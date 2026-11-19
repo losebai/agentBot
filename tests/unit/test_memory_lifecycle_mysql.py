@@ -239,7 +239,7 @@ def test_mysql_fresh_and_upgraded_lifecycle_structure_match(tmp_path, monkeypatc
     connection = MysqlDatabase(fresh).connect()
     statements = SCHEMA_STATEMENTS
     if fresh_source == "sql":
-        source = Path("sql/agent_bot_init.sql").read_text(encoding="utf-8")
+        source = (Path("sql/agent_bot_init.sql").read_text("utf-8"))
         statements = re.findall(
             r"CREATE TABLE IF NOT EXISTS chat_(?:tagged_memory|memory_\w+)\s*\(.*?;",
             source,

@@ -12,10 +12,11 @@ from agent_bot.agent.contracts import AgentCreate
 from agent_bot.agent.errors import AgentError
 from agent_bot.evolution.rules import extract_feedback
 from agent_bot.evolution.store import EvolutionStore
+from agent_bot.sql_scripts import read_sql_file
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-EVOLUTION_SQL = (Path('sql/agent-evolution.sqlite.sql').read_text('utf-8')
-                 + Path('sql/evolution-independent.sqlite.sql').read_text('utf-8'))
+EVOLUTION_SQL = (read_sql_file(Path('sql/sqlite/v0.6.0.sql#agent-evolution'))
+                 + read_sql_file(Path('sql/sqlite/v0.6.0.sql#evolution-independent')))
 
 
 @pytest.fixture

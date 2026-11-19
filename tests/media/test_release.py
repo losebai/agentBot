@@ -16,20 +16,19 @@ def test_media_sql_packaged_and_runtime_files_excluded():
     build = project["tool"]["hatch"]["build"]
     resources = build["targets"]["wheel"]["force-include"]
     assert resources["sql/agent_bot_init.sql"] == "agent_bot/resources/agent_bot_init.sql"
-    for name in ("agent_bot_media_init.sql", "2026-10-12-agentbot-schema-comments.sql"):
-        source = f"sql/legacy/{name}" if name == "agent_bot_media_init.sql" else f"sql/{name}"
-        assert resources[source] == f"agent_bot/resources/{name}"
+    name = "script/mysql/v0.5.5.sql"
+    assert resources[f"sql/{name}"] == f"agent_bot/resources/{name}"
     assert "/data" in build["exclude"]
     assert "/.superpowers" in build["exclude"]
 
 
 def test_release_versions_match_frontend_and_python():
-    """包、源码和界面使用同一版本号，旧 wheel 不覆盖。"""
+    """源码、发布元数据和界面使用同一版本号，无需本地旧版构建产物。"""
     import agent_bot
 
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     package = json.loads((ROOT / "web/package.json").read_text(encoding="utf-8"))
-    assert agent_bot.__version__ == package["version"] == "0.6.6"
-    assert (ROOT / "dist/agent_bot-0.3.0-py3-none-any.whl").is_file()
+    assert agent_bot.__version__ == package["version"] == project["project"]["version"]
 
 
 def test_media_import_does_not_initialize_io(tmp_path):

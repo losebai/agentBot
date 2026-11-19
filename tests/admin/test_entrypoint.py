@@ -123,7 +123,7 @@ def test_application_import_does_not_initialize_plugin_or_open_database():
 async def test_application_assembles_management_and_preserves_existing_routes(
     monkeypatch, admin_store, admin_runtime, tmp_path,
 ):
-    """真实装配使用临时启动文件，管理快照不能读取开发者或正在运行服务的配置。"""
+    """真实 Web 装配管理账号但不启用扫码，启动快照只读取临时配置文件。"""
     from types import SimpleNamespace
 
     import httpx
@@ -176,3 +176,8 @@ async def test_application_assembles_management_and_preserves_existing_routes(
         )
         assert response.status_code == 200
         assert "offline-ai-secret" not in response.text
+        qq = await client.get("/api/v1/napcat/plugin", headers={"Authorization": f"Bearer {token}"})
+        assert qq.status_code == 200
+        assert qq.json()["accounts"] == []
+        assert qq.json()["plugin_enabled"] and not qq.json()["available"]
+        assert not qq.json()["connection_read_only"]

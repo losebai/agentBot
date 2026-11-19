@@ -46,8 +46,8 @@ uv run --no-sync python tools/migrate_memory_lifecycle.py --env-file "D:/AgentBo
 `uv run --no-project --python 3.12 --with "<配套wheel绝对路径>" python "<工具绝对路径>" ...` 方式运行，
 不要混用其他版本的工具、wheel 与 SQL。
 
-若运维流程要求先人工执行 DDL，可选用 `2026-10-20-memory-lifecycle.sql`（MySQL）或
-`2026-10-20-memory-lifecycle.sqlite.sql`（SQLite），**结构增量仅执行一次**；
+若运维流程要求先人工执行 DDL，可选用 `script/mysql/v0.5.5.sql#memory-lifecycle`（MySQL）或
+`script/sqlite/v0.5.5.sql#memory-lifecycle`（SQLite），**结构增量仅执行一次**；
 随后仍需工具的默认预览、`--apply` 与 `--verify-only` 完成数据快照和摘要归档，不能只执行 DDL 就启动。
 MySQL DDL 有隐式提交，不能认为一次失败会撤销已经完成的所有结构步骤；工具支持停服状态下修复原因后重跑，
 但不应重复执行已经执行过的原始 ALTER 脚本。普通服务启动只验证结构，不执行本迁移。

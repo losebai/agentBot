@@ -5,13 +5,15 @@ from pathlib import Path
 
 from tests.media.test_sql import definitions, normalized
 
+from agent_bot.sql_scripts import read_sql_file
+
 
 def test_recovery_schema_matches_new_database_in_both_backends():
     """恢复增量与新库的字段、约束和索引一致，重复升级不改变结构。"""
     import sqlite3
 
     root = Path(__file__).resolve().parents[2] / "sql"
-    migration = definitions((root / "job-recovery.sql").read_text("utf-8"))
+    migration = definitions(read_sql_file(root / "mysql/v0.6.2.sql#job-recovery"))
     initial = definitions((root / "agent_bot_init.sql").read_text("utf-8"))
     assert normalized(",".join(migration["agent_bot_job_attempt"])) == normalized(
         ",".join(initial["agent_bot_job_attempt"]),
@@ -24,7 +26,7 @@ def test_recovery_schema_matches_new_database_in_both_backends():
         ).fetchall()
         connection.execute("DROP TABLE agent_bot_job_attempt")
         for _ in range(2):
-            connection.executescript((root / "job-recovery.sqlite.sql").read_text("utf-8"))
+            connection.executescript(read_sql_file(root / "sqlite/v0.6.2.sql#job-recovery"))
         assert connection.execute(
             "SELECT name,sql FROM sqlite_master WHERE tbl_name='agent_bot_job_attempt' "
             "ORDER BY name",
@@ -34,7 +36,7 @@ def test_recovery_schema_matches_new_database_in_both_backends():
 def test_incremental_jobs_schema_is_comment_complete_and_matches_initialization():
     """确认只有新增表、中文表列说明，以及幂等和所有者外键约束。"""
     root = Path(__file__).resolve().parents[2]
-    sql = (root / "sql/2026-10-12-python-jobs-auto-speak.sql").read_text("utf-8")
+    sql = read_sql_file(root / "sql/script/mysql/v0.5.5.sql#python-jobs-auto-speak")
     tables = definitions(sql)
     unified = definitions((root / "sql/agent_bot_init.sql").read_text("utf-8"))
     assert set(tables) == {"agent_bot_job_owner", "agent_bot_job", "agent_bot_auto_speak_decision"}
@@ -82,7 +84,7 @@ def test_job_agent_migration_adds_columns_and_matches_initialization():
             "sender_id,scene,model,system_prompt,prompt,status,run_at,created_at) "
             "VALUES ('old','legacy','old','10001','s','10002','private','model:1',"
             "'原提示','原任务','PENDING','2026-11-01 00:00:00','2026-11-01 00:00:00')")
-        upgraded.executescript((root / "job-agent-execution.sqlite.sql").read_text("utf-8"))
+        upgraded.executescript(read_sql_file(root / "sqlite/v0.6.3.sql#job-agent-execution"))
         assert upgraded.execute(
             "SELECT prompt,system_prompt,agent_code,execution_context FROM agent_bot_job"
         ).fetchall() == [("原任务", "原提示", None, None)]

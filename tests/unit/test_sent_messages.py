@@ -10,6 +10,7 @@ from agent_bot.database import database_connector
 from agent_bot.memory_store import ConversationMemoryPolicy, MySqlConversationMemoryStore
 from agent_bot.models import ChatMessage
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 from agent_bot.state import ConversationContext, ConversationStore
 
 
@@ -18,8 +19,10 @@ def stores(tmp_path):
     """直接执行当前初始化脚本，避免读取安装包或连接部署数据库。"""
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "sent.db"))
     with sqlite3.connect(params.sqlite_path) as connection:
-        connection.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
-        connection.executescript(Path("sql/legacy/session-context-v1.sqlite.sql").read_text("utf-8"))
+        connection.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
+        connection.executescript(
+            read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#session-context-v1"))
+        )
     now = [datetime(2026, 10, 19, tzinfo=UTC)]
     memory = MySqlConversationMemoryStore(
         params,
@@ -195,8 +198,8 @@ async def test_concurrent_claims_allow_exactly_one_sender(stores):
 
 def test_sqlite_manual_migration_matches_fresh_schema(tmp_path):
     """既有库增量升级与完整初始化得到相同字段、索引和约束。"""
-    initialization = Path("sql/legacy/session-context-v1.sqlite.sql").read_text("utf-8")
-    migration = Path("sql/2026-10-19-sent-messages.sqlite.sql").read_text("utf-8")
+    initialization = read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#session-context-v1"))
+    migration = read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#sent-messages"))
     schemas = []
     for name, scripts in (("fresh", (initialization,)),
                           ("upgrade", (initialization, "DROP TABLE chat_sent_message", migration))):
@@ -321,7 +324,7 @@ def outgoing_receipts(tmp_path):
     path = tmp_path / "outgoing-receipts.sqlite3"
     with sqlite3.connect(path) as connection:
         connection.executescript(
-            Path("sql/agent_bot_queue_init.sqlite.sql").read_text(encoding="utf-8")
+            (Path("sql/agent_bot_queue_init.sqlite.sql").read_text("utf-8"))
         )
     return SqliteToolOperationStore(str(path), key_prefix="sent-reconcile", ttl_seconds=60)
 

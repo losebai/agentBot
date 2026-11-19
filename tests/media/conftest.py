@@ -41,7 +41,7 @@ def media_database(agent_database):  # noqa: F811
         execution_id TEXT, execution_kind TEXT, purpose TEXT, mime_type TEXT, size_bytes INTEGER,
         sha256 TEXT, storage_key TEXT, status TEXT, created_at TEXT, expires_at TEXT);
     """)
-    schema = Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8")
+    schema = (Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
     tables = (
         r"(?:chat_material|chat_material_source|chat_material_category|chat_material_tag|"
         r"chat_tagged_memory)\b"

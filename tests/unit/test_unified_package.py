@@ -10,7 +10,7 @@ import pytest
 
 @pytest.mark.parametrize("editable", [False, True], ids=["wheel", "editable"])
 def test_installed_package_resources_share_wheel_layout(tmp_path: Path, editable: bool) -> None:
-    """隔离安装真实包，开发映射须保留源码导入及模板、SQL 的正式资源路径。"""
+    """隔离安装验证初始化与版本合集交付，所有迁移片段可读取且没有旧 SQL 副本。"""
     root = Path(__file__).resolve().parents[2]
     target = tmp_path / "site-packages"
     command = ["uv", "pip", "install", "--offline", "--no-deps", "--target", str(target)]
@@ -33,11 +33,22 @@ def test_installed_package_resources_share_wheel_layout(tmp_path: Path, editable
         "import agent_bot.config\n"
         "assert agent_bot.__version__ == version('taobot')\n"
         "resources = files('agent_bot').joinpath('resources')\n"
-        "template = json.loads(resources.joinpath('sdxl_lightning_4step_api.json')"
+        "template = json.loads(resources.joinpath('template.json')"
         ".read_text(encoding='utf-8'))\n"
         "assert template['1']['class_type'] == 'CheckpointLoaderSimple'\n"
         "assert 'CREATE TABLE' in resources.joinpath('agent_bot_init.sqlite.sql')"
         ".read_text(encoding='utf-8')\n"
+        "from agent_bot.database_upgrade import MIGRATIONS, read_sql_resource\n"
+        "from agent_bot.sql_scripts import read_sql_file\n"
+        "for step in MIGRATIONS:\n"
+        "    for name in (step.mysql, step.sqlite):\n"
+        "        assert read_sql_resource(name)\n"
+        "        assert read_sql_resource(name) == read_sql_file("
+        f"Path({str(root / 'sql')!r}) / name)\n"
+        "sql_names = {path.name for path in resources.rglob('*.sql')}\n"
+        "assert all(name.startswith('v') or name in {"
+        "'agent_bot_init.sql', 'agent_bot_init.sqlite.sql', 'agent_bot_queue_init.sqlite.sql'"
+        "} for name in sql_names)\n"
     )
     if editable:
         code += (
@@ -59,7 +70,7 @@ def test_unified_package_imports_and_loads_workflow_without_startup() -> None:
         "from agent_bot.services.chat import ChatService\n"
         "from agent_bot.services.workflows import _load_sdxl_api_template\n"
         "assert json.loads(_load_sdxl_api_template())\n"
-        "resource = files('agent_bot').joinpath('resources/sdxl_lightning_4step_api.json')\n"
+        "resource = files('agent_bot').joinpath('resources/template.json')\n"
         "assert json.loads(resource.read_text(encoding='utf-8'))\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

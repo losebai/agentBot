@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from agent_bot.ai.call_records import CallRecordStore, _call_conditions, legacy_record
-from agent_bot.sql_scripts import split_sql
+from agent_bot.sql_scripts import read_sql_file, split_sql
 
 ROOT = Path(__file__).resolve().parents[2] / "sql"
 
@@ -100,8 +100,8 @@ def test_related_records_use_exact_session_request_index(ai_database):
 
 def test_increment_and_fresh_database_have_identical_classification():
     """旧库原地升级与新库生成列、索引一致，MySQL 和 SQLite 分类表达式相同。"""
-    sqlite_script = (ROOT / "call-record-classification.sqlite.sql").read_text("utf-8")
-    mysql_script = (ROOT / "call-record-classification.sql").read_text("utf-8")
+    sqlite_script = read_sql_file(ROOT / "sqlite/v0.6.2.sql#call-record-classification")
+    mysql_script = read_sql_file(ROOT / "mysql/v0.6.2.sql#call-record-classification")
     expression = sqlite_script.split("GENERATED ALWAYS AS (", 1)[1].split(") VIRTUAL", 1)[0]
     assert expression == mysql_script.split("GENERATED ALWAYS AS (", 1)[1].split(") VIRTUAL", 1)[0]
     with sqlite3.connect(":memory:") as connection:

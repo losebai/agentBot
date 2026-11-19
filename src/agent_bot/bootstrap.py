@@ -253,13 +253,8 @@ def nonebot_init_kwargs(config: RuntimeConfig) -> dict[str, Any]:
 def validate_onebot_driver(driver: Driver, config: RuntimeConfig) -> None:
     """按活动账号连接校验驱动能力，不能静默忽略某个 QQ 的协议。"""
     accounts = connections_for_config(config)
-    if not accounts and (len(config.onebot_v11_ws_urls) > 1
-                         or len(config.onebot_v11_api_roots) > 1):
-        raise ValueError("多 QQ 必须在 QQ 账号配置中分别绑定 OneBot 地址和独立密钥。")
-    has_forward = (any(item.mode == "forward_ws" for item in accounts.values())
-                   if accounts else bool(config.onebot_v11_ws_urls))
-    has_http = (any(item.mode == "http" for item in accounts.values())
-                if accounts else bool(config.onebot_v11_api_roots))
+    has_forward = any(item.mode == "forward_ws" for item in accounts.values())
+    has_http = any(item.mode == "http" for item in accounts.values())
     if has_forward and not isinstance(driver, WebSocketClientMixin):
         raise ValueError(
             "正向 OneBot WebSocket 连接需要客户端驱动，请设置 DRIVER=~fastapi+~websockets。"

@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+from agent_bot.sql_scripts import read_sql_file
+
 ROOT = Path(__file__).resolve().parents[2]
 COMMENT = re.compile(r"\s+COMMENT\s*= ?\s*'[^']*'|\s+COMMENT\s+'[^']*'", re.I)
 
@@ -30,18 +32,20 @@ def test_owned_sql_comments_preserve_schema():
     baseline = json.loads((Path(__file__).with_name("schema_baseline.json")).read_text("utf-8"))
     tables = {}
     for filename, old in baseline.items():
-        new = (ROOT / "sql/legacy" / filename).read_text("utf-8")
+        new = read_sql_file(ROOT / "sql" / filename)
         assert normalized(new) == normalized(old)
         tables.update(definitions(new))
-    tables.update(definitions((ROOT / "sql/legacy/agent_bot_media_init.sql").read_text("utf-8")))
+    tables.update(definitions(read_sql_file(
+        ROOT / "sql/script/mysql/v0.5.5.sql#agent_bot_media_init",
+    )))
     assert len(tables) == 13
     for name, declarations in tables.items():
         for column in declarations:
             if column.strip().split()[0].upper() in {"KEY", "PRIMARY", "UNIQUE", "CONSTRAINT"}:
                 continue
             assert re.search(r"COMMENT\s+'[^']*[\u4e00-\u9fff][^']*'", column), (name, column)
-    for filename in (*baseline, "agent_bot_media_init.sql"):
-        sql = (ROOT / "sql/legacy" / filename).read_text("utf-8")
+    for filename in (*baseline, "script/mysql/v0.5.5.sql#agent_bot_media_init"):
+        sql = read_sql_file(ROOT / "sql" / filename)
         assert len(re.findall(r"COMMENT\s*=\s*'[^']*[\u4e00-\u9fff][^']*'", sql)) == len(
             definitions(sql)
         )
@@ -50,7 +54,7 @@ def test_owned_sql_comments_preserve_schema():
 def test_incremental_comments_do_not_redeclare_keys_or_change_column_types():
     """MODIFY 只更新列说明，不能再次声明主键或唯一索引。"""
     baseline = json.loads((Path(__file__).with_name("schema_baseline.json")).read_text("utf-8"))
-    sql = (ROOT / "sql/2026-10-12-agentbot-schema-comments.sql").read_text("utf-8")
+    sql = read_sql_file(ROOT / "sql/script/mysql/v0.5.5.sql#agentbot-schema-comments")
     assert "元数据锁" in sql
     alters = dict(re.findall(r"ALTER TABLE (\w+)\s+(.*?);", sql, re.S))
     assert len(alters) == 10
@@ -69,7 +73,7 @@ def test_unified_initialization_preserves_owned_schema_and_orders_dependencies()
     """保留未退役业务结构及依赖顺序，旧普通执行结构只在历史归档中核对。"""
     sql = (ROOT / "sql/agent_bot_init.sql").read_text("utf-8")
     tables = definitions(sql)
-    retired = definitions((ROOT / "sql/legacy/ai-session-v1.sql").read_text("utf-8"))
+    retired = definitions(read_sql_file(ROOT / "sql/script/mysql/v0.5.5.sql#ai-session-v1"))
     assert set(retired) == {"agent_bot_ai_session"}
     assert "agent_bot_ai_session" not in tables
     baseline = json.loads(Path(__file__).with_name("schema_baseline.json").read_text("utf-8"))
@@ -157,14 +161,14 @@ def test_unified_initialization_preserves_owned_schema_and_orders_dependencies()
         "agent_bot_autonomy_proposal", "agent_bot_autonomy_audit",
     }
     # 插件既有库增量和新库完整脚本必须得到相同字段、默认值及约束。
-    bilibili = definitions((ROOT / 'sql/bilibili-init.sql').read_text('utf-8'))
+    bilibili = definitions(read_sql_file(ROOT / 'sql/mysql/v0.5.7.sql#bilibili-init'))
     for name, declarations in bilibili.items():
         assert normalized(','.join(tables[name])) == normalized(','.join(declarations)), name
-    versioning = definitions((ROOT / 'sql/startup-versioning.sql').read_text('utf-8'))
+    versioning = definitions(read_sql_file(ROOT / 'sql/mysql/v0.5.7.sql#startup-versioning'))
     for name, declarations in versioning.items():
         assert normalized(','.join(tables[name])) == normalized(','.join(declarations)), name
-    for filename in ('material-classification.sql', 'stickers-init.sql'):
-        for name, declarations in definitions((ROOT / 'sql' / filename).read_text('utf-8')).items():
+    for filename in ('mysql/v0.5.9.sql#material-classification', 'mysql/v0.5.10.sql#stickers-init'):
+        for name, declarations in definitions(read_sql_file(ROOT / 'sql' / filename)).items():
             assert normalized(','.join(tables[name])) == normalized(','.join(declarations)), name
     from agent_bot.memory.schema import MYSQL_ADDITIONAL
 
@@ -179,7 +183,7 @@ def test_local_queue_increment_matches_full_initialization():
     import sqlite3
 
     mysql = definitions((ROOT / "sql/agent_bot_init.sql").read_text("utf-8"))
-    incremental = definitions((ROOT / "sql/2026-10-13-local-queue.sql").read_text("utf-8"))
+    incremental = definitions(read_sql_file(ROOT / "sql/script/mysql/v0.5.5.sql#local-queue"))
     assert len(incremental) == 5
     for name, columns in incremental.items():
         assert normalized(",".join(mysql[name])) == normalized(",".join(columns))
@@ -188,7 +192,7 @@ def test_local_queue_increment_matches_full_initialization():
     for name in ("agent_bot_init.sqlite.sql", "agent_bot_queue_init.sqlite.sql"):
         connection = sqlite3.connect(":memory:")
         try:
-            script = (ROOT / "sql" / name).read_text("utf-8")
+            script = read_sql_file(ROOT / "sql" / name)
             connection.executescript(script)
             connection.executescript(script)
             placeholders = ",".join("?" for _ in incremental)
@@ -203,7 +207,7 @@ def test_local_queue_increment_matches_full_initialization():
 
 def test_dynamic_credential_migration_only_adds_columns_and_preserves_auth_requirement():
     """升级不清空或重建表，旧引用保留为需要重新录入的鉴权配置。"""
-    sql = (ROOT / "sql/2026-10-13-dynamic-provider-mcp-credentials.sql").read_text("utf-8")
+    sql = read_sql_file(ROOT / "sql/script/mysql/v0.5.5.sql#dynamic-provider-mcp-credentials")
     statements = re.sub(r"'[^']*'|--[^\n]*", "", sql)
     assert not re.search(r"\b(DROP|TRUNCATE|DELETE|INSERT)\b", statements, re.I)
     assert statements.count("ADD COLUMN credential TEXT NULL") == 2
@@ -215,14 +219,14 @@ def test_dynamic_credential_migration_only_adds_columns_and_preserves_auth_requi
 
 def test_legacy_index_migration_matches_initialization_and_preserves_data():
     """旧索引迁移保留数据，已退役会话表对照归档，其余表对照当前完整结构。"""
-    sql = (ROOT / "sql/2026-10-13-chat-index-names.sql").read_text("utf-8")
+    sql = read_sql_file(ROOT / "sql/script/mysql/v0.5.5.sql#chat-index-names")
     initial = (ROOT / "sql/agent_bot_init.sql").read_text("utf-8")
     statements = re.sub(r"--[^\n]*", "", sql)
     assert not re.search(r"\b(DROP|TRUNCATE|DELETE|UPDATE|INSERT)\b", statements, re.I)
     renames = re.findall(r"ALTER TABLE `(\w+)` RENAME INDEX `(\w+)` TO `(\w+)`", sql)
     assert len(renames) == 9
     tables = definitions(initial)
-    legacy = definitions((ROOT / "sql/legacy/session-context-v1.sql").read_text("utf-8"))
+    legacy = definitions(read_sql_file(ROOT / "sql/script/mysql/v0.5.5.sql#session-context-v1"))
     for table, old, new in renames:
         assert "dispatch_chat" in old
         if table in {"chat_memory_session", "chat_memory_turn", "chat_memory_receipt"}:

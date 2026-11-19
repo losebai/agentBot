@@ -34,7 +34,7 @@ def context_store(tmp_path):
     """在同步夹具中建独立数据库，只执行新库初始化脚本。"""
     path = tmp_path / "unified.sqlite3"
     with sqlite3.connect(path) as connection:
-        connection.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
+        connection.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
     store = SessionContextStore(
         DatabaseParams(backend="sqlite", sqlite_path=str(path)),
         policy=SessionContextPolicy(history_turns=10, max_history_chars=10000,

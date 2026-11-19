@@ -17,7 +17,7 @@ import pymysql
 from agent_bot import __version__
 from agent_bot.database import database_connector
 from agent_bot.settings import DatabaseParams, SettingsError
-from agent_bot.sql_scripts import split_sql
+from agent_bot.sql_scripts import read_sql_file, split_sql
 
 VERSION_TABLE = "agent_bot_schema_version"
 HISTORY_TABLE = "agent_bot_schema_migration"
@@ -64,35 +64,39 @@ class Migration:
 
 
 MIGRATIONS = (
-    Migration("0.5.7", "bilibili-v1", "bilibili-init.sql", "bilibili-init.sqlite.sql", True),
-    Migration("0.5.9", "comfy-plugin-v1", "2026-10-28-comfy-plugin.sql",
-              "2026-10-28-comfy-plugin.sqlite.sql", True),
-    Migration("0.5.9", "material-classification-v1", "material-classification.sql",
-              "material-classification.sqlite.sql", True),
-    Migration("0.5.10", "agent-personality-v1", "agent-personality.sql",
-              "agent-personality.sqlite.sql", True),
-    Migration("0.5.10", "stickers-v1", "stickers-init.sql", "stickers-init.sqlite.sql", True),
-    Migration("0.6.0", "agent-evolution-v1", "agent-evolution.sql",
-              "agent-evolution.sqlite.sql", True),
-    Migration("0.6.0", "evolution-independent-v2", "evolution-independent.sql",
-              "evolution-independent.sqlite.sql", True),
-    Migration("0.6.2", "provider-user-agent-v1", "provider-user-agent.sql",
-              "provider-user-agent.sqlite.sql", True),
-    Migration("0.6.2", "job-recovery-v1", "job-recovery.sql", "job-recovery.sqlite.sql", True),
-    Migration("0.6.2", "call-record-classification-v1", "call-record-classification.sql",
-              "call-record-classification.sqlite.sql", True),
-    Migration('0.6.3', 'persistent-agent-v1', 'persistent-agent.sql',
-              'persistent-agent.sqlite.sql', True),
-    Migration('0.6.3', 'agent-portrait-v1', 'agent-portrait.sql',
-              'agent-portrait.sqlite.sql', True),
-    Migration('0.6.3', 'job-agent-execution-v1', 'job-agent-execution.sql',
-              'job-agent-execution.sqlite.sql', True),
-    Migration('0.6.3', 'call-record-read-indexes-v1', 'call-record-read-indexes.sql',
-              'call-record-read-indexes.sqlite.sql', True),
-    Migration('0.6.3', 'job-recurring-v1', 'job-recurring.sql',
-              'job-recurring.sqlite.sql', True),
-    Migration('0.6.4', 'knowledge-review-index-v1', 'knowledge-review-index.sql',
-              'knowledge-review-index.sqlite.sql', True),
+    Migration("0.5.7", "bilibili-v1", "mysql/v0.5.7.sql#bilibili-init",
+              "sqlite/v0.5.7.sql#bilibili-init", True),
+    Migration("0.5.9", "comfy-plugin-v1", "mysql/v0.5.9.sql#comfy-plugin",
+              "sqlite/v0.5.9.sql#comfy-plugin", True),
+    Migration("0.5.9", "material-classification-v1", "mysql/v0.5.9.sql#material-classification",
+              "sqlite/v0.5.9.sql#material-classification", True),
+    Migration("0.5.10", "agent-personality-v1", "mysql/v0.5.10.sql#agent-personality",
+              "sqlite/v0.5.10.sql#agent-personality", True),
+    Migration("0.5.10", "stickers-v1", "mysql/v0.5.10.sql#stickers-init",
+              "sqlite/v0.5.10.sql#stickers-init", True),
+    Migration("0.6.0", "agent-evolution-v1", "mysql/v0.6.0.sql#agent-evolution",
+              "sqlite/v0.6.0.sql#agent-evolution", True),
+    Migration("0.6.0", "evolution-independent-v2", "mysql/v0.6.0.sql#evolution-independent",
+              "sqlite/v0.6.0.sql#evolution-independent", True),
+    Migration("0.6.2", "provider-user-agent-v1", "mysql/v0.6.2.sql#provider-user-agent",
+              "sqlite/v0.6.2.sql#provider-user-agent", True),
+    Migration("0.6.2", "job-recovery-v1", "mysql/v0.6.2.sql#job-recovery",
+              "sqlite/v0.6.2.sql#job-recovery", True),
+    Migration("0.6.2", "call-record-classification-v1",
+              "mysql/v0.6.2.sql#call-record-classification",
+              "sqlite/v0.6.2.sql#call-record-classification", True),
+    Migration('0.6.3', 'persistent-agent-v1', 'mysql/v0.6.3.sql#persistent-agent',
+              'sqlite/v0.6.3.sql#persistent-agent', True),
+    Migration('0.6.3', 'agent-portrait-v1', 'mysql/v0.6.3.sql#agent-portrait',
+              'sqlite/v0.6.3.sql#agent-portrait', True),
+    Migration('0.6.3', 'job-agent-execution-v1', 'mysql/v0.6.3.sql#job-agent-execution',
+              'sqlite/v0.6.3.sql#job-agent-execution', True),
+    Migration('0.6.3', 'call-record-read-indexes-v1', 'mysql/v0.6.3.sql#call-record-read-indexes',
+              'sqlite/v0.6.3.sql#call-record-read-indexes', True),
+    Migration('0.6.3', 'job-recurring-v1', 'mysql/v0.6.3.sql#job-recurring',
+              'sqlite/v0.6.3.sql#job-recurring', True),
+    Migration('0.6.4', 'knowledge-review-index-v1', 'mysql/v0.6.4.sql#knowledge-review-index',
+              'sqlite/v0.6.4.sql#knowledge-review-index', True),
 )
 
 
@@ -125,8 +129,8 @@ class UpgradeResult:
 
 
 def read_sql_resource(name: str) -> str:
-    """生产只读取当前安装包资源，缺文件时不能回退其他版本的源码脚本。"""
-    return distribution("taobot").locate_file("agent_bot/resources/" + name).read_text("utf-8")
+    """只读取当前安装包的版本片段，缺文件或片段时不回退其他资源。"""
+    return read_sql_file(distribution("taobot").locate_file("agent_bot/resources/" + name))
 
 
 def _version(value: str) -> tuple[int, ...]:
@@ -627,7 +631,7 @@ def upgrade_database(
     target_version: str | None = None,
     migrations: Sequence[Migration] | None = None,
 ) -> UpgradeResult:
-    """加载配置前完成升级；SQLite 原子提交，MySQL 命名锁覆盖隐式 DDL 提交。"""
+    """按版本文件中的原始片段升级，保留旧流水校验和及双后端事务边界。"""
     target = target_version or __version__
     target_key = _version(target)
     catalog = tuple(MIGRATIONS if migrations is None else migrations)
@@ -640,15 +644,13 @@ def upgrade_database(
     if params.backend == "sqlite" and not Path(params.sqlite_path).is_file():
         raise UpgradeError("所选 SQLite 数据库不存在，请核对路径或显式初始化新库。")
     resources = {}
-    filenames = {
-        "agent_bot_init.sqlite.sql",
-        "startup-versioning" + (".sqlite.sql" if params.backend == "sqlite" else ".sql"),
-    }
+    version_resource = f"{params.backend}/v0.5.7.sql#startup-versioning"
+    filenames = {"agent_bot_init.sqlite.sql", version_resource}
     filenames.update(item.sqlite if params.backend == "sqlite" else item.mysql for item in active)
     for filename in sorted(filenames):
         try:
             resources[filename] = reader(filename)
-        except (OSError, UnicodeError):
+        except (OSError, ValueError):
             raise UpgradeError(f"发布包缺少可用数据库升级 SQL：{filename}") from None
     try:
         expected = _expected(resources["agent_bot_init.sqlite.sql"])
@@ -713,13 +715,7 @@ def upgrade_database(
                     )
                     _validate_model_baseline(connection, params.backend)
                 if not METADATA_TABLES <= actual.keys():
-                    _execute(
-                        connection,
-                        resources[
-                            "startup-versioning"
-                            + (".sqlite.sql" if params.backend == "sqlite" else ".sql")
-                        ],
-                    )
+                    _execute(connection, resources[version_resource])
                 with connection.cursor() as cursor:
                     cursor.execute(
                         f"SELECT migration_id,target_version,checksum,status FROM {HISTORY_TABLE}"

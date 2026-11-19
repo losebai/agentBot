@@ -1,4 +1,4 @@
-"""发布包必须显式收集被Git忽略的模型增量，并拒绝遗漏升级所需资源。"""
+"""发布包必须显式收集模型增量，并拒绝遗漏升级所需资源。"""
 
 import ast
 import importlib.util
@@ -10,20 +10,20 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 RESOURCES = (
-    "2026-10-20-model-identity.sql",
-    "2026-10-20-model-identity.sqlite.sql",
+    "script/mysql/v0.5.5.sql",
+    "script/sqlite/v0.5.5.sql",
     "UPGRADE-MODEL-IDENTITY.md",
 )
 
 
-def test_model_identity_resources_explicitly_included_for_wheel_and_sdist():
-    """Git忽略不能让迁移脚本从发布中静默消失。"""
+def test_model_identity_resources_explicitly_included_for_wheel():
+    """模型身份升级随过渡版本合集交付，源码与 wheel 路径一致。"""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     targets = project["tool"]["hatch"]["build"]["targets"]
     for name in RESOURCES:
-        assert (ROOT / "sql" / name).is_file()
-        assert targets["wheel"]["force-include"][f"sql/{name}"] == f"agent_bot/resources/{name}"
-    assert targets["sdist"]["force-include"]["sql"] == "sql"
+        source = f"sql/{name}"
+        assert (ROOT / source).is_file()
+        assert targets["wheel"]["force-include"][source] == f"agent_bot/resources/{name}"
 
 
 @pytest.mark.parametrize("missing", RESOURCES)

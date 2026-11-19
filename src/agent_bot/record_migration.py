@@ -117,11 +117,12 @@ async def merge_ai_sessions(store: AiDatabase, batch_size: int = 100) -> dict[st
 
 
 def install_schema(params):
-    """仅安装本次新增表，普通应用启动不会隐式执行 DDL。"""
-    suffix = ".sqlite.sql" if params.backend == "sqlite" else ".sql"
-    name = "2026-10-13-unified-call-records" + suffix
+    """从过渡版本合集读取统一归档建表片段，不执行其他转换或旧表清理。"""
+    from agent_bot.sql_scripts import read_sql_file
+
+    name = f"script/{params.backend}/v0.5.5.sql#unified-call-records"
     path = distribution("taobot").locate_file("agent_bot/resources/" + name)
-    sql = path.read_text(encoding="utf-8")
+    sql = read_sql_file(path)
     with closing(connect_database(params)) as connection:
         with connection.cursor() as cursor:
             # 注释可能含分号，先移除行注释再分割，脚本没有含分号的字面值。

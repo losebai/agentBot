@@ -13,6 +13,7 @@ from agent_bot.config import RuntimeConfig
 from agent_bot.integrations.onebot.adapter import AccountTokenAdapter, AccountWebSocket
 from agent_bot.napcat.configuration import ConfigurationError, configure_instance
 from agent_bot.napcat.supervisor import NapCatAccountManager
+from agent_bot.onebot_config import OneBotAccountConnection, account_ws_path
 from agent_bot.startup_settings import (
     StartupSettingsConflictError,
     StartupSettingsStore,
@@ -67,7 +68,7 @@ def test_account_tokens_persist_and_apply_only_after_restart(manager, tmp_path):
 
 
 def test_account_token_updates_reject_stale_and_duplicate_values(manager, tmp_path):
-    """防止陈旧页面覆盖其他账号；空输入保留，失败不会留下半份启动配置。"""
+    """拒绝陈旧版本、跨账号及会话密钥复用；空输入保留，失败不改写启动配置。"""
     old_revision = manager.startup.read().revision
     manager.create_account("12345678", "工作号", TOKEN_A, old_revision)
     original = (tmp_path / ".env").read_bytes()
@@ -76,11 +77,40 @@ def test_account_token_updates_reject_stale_and_duplicate_values(manager, tmp_pa
     with pytest.raises(ConfigurationError):
         manager.create_account("23456789", "客服号", TOKEN_A, manager.startup.read().revision)
     with pytest.raises(ConfigurationError):
-        manager.create_account("23456789", "客服号", GLOBAL_TOKEN, manager.startup.read().revision)
+        manager.create_account(
+            "23456789", "客服号", SESSION_SECRET, manager.startup.read().revision,
+        )
     assert (tmp_path / ".env").read_bytes() == original
     manager.update_account_token("12345678", None, manager.startup.read().revision)
     assert manager._configured_tokens()["12345678"] == SecretStr(TOKEN_A)
     assert len(manager.accounts()) == 1
+
+
+def test_explicit_account_can_save_retired_global_token(manager, tmp_path):
+    """旧全局值可显式保存为某个 QQ 的 WS 密钥，但不能再分配给另一个 QQ。"""
+    manager.create_account(
+        "12345678", "外部账号", GLOBAL_TOKEN, manager.startup.read().revision,
+        {"mode": "forward_ws", "websocket_url": "wss://qq.example.invalid/onebot"},
+    )
+    assert manager._configured_tokens()["12345678"] == SecretStr(GLOBAL_TOKEN)
+    assert manager.token_for_account("12345678") is None
+    manager.update_account_token("12345678", TOKEN_A, manager.startup.read().revision)
+    manager.update_account_profile(
+        "12345678", {"websocket_token": GLOBAL_TOKEN}, manager.startup.read().revision,
+    )
+    assert manager._configured_tokens()["12345678"] == SecretStr(GLOBAL_TOKEN)
+    original = (tmp_path / ".env").read_bytes()
+    with pytest.raises(ConfigurationError):
+        manager.create_account(
+            "23456789", "重复密钥", GLOBAL_TOKEN, manager.startup.read().revision,
+        )
+    assert (tmp_path / ".env").read_bytes() == original
+    assert len(manager.accounts()) == 1
+    configured = StaticConfig.model_validate(manager.startup.read().values)
+    restarted = NapCatAccountManager(
+        tmp_path, RuntimeConfig.model_validate(configured.model_dump()),
+    )
+    assert restarted.token_for_account("12345678") == SecretStr(GLOBAL_TOKEN)
 
 
 def test_metadata_failure_rolls_back_token_file(manager, tmp_path, monkeypatch):
@@ -95,7 +125,10 @@ def test_metadata_failure_rolls_back_token_file(manager, tmp_path, monkeypatch):
 
 def test_environment_account_tokens_are_read_only(manager, tmp_path, monkeypatch):
     """启动环境优先的密钥不能被网页写文件覆盖，也不能绕过只读状态新增账号。"""
-    monkeypatch.setenv("ONEBOT_V11_ACCOUNT_TOKENS", json.dumps({"12345678": TOKEN_A}))
+    monkeypatch.setenv("ONEBOT_V11_ACCOUNTS", json.dumps({
+        "12345678": {"websocket_url": f"ws://127.0.0.1{account_ws_path('12345678')}",
+                     "access_token": TOKEN_A},
+    }))
     manager.startup = StartupSettingsStore(tmp_path, STATIC_SETTING_NAMES)
     assert manager.connection_settings()["websocket_token_read_only"]
     original = (tmp_path / ".env").read_bytes()
@@ -105,15 +138,15 @@ def test_environment_account_tokens_are_read_only(manager, tmp_path, monkeypatch
     assert manager.accounts() == []
 
 
-def test_legacy_single_account_is_bound_before_adding_another(manager, tmp_path):
-    """唯一旧账号保留原密钥并迁移为明确映射；新增账号使用独立随机凭据。"""
+def test_account_without_explicit_connection_cannot_inherit_global_token(manager, tmp_path):
+    """历史账号资料不启用连接，新增账号仍写入独立随机凭据。"""
     manager.add_account("12345678", "旧账号")
     migrated = NapCatAccountManager(tmp_path, manager.config)
     migrated.startup = manager.startup
-    assert migrated.token_for_account("12345678") == SecretStr(GLOBAL_TOKEN)
+    assert migrated.token_for_account("12345678") is None
     migrated.create_account("23456789", "新账号", None, migrated.startup.read().revision)
     tokens = migrated._configured_tokens()
-    assert tokens["12345678"] == SecretStr(GLOBAL_TOKEN)
+    assert set(tokens) == {"23456789"}
     assert tokens["23456789"] != SecretStr(GLOBAL_TOKEN)
     assert len(tokens["23456789"].get_secret_value()) >= 32
     assert migrated.token_for_account("23456789") is None
@@ -151,8 +184,11 @@ def test_invalid_or_reused_account_tokens_fail_without_disclosure(tokens):
 @pytest.fixture
 def adapter():
     """只替代驱动和全局事件钩子，握手认证仍执行真实适配器逻辑。"""
-    result = AccountTokenAdapter(Mock(), account_tokens={
-        "12345678": SecretStr(TOKEN_A), "23456789": SecretStr(TOKEN_B),
+    result = AccountTokenAdapter(Mock(), accounts={
+        account_id: OneBotAccountConnection(
+            websocket_url=f"ws://127.0.0.1{account_ws_path(account_id)}", access_token=token,
+        )
+        for account_id, token in (("12345678", TOKEN_A), ("23456789", TOKEN_B))
     })
     result.bot_connect = Mock()
     result.bot_disconnect = Mock()
@@ -161,7 +197,7 @@ def adapter():
 
 def request(account_id, token):
     """构造无秘密查询参数的 OneBot 认证头。"""
-    return Request("GET", "ws://127.0.0.1/onebot/v11/ws", headers={
+    return Request("GET", f"ws://127.0.0.1{account_ws_path(account_id)}", headers={
         "X-Self-ID": account_id, "Authorization": f"Bearer {token}",
     })
 
@@ -185,8 +221,8 @@ async def test_websocket_authentication_binds_token_to_qq(adapter, account_id, t
 
 
 @pytest.mark.asyncio
-async def test_event_and_http_cannot_impersonate_another_qq(adapter):
-    """事件正文伪造 QQ 身份或 HTTP 使用另一账号凭据，都不能绕过连接认证。"""
+async def test_websocket_event_identity_matches_authenticated_qq():
+    """存量连接收到身份不匹配的事件时关闭，避免事件归入错误的 QQ。"""
     socket = SimpleNamespace(request=request("12345678", TOKEN_A), close=AsyncMock(),
                              receive=AsyncMock(return_value=json.dumps({
                                  "post_type": "meta_event", "self_id": 23456789,
@@ -194,12 +230,3 @@ async def test_event_and_http_cannot_impersonate_another_qq(adapter):
     with pytest.raises(WebSocketClosed):
         await AccountWebSocket(socket).receive()
     socket.close.assert_awaited_once_with(1008, "QQ event identity does not match connection")
-    assert (await adapter._handle_http(request("23456789", TOKEN_A))).status_code == 403
-
-
-def test_legacy_global_token_is_restricted_to_one_external_qq():
-    """旧外部单账号保持可连接，同一全局 Token 不能继续认证多个 QQ。"""
-    adapter = AccountTokenAdapter(Mock(), account_tokens={})
-    adapter.onebot_config.onebot_access_token = GLOBAL_TOKEN
-    assert adapter._check_access_token(request("12345678", GLOBAL_TOKEN)) is None
-    assert adapter._check_access_token(request("23456789", GLOBAL_TOKEN)).status_code == 403

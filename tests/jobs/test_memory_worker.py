@@ -236,13 +236,14 @@ from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
 from agent_bot.jobs import worker
 from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity
 from agent_bot.settings import DatabaseParams, SettingsStore
+from agent_bot.sql_scripts import read_sql_file
 
 params = DatabaseParams(backend="sqlite", sqlite_path="memory.sqlite3")
 initialize_database(params)
 # 测试显式提供仓库资源，生产命令仍严格读取已安装发行包。
 sql_root = Path(sys.argv[1])
 database_upgrade.upgrade_database = partial(database_upgrade.upgrade_database,
-    read_resource=lambda name: (sql_root / name).read_text("utf-8"))
+    read_resource=lambda name: read_sql_file(sql_root / name))
 config = RuntimeConfig(app_enabled_plugins=[], onebot_v11_access_token="o" * 32,
                        chat_session_secret="s" * 32)
 SettingsStore(params, static_config=config).initialize(config)

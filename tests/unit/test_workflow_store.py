@@ -15,6 +15,7 @@ from agent_bot.integrations.workflow_store import (
 )
 from agent_bot.services.workflows import WorkflowDefinition
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 class _Cursor:
@@ -335,12 +336,10 @@ def test_migrate_preserves_existing_description_capacity() -> None:
 
 
 def test_migration_sql_describes_table_and_every_column() -> None:
-    migration = (
-        Path(__file__).parents[2]
+    """过渡脚本保留字段说明和按内容去重的迁移行为。"""
+    migration = read_sql_file(Path(__file__).parents[2]
         / "sql"
-        / "legacy"
-        / "2026-09-03-dispatch-chat-workflow.sql"
-    ).read_text(encoding="utf-8")
+        / "script/mysql/v0.5.5.sql#dispatch-chat-workflow")
     create_sql, separator, remaining_sql = migration.partition(";")
 
     assert separator
@@ -357,12 +356,9 @@ def test_migration_sql_describes_table_and_every_column() -> None:
 def test_migration_sql_preserves_existing_description_capacity() -> None:
     """离线迁移脚本必须与运行时迁移一样避免缩窄描述列。"""
 
-    migration = (
-        Path(__file__).parents[2]
+    migration = read_sql_file(Path(__file__).parents[2]
         / "sql"
-        / "legacy"
-        / "2026-09-03-dispatch-chat-workflow.sql"
-    ).read_text(encoding="utf-8")
+        / "script/mysql/v0.5.5.sql#dispatch-chat-workflow")
 
     assert "`description` VARCHAR(2000)" in migration
 

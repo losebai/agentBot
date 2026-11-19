@@ -25,7 +25,7 @@ Python 一经选中，失败不会自动改走 Java，也不会自动重发有�
 | 旧库缺 AI 表 | [agent_bot_ai_init.sql](../../sql/legacy/agent_bot_ai_init.sql) | 三张 Python AI 目录/记录表 |
 | 旧库已有 AI、缺 Agent 表 | [agent_bot_agent_init.sql](../../sql/legacy/agent_bot_agent_init.sql) | 七张 Agent、Skill、MCP 和运行记录表 |
 | 旧库已有 AI/Agent、缺媒体表 | [agent_bot_media_init.sql](../../sql/legacy/agent_bot_media_init.sql) | 三张模型媒体能力、文件元数据、媒体运行记录表 |
-| 旧库按需 | [2026-10-12-agentbot-schema-comments.sql](../../sql/2026-10-12-agentbot-schema-comments.sql) | 为旧十张表补中文表/字段注释 |
+| 旧库按需 | [agentbot-schema-comments.sql](../../sql/agentbot-schema-comments.sql) | 为旧十张表补中文表/字段注释 |
 
 从 0.3.0 升级时保留已经安装的前两组表，新增媒体表；旧表补注释脚本可另外执行。首次建库的初始化脚本已经含中文注释，无须重复执行补注释脚本。补注释保留字段类型、默认值、可空性和键，未重声明主键或唯一键；执行前备份并评估 MySQL DDL 元数据锁。本次只做静态结构与注释校验，未执行真实 DDL。
 

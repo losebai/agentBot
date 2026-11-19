@@ -130,7 +130,7 @@ def check(bundle: Path, screenshot: Path | None = None) -> None:
         if not (bundle / name).exists():
             raise ValueError(f"missing bundle entry: {name}")
     package = bundle / "_internal" / "agent_bot"
-    if not (package / "resources" / "sdxl_lightning_4step_api.json").is_file():
+    if not (package / "resources" / "template.json").is_file():
         raise ValueError("missing workflow resource")
     # 仅扫描本项目发布文件，第三方依赖可能合法包含名为 data 的资源目录。
     for path in package.rglob("*"):

@@ -6,13 +6,15 @@ from pathlib import Path
 
 import pytest
 
+from agent_bot.sql_scripts import read_sql_file
+
 
 def test_upgrade_preserves_bindings_and_matches_initial_schema() -> None:
     """升级若遗漏外键、默认值或改写旧绑定，此测试必须失败。"""
     with closing(sqlite3.connect(":memory:")) as fresh, closing(
         sqlite3.connect(":memory:")
     ) as upgraded:
-        fresh.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+        fresh.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
         upgraded.executescript("""
             PRAGMA foreign_keys = ON;
             CREATE TABLE agent_bot_ai_model(id INTEGER PRIMARY KEY);
@@ -22,7 +24,7 @@ def test_upgrade_preserves_bindings_and_matches_initial_schema() -> None:
             INSERT INTO agent_bot_agent VALUES (10, 1);
         """)
         upgraded.executescript(
-            Path("sql/2026-10-13-agent-model-routing.sqlite.sql").read_text(encoding="utf-8")
+            read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#agent-model-routing"))
         )
         assert upgraded.execute(
             "SELECT model_id,vision_model_id,fallback_model_id FROM agent_bot_agent"

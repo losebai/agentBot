@@ -10,13 +10,38 @@ import pytest
 from agent_bot import __version__
 from agent_bot.database_upgrade import Migration, UpgradeError, upgrade_database
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def resource(name: str) -> str:
-    """测试显式读取仓库 SQL，生产入口不回退源码路径。"""
-    return (ROOT / "sql" / name).read_text("utf-8")
+    """测试显式读取仓库版本片段，生产入口不回退源码路径。"""
+    return read_sql_file(ROOT / "sql" / name)
+
+
+@pytest.mark.parametrize("ending", ["", "\n", "\n\n"])
+def test_version_section_preserves_checksum_input(tmp_path, ending):
+    """合并文件不能修剪旧脚本的空白，否则已有迁移会校验失败。"""
+    original = "-- 旧迁移\nSELECT '内容';" + ending
+    path = tmp_path / "v0.6.3.sql"
+    path.write_text(
+        "-- BEGIN old\n" + original + "\n-- END old\n", encoding="utf-8",
+    )
+    assert read_sql_file(Path(str(path) + "#old")) == original
+
+
+@pytest.mark.parametrize("body", [
+    "-- BEGIN other\nSELECT 1;\n-- END other\n",
+    "-- BEGIN old\nSELECT 1;\n-- END old\n-- BEGIN old\nSELECT 2;\n-- END old\n",
+    "\n-- END old\n-- BEGIN old\nSELECT 1;\n",
+])
+def test_version_section_rejects_missing_duplicate_or_reversed_markers(tmp_path, body):
+    """损坏的片段必须明确失败，不能执行整文件或另一段 SQL。"""
+    path = tmp_path / "v0.6.3.sql"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match="SQL 迁移片段"):
+        read_sql_file(Path(str(path) + "#old"))
 
 
 def without_call_read_indexes(script: str) -> str:
@@ -188,7 +213,8 @@ def test_applied_script_cannot_be_silently_rewritten(legacy_database):
 
     def changed(name):
         """只修改已登记迁移内容，确保版本相同也会检测。"""
-        return resource(name) + ("\n-- changed" if name == "bilibili-init.sqlite.sql" else "")
+        changed = "\n-- changed" if name == "sqlite/v0.5.7.sql#bilibili-init" else ""
+        return resource(name) + changed
 
     with pytest.raises(UpgradeError, match="校验和"):
         upgrade_database(legacy_database, read_resource=changed)
@@ -199,7 +225,7 @@ def test_missing_script_fails_before_version_tables_are_created(legacy_database)
 
     def missing(name):
         """模拟 wheel 中缺失当前后端增量。"""
-        if name == "bilibili-init.sqlite.sql":
+        if name == "sqlite/v0.5.7.sql#bilibili-init":
             raise FileNotFoundError(name)
         return resource(name)
 
@@ -412,7 +438,7 @@ def test_autonomy_invalid_existing_table_rolls_back_migration_and_version(legacy
     """残缺同名表不能冒充完成，索引核验失败回滚DDL和新流水，保留原版本。"""
     upgrade_database(legacy_database, target_version='0.6.2', read_resource=released_resource)
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
-        connection.executescript(resource('persistent-agent.sqlite.sql'))
+        connection.executescript(resource('sqlite/v0.6.3.sql#persistent-agent'))
         # 模拟人工建了同名同列但没有唯一约束的表，不修改SQLite内部元数据。
         columns = connection.execute('PRAGMA table_info(agent_bot_autonomy_profile)').fetchall()
         connection.execute('DROP TABLE agent_bot_autonomy_profile')

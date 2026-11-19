@@ -3,13 +3,14 @@
 from tests.autonomy.conftest import ROOT, profile_body
 
 from agent_bot.autonomy.evaluation import evaluate_profile
+from agent_bot.sql_scripts import read_sql_file
 
 
 async def test_fixed_suite_passes_and_report_is_persisted_without_changing_identity(store):
     """验收六项固定场景，归档结果后持续身份与真实业务任务保持原有状态。"""
     profile = await store.create_profile(profile_body())
     report = await evaluate_profile(
-        store, profile["id"], read_resource=lambda name: (ROOT / "sql" / name).read_text("utf-8")
+        store, profile["id"], read_resource=lambda name: read_sql_file(ROOT / "sql" / name)
     )
     assert report["fixed_suite"]["passed"] == report["fixed_suite"]["total"] == 6
     assert report["fixed_suite"]["model_calls"] == report["fixed_suite"]["qq_messages"] == 0

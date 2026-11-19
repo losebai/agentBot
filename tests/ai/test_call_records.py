@@ -11,12 +11,13 @@ from agent_bot.ai.errors import AiError
 from agent_bot.ai.sessions import AiSessionStore
 from agent_bot.record_migration import import_jsonl
 from agent_bot.services.llm_timing import record_timing, timing_scope
+from agent_bot.sql_scripts import read_sql_file
 
 
 @pytest.fixture
 def unified_db(ai_database):
     """使用真实 SQLite 约束验证合并，不访问外部数据库。"""
-    sql = Path("sql/2026-10-13-unified-call-records.sqlite.sql").read_text(encoding="utf-8")
+    sql = read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#unified-call-records"))
     ai_database.connection.executescript(sql)
     return ai_database
 

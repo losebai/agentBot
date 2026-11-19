@@ -216,10 +216,10 @@ def test_profile_save_failure_rolls_back_name_connection_and_startup_file(
     assert scan_manager.accounts() == previous
 
 
-def test_delete_removes_both_maps_and_account_without_restoring_after_restart(
+def test_delete_removes_active_connection_without_restoring_after_restart(
     scan_manager, tmp_path,
 ):
-    """账号旧 Token 映射也要删除，否则重启后会重新补出已删除的 QQ。"""
+    """删除活动连接后，历史 Token 映射不能在重启时恢复账号。"""
     scan_manager.create_scan_account(QQ_A, "工作号", scan_manager.startup.read().revision)
     scan_manager.create_scan_account(QQ_B, "客服号", scan_manager.startup.read().revision)
     with scan_manager.startup.edit({"onebot_v11_account_tokens": {QQ_A: TOKEN}},
@@ -239,7 +239,7 @@ def test_delete_removes_both_maps_and_account_without_restoring_after_restart(
     config = RuntimeConfig.model_validate(load_static_config(
         env_file=str(tmp_path / ".env"),
     ).model_dump())
-    assert QQ_A not in config.onebot_v11_account_tokens
+    assert QQ_A not in config.onebot_v11_accounts
     restarted = NapCatAccountManager(tmp_path, config)
     assert [item["account_id"] for item in restarted.accounts()] == [QQ_B]
     assert restarted.active_connections() == {QQ_B: previous}

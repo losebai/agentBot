@@ -185,7 +185,7 @@ async def test_background_delivery_keeps_original_generation_after_reset():
 def outgoing_receipts(tmp_path):
     """用正式队列结构建立独立 SQLite，不连接部署的主库或队列。"""
     path = tmp_path / 'outgoing-receipts.sqlite3'
-    schema = Path('sql/agent_bot_queue_init.sqlite.sql').read_text(encoding='utf-8')
+    schema = (Path('sql/agent_bot_queue_init.sqlite.sql').read_text("utf-8"))
     with sqlite3.connect(path) as connection:
         connection.executescript(schema)
     return SqliteToolOperationStore(str(path), key_prefix='outgoing-test', ttl_seconds=60)

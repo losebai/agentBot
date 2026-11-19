@@ -23,6 +23,7 @@ from agent_bot.autonomy.store import AutonomyStore
 from agent_bot.jobs.contracts import JobOwner
 from agent_bot.jobs.store import JobStore
 from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity
+from agent_bot.sql_scripts import read_sql_file
 
 
 async def test_identity_survives_restart_with_revision_history_and_namespace_boundary(store):
@@ -451,7 +452,7 @@ async def test_daily_review_runs_fixed_suite_once_and_persists_observations(stor
 
     profile = await store.create_profile(profile_body(paused=False, allowed_actions=("review",)))
     service = AutonomyService(
-        store, memories, read_resource=lambda name: (ROOT / "sql" / name).read_text("utf-8")
+        store, memories, read_resource=lambda name: read_sql_file(ROOT / "sql" / name)
     )
     assert (await run_fixed_suite(read_resource=service.read_resource))["passed"] == 6
     assert await service.run_once(profile["id"])

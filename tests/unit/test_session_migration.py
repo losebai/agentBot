@@ -7,6 +7,7 @@ import pytest
 
 from agent_bot.session_migration import migrate_session_context
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -19,8 +20,10 @@ def database(tmp_path):
     """使用正式 SQLite 初始化脚本，既有历史表只在此测试库中填充。"""
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "context.db"))
     with sqlite3.connect(params.sqlite_path) as connection:
-        connection.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
-        connection.executescript(Path("sql/legacy/session-context-v1.sqlite.sql").read_text("utf-8"))
+        connection.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
+        connection.executescript(
+            read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#session-context-v1"))
+        )
         connection.execute(
             "INSERT INTO chat_memory_session VALUES (?,?,?,?,?,?,?,?)",
             ("session", "a" * 32, "已有摘要", 0, 0,
@@ -113,7 +116,7 @@ def test_retire_legacy_tables_keeps_migrated_context_and_other_tables(
 ) -> None:
     """隔离库清理后仍能追加上下文，长期记忆、归档和队列结构保持完整。"""
     migrate_session_context(database)
-    sql = Path("sql/2026-10-20-retire-legacy-session-context.sqlite.sql").read_text("utf-8")
+    sql = read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#retire-legacy-session-context"))
     with sqlite3.connect(database.sqlite_path) as connection:
         before = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'",
@@ -136,7 +139,7 @@ def test_retire_without_target_table_fails_before_removing_legacy_data(
     database: DatabaseParams,
 ) -> None:
     """缺少统一上下文表时清理直接报错，不能先删除旧历史。"""
-    sql = Path("sql/2026-10-20-retire-legacy-session-context.sqlite.sql").read_text("utf-8")
+    sql = read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#retire-legacy-session-context"))
     with sqlite3.connect(database.sqlite_path) as connection:
         connection.execute("DROP TABLE chat_session_context")
         with pytest.raises(sqlite3.OperationalError, match="chat_session_context"):

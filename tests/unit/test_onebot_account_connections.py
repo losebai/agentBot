@@ -159,6 +159,14 @@ class OfflineHTTPDriver(Driver, ASGIMixin, HTTPClientMixin):
     """仅供 Mock 声明协议能力，测试不会构造驱动或打开监听。"""
 
 
+def test_adapter_without_accounts_registers_no_ingress():
+    """全新部署还没有账号时，不开放任何 OneBot 入站路由。"""
+    driver = Mock(spec=OfflineHTTPDriver)
+    AccountTokenAdapter(driver, accounts={})
+    driver.setup_websocket_server.assert_not_called()
+    driver.setup_http_server.assert_not_called()
+
+
 def test_adapter_registers_separate_reverse_routes():
     """真实路由注册过程生成每 QQ 独立路径，不再注册公共绕过入口。"""
     driver = Mock(spec=OfflineHTTPDriver)
@@ -285,6 +293,7 @@ async def test_http_api_and_signature_use_each_accounts_own_credentials():
     signature = "sha1=" + hmac.new(secret_a.encode(), body, hashlib.sha1).hexdigest()
     request = Request("POST", f"http://localhost/onebot/v11/accounts/{QQ_A}/http", content=body,
                       headers={"X-Self-ID": QQ_A, "X-Signature": signature})
+    assert (await adapter._handle_http(request)).status_code == 403
     assert adapter._check_signature(request) is None
     request.headers["x-self-id"] = QQ_B
     assert adapter._check_signature(request).status_code == 403

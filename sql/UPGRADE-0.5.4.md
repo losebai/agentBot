@@ -16,12 +16,12 @@ SQLite 备份须包含尚未合并的 WAL 数据，建议停服后使用数据�
 升级过程中不要启动新旧后台，也不要修改 `CHAT_SESSION_SECRET` 或重新初始化已有库。
 
 1. 安装 0.5.4 程序，但暂不启动。按实际数据库类型执行
-   `2026-10-19-session-context.sql` 或 `2026-10-19-session-context.sqlite.sql`，
+   `script/mysql/v0.5.5.sql#session-context` 或 `script/sqlite/v0.5.5.sql#session-context`，
    新增统一会话上下文表，旧会话数据保持原样。
 2. 使用本版 `tools/migrate_session_context.py --dry-run` 核对来源数量，
    再去掉 `--dry-run` 导入。工具保留摘要、消息及请求和投递身份，不覆盖已有新上下文。
    该步骤不要求补建旧 `chat_sent_message` 表。
-3. 执行 `2026-10-20-merge-ai-sessions.sql` 或对应 `.sqlite.sql`，
+3. 执行 `script/mysql/v0.5.5.sql#merge-ai-sessions` 或对应 `.sqlite.sql`，
    为统一归档新增原始 UTC 时间和索引。这个结构增量只能执行一次；
    然后在部署目录执行 `agent-bot.exe records merge-ai-sessions` 合并历史普通调用。
    合并按来源和执行 ID 去重并校验完整字段，冲突会明确失败。
@@ -48,8 +48,8 @@ wheel 文件名为 `agent_bot-0.5.4-py3-none-any.whl`，与 SQL 包在同一下�
 
 ## 旧表清理与回退
 
-升级流程保留旧表。`2026-10-20-retire-legacy-session-context.*`、
-`2026-10-20-retire-ai-session.*` 和 `2026-10-20-retire-legacy-tagged-memory.*`
+升级流程保留旧表。`script/mysql/v0.5.5.sql#retire-legacy-session-context`、
+`script/mysql/v0.5.5.sql#retire-ai-session` 和 `script/mysql/v0.5.5.sql#retire-legacy-tagged-memory`
 会永久删除对应旧表，仅在所有旧实例停用、迁移逐项核验、原文有完整备份后另行执行。
 本版发布和一键安装不会自动执行这些清理脚本。
 

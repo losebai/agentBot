@@ -18,8 +18,8 @@ Job 执行字段、调用记录读取索引和周期任务资源；0.6.4 会按�
    `call-record-read-indexes-v1` 增加失败说明分类列及读取索引；`job-recurring-v1`
    增加周期调度字段和唯一索引。三项迁移保留旧任务、调用正文、JSON、配置和密钥，
    不重建表、不删除数据；旧一次性任务保持不启用周期执行。
-6. 执行 `knowledge-review-index-v1`，使用 `knowledge-review-index.sql` 或
-   `knowledge-review-index.sqlite.sql`，新增知识审核状态虚拟生成列及 `(knowledge_review_status,id)`
+6. 执行 `knowledge-review-index-v1`，使用 `mysql/v0.6.4.sql#knowledge-review-index` 或
+   `sqlite/v0.6.4.sql#knowledge-review-index`，新增知识审核状态虚拟生成列及 `(knowledge_review_status,id)`
    索引。已有 0.6.4 但缺少该流水的部署也会补执行；保留调用正文、用量、审核状态和全部历史。
    首次建索引需要扫描既有调用数据，应安排在停止旧实例后的升级阶段；不会清理历史或重建业务表。
    启动升级连接的单次读取超时为 300 秒，给历史索引构建留出时间；在线业务连接超时不受影响。

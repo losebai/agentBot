@@ -10,10 +10,19 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agent_bot.admin.models import ApiError
 from agent_bot.admin.workflow_models import WorkflowManagementError
 from agent_bot.agent.portraits import MAX_PORTRAIT_BYTES
+from agent_bot.materials.contracts import MAX_FILE_BYTES
+from agent_bot.media.config import MAX_IMAGE_BYTES
 from agent_bot.media.errors import MediaError
+from agent_bot.media.video import MAX_VIDEO_BYTES
 from agent_bot.services.workflows import MAX_WORKFLOW_FILE_BYTES
 
 logger = logging.getLogger(__name__)
+_UPLOAD_LIMITS = {
+    "/api/v1/media/uploads": MAX_IMAGE_BYTES,
+    "/api/v1/media/video/uploads": MAX_VIDEO_BYTES,
+    "/api/v1/materials/uploads": MAX_FILE_BYTES,
+    "/api/v1/stickers/uploads": MAX_IMAGE_BYTES,
+}
 
 
 class ManagementMiddleware:
@@ -44,28 +53,21 @@ class ManagementMiddleware:
                 ] + [(b"cache-control", b"no-store"), (b"x-request-id", request_id.encode())]
             await send(message)
 
-        is_upload = scope["method"] == "POST" and scope["path"] in {
-            "/api/v1/media/uploads", "/api/v1/materials/uploads",
-            "/api/v1/stickers/uploads",
-        }
-        is_workflow_import = (
-            scope["method"] == "POST" and scope["path"] == "/api/v1/workflows/import"
-        )
-        if is_upload or is_workflow_import:
+        stream_limit = None
+        is_workflow_import = False
+        if scope["method"] == "POST":
+            is_workflow_import = scope["path"] == "/api/v1/workflows/import"
+            stream_limit = (6 * MAX_WORKFLOW_FILE_BYTES + 8192 if is_workflow_import
+                            else _UPLOAD_LIMITS.get(scope["path"]))
+        if stream_limit is not None:
             stream_size = 0
 
             async def replay() -> Message:
-                """工作流 JSON 字符串可能转义为六倍大小，解码后再检查真实 UTF-8 限额。"""
+                """鉴权后按请求流计数；工作流另在解码后检查真实 UTF-8 大小。"""
                 nonlocal stream_size
                 message = await receive()
                 stream_size += len(message.get("body", b""))
-                limit = (
-                    6 * MAX_WORKFLOW_FILE_BYTES + 8192
-                    if is_workflow_import else
-                    20 * 1024 * 1024 if scope["path"] == "/api/v1/materials/uploads" else
-                    10 * 1024 * 1024
-                )
-                if stream_size > limit:
+                if stream_size > stream_limit:
                     if is_workflow_import:
                         raise WorkflowManagementError("WORKFLOW_TOO_LARGE", status_code=413)
                     raise MediaError("MEDIA_TOO_LARGE", status_code=413)

@@ -41,44 +41,45 @@ def mysql_factory(
                                       (changed,))
             schema_connection.execute('PRAGMA writable_schema=OFF')
     comfy_translations = dict(zip(
-        split_sql(resource('2026-10-28-comfy-plugin.sql')),
-        split_sql(resource('2026-10-28-comfy-plugin.sqlite.sql')), strict=True,
+        split_sql(resource('mysql/v0.5.9.sql#comfy-plugin')),
+        split_sql(resource('sqlite/v0.5.9.sql#comfy-plugin')), strict=True,
     ))
     independent_translations = dict(zip(
-        [s for s in split_sql(resource('evolution-independent.sql')) if s.startswith('INSERT')],
-        [s for s in split_sql(resource('evolution-independent.sqlite.sql'))
+        [s for s in split_sql(resource('mysql/v0.6.0.sql#evolution-independent'))
+         if s.startswith('INSERT')],
+        [s for s in split_sql(resource('sqlite/v0.6.0.sql#evolution-independent'))
          if s.startswith('INSERT')], strict=True,
     ))
     job_translations = dict(zip(
-        split_sql(resource('job-agent-execution.sql')),
-        split_sql(resource('job-agent-execution.sqlite.sql')), strict=True,
+        split_sql(resource('mysql/v0.6.3.sql#job-agent-execution')),
+        split_sql(resource('sqlite/v0.6.3.sql#job-agent-execution')), strict=True,
     ))
     recurring_translations = dict(zip(
-        split_sql(resource('job-recurring.sql')),
-        split_sql(resource('job-recurring.sqlite.sql')), strict=True,
+        split_sql(resource('mysql/v0.6.3.sql#job-recurring')),
+        split_sql(resource('sqlite/v0.6.3.sql#job-recurring')), strict=True,
     ))
     classification_translations = dict(zip(
-        split_sql(resource('call-record-classification.sql')),
-        split_sql(resource('call-record-classification.sqlite.sql')), strict=True,
+        split_sql(resource('mysql/v0.6.2.sql#call-record-classification')),
+        split_sql(resource('sqlite/v0.6.2.sql#call-record-classification')), strict=True,
     ))
     read_index_translations = dict(zip(
-        split_sql(resource('call-record-read-indexes.sql')),
-        split_sql(resource('call-record-read-indexes.sqlite.sql')), strict=True,
+        split_sql(resource('mysql/v0.6.3.sql#call-record-read-indexes')),
+        split_sql(resource('sqlite/v0.6.3.sql#call-record-read-indexes')), strict=True,
     ))
     review_index_translations = dict(zip(
-        split_sql(resource('knowledge-review-index.sql')),
-        split_sql(resource('knowledge-review-index.sqlite.sql')), strict=True,
+        split_sql(resource('mysql/v0.6.4.sql#knowledge-review-index')),
+        split_sql(resource('sqlite/v0.6.4.sql#knowledge-review-index')), strict=True,
     ))
     with sqlite3.connect(":memory:") as parser:
-        parser.executescript(resource("startup-versioning.sqlite.sql"))
-        parser.executescript(resource("bilibili-init.sqlite.sql"))
-        parser.executescript(resource("material-classification.sqlite.sql"))
-        parser.executescript(resource("stickers-init.sqlite.sql"))
-        parser.executescript(resource("agent-evolution.sqlite.sql"))
-        parser.executescript(resource("job-recovery.sqlite.sql"))
-        parser.executescript(resource("persistent-agent.sqlite.sql"))
-        parser.executescript(resource("agent-portrait.sqlite.sql"))
-        for statement in split_sql(resource('evolution-independent.sqlite.sql')):
+        parser.executescript(resource("sqlite/v0.5.7.sql#startup-versioning"))
+        parser.executescript(resource("sqlite/v0.5.7.sql#bilibili-init"))
+        parser.executescript(resource("sqlite/v0.5.9.sql#material-classification"))
+        parser.executescript(resource("sqlite/v0.5.10.sql#stickers-init"))
+        parser.executescript(resource("sqlite/v0.6.0.sql#agent-evolution"))
+        parser.executescript(resource("sqlite/v0.6.2.sql#job-recovery"))
+        parser.executescript(resource("sqlite/v0.6.3.sql#persistent-agent"))
+        parser.executescript(resource("sqlite/v0.6.3.sql#agent-portrait"))
+        for statement in split_sql(resource('sqlite/v0.6.0.sql#evolution-independent')):
             if statement.startswith('CREATE'):
                 parser.execute(statement)
         translations = dict(parser.execute("SELECT name,sql FROM sqlite_master WHERE type='table'"))

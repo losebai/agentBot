@@ -1,8 +1,42 @@
-"""QQ 插件仅能操作所属桌面 NapCat，沿用认证并拒绝跨站和远程控制。"""
+"""离线验证 Web QQ 账号管理与仅供本机桌面的 NapCat 进程边界。"""
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from nonebot.drivers import WebSocketClientMixin
+
+
+@pytest.fixture
+def forward_socket(monkeypatch):
+    """只替代 WS 传输，账号识别执行真实协议解析，退出时验证连接已释放。"""
+    from agent_bot.admin import napcat_routes
+
+    socket = SimpleNamespace(
+        send_text=AsyncMock(), close=AsyncMock(),
+        receive=AsyncMock(return_value=json.dumps({
+            "status": "ok", "retcode": 0, "echo": "agentbot.login_info",
+            "data": {"user_id": 12345678, "nickname": "离线测试 QQ"},
+        })),
+    )
+
+    @asynccontextmanager
+    async def websocket(request):
+        """捕获协议请求并模拟上下文退出释放，不打开任何真实网络连接。"""
+        try:
+            yield socket
+        finally:
+            await socket.close()
+
+    driver = Mock(spec=WebSocketClientMixin)
+    driver.websocket = Mock(side_effect=websocket)
+    monkeypatch.setattr(napcat_routes.nonebot, "get_driver", lambda: driver)
+    return driver, socket
 
 
 @pytest.mark.asyncio
@@ -117,18 +151,15 @@ async def test_plain_service_and_remote_client_cannot_control_processes(admin_st
 
 
 @pytest.mark.asyncio
-async def test_empty_account_manager_keeps_legacy_single_account_api(
+async def test_empty_account_manager_exposes_add_account_flow(
     admin_store, admin_runtime, tmp_path,
 ):
-    """没有登记多账号时仍返回旧单实例协议，启动入口不被空列表页面接管。"""
-    from unittest.mock import Mock
-
+    """首次启动提供空账号清单，不启动未绑定账号的实例。"""
     from agent_bot.admin.config import AdminConfig
     from agent_bot.admin.routes import install_admin
     from agent_bot.napcat.supervisor import NapCatAccountManager
 
     manager = NapCatAccountManager(tmp_path, admin_runtime.config)
-    manager.start = Mock()
     app = FastAPI()
     app.state.napcat = manager
     app.state.napcat_backend_url = "http://127.0.0.1:8080/"
@@ -139,10 +170,10 @@ async def test_empty_account_manager_keeps_legacy_single_account_api(
     ) as client:
         plugin = await client.get("/api/v1/napcat/plugin", headers=headers)
         assert plugin.status_code == 200
-        assert plugin.json()["accounts"] is None
+        assert plugin.json()["accounts"] == []
         started = await client.post("/api/v1/napcat/start", headers=headers, json={})
-        assert started.status_code == 200
-        manager.start.assert_called_once_with("http://127.0.0.1:8080/", managed=True)
+        assert started.status_code == 422
+        assert started.json()["code"] == "NAPCAT_ACCOUNT_INVALID"
 
 
 @pytest.mark.asyncio
@@ -419,3 +450,182 @@ async def test_account_profile_delete_and_relogin_enforce_local_versioned_manage
                                       json={"startup_revision": manager.startup.read().revision})
         assert result.status_code == 200 and result.json()["deleted"]
         assert manager.accounts() == [] and manager._configured_connections() == {}
+
+
+@pytest.mark.asyncio
+async def test_web_forward_account_persists_edits_without_process_control(
+    admin_store, admin_runtime, tmp_path, forward_socket,
+):
+    """WS 自动识别真实 QQ，允许显式使用旧全局值；失败不写入且不控制外部进程。"""
+    from agent_bot.admin.config import AdminConfig
+    from agent_bot.admin.routes import install_admin
+    from agent_bot.bootstrap import load_static_config
+    from agent_bot.config import RuntimeConfig
+    from agent_bot.napcat.supervisor import NapCatAccountManager
+    from agent_bot.startup_settings import StartupSettingsStore
+    from agent_bot.static_config import STATIC_SETTING_NAMES
+
+    env = tmp_path / ".env"
+    env.write_text(
+        "ONEBOT_V11_ACCESS_TOKEN="
+        + admin_runtime.config.onebot_v11_access_token.get_secret_value()
+        + "\nCHAT_SESSION_SECRET="
+        + admin_runtime.config.chat_session_secret.get_secret_value() + "\n",
+        encoding="utf-8",
+    )
+    manager = NapCatAccountManager(tmp_path, admin_runtime.config)
+    manager.startup = StartupSettingsStore(tmp_path, STATIC_SETTING_NAMES)
+    app = FastAPI()
+    app.state.napcat = manager
+    install_admin(app, admin_store, admin_runtime, AdminConfig(token="offline-admin"))
+    headers = {"Authorization": "Bearer offline-admin", "Origin": "https://admin.example"}
+    path = "/api/v1/napcat/accounts"
+    token = admin_runtime.config.onebot_v11_access_token.get_secret_value()
+    driver, socket = forward_socket
+    body = {
+        "name": "外部账号", "mode": "forward_ws",
+        "websocket_url": "wss://qq.example/onebot", "websocket_token": token,
+        "startup_revision": manager.startup.read().revision,
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, client=("192.0.2.1", 123)),
+        base_url="https://admin.example",
+    ) as client:
+        assert (await client.post(path, json=body)).status_code == 401
+        assert (await client.post(path, headers=headers | {
+            "Origin": "https://foreign.example",
+        }, json=body)).status_code == 403
+        for invalid in (
+            {"websocket_token": ""}, {"websocket_token": "too-short"},
+            {"websocket_url": None}, {"websocket_url": "https://qq.example/onebot"},
+            {"account_id": "23456789"},
+        ):
+            rejected = await client.post(path, headers=headers, json=body | invalid)
+            assert rejected.status_code == 422
+        driver.websocket.assert_not_called()
+        # 查询失败保持启动文件和账号清单不变，错误不回传上游秘密或自动重试。
+        socket.receive.side_effect = OSError(token)
+        failed = await client.post(path, headers=headers, json=body)
+        assert failed.status_code == 422 and token not in failed.text
+        socket.receive.assert_awaited_once()
+        socket.close.assert_awaited_once()
+        assert manager.accounts() == []
+        assert manager.startup.read().revision == body["startup_revision"]
+        socket.receive.side_effect = [
+            json.dumps({"post_type": "meta_event", "self_id": 23456789}),
+            socket.receive.return_value,
+        ]
+        created = await client.post(path, headers=headers, json=body)
+        assert created.status_code == 201
+        assert created.json()["account_id"] == "12345678"
+        request = driver.websocket.call_args.args[0]
+        assert request.headers["Authorization"] == "Bearer " + token
+        assert "X-Self-ID" not in request.headers
+        assert json.loads(socket.send_text.call_args.args[0]) == {
+            "action": "get_login_info", "params": {}, "echo": "agentbot.login_info",
+        }
+        assert socket.close.await_count == 2
+        assert created.json()["websocket_url"] == body["websocket_url"]
+        assert not created.json()["scan_login"]
+        assert created.json()["connection_restart_required"]
+        assert token not in created.text and token not in manager.account_file.read_text()
+        assert manager.active_connections() == {} and manager._instances == {}
+        plugin = await client.get("/api/v1/napcat/plugin", headers=headers)
+        assert plugin.json()["plugin_enabled"] and not plugin.json()["available"]
+        assert len(plugin.json()["accounts"]) == 1 and token not in plugin.text
+        for action in ("start", "relogin", "login", "scan"):
+            assert (await client.post(f"{path}/12345678/{action}", headers=headers, json={
+                "startup_revision": manager.startup.read().revision,
+            })).status_code == 403
+
+        revision = manager.startup.read().revision
+        changed = await client.patch(f"{path}/12345678", headers=headers, json={
+            "startup_revision": revision, "name": "新备注",
+            "websocket_url": "ws://qq.example:3001/", "websocket_token": "",
+        })
+        assert changed.status_code == 200 and changed.json()["name"] == "新备注"
+        saved = manager._configured_connections()["12345678"]
+        assert saved.websocket_url == "ws://qq.example:3001/"
+        assert saved.access_token.get_secret_value() == token
+        stale = await client.request("DELETE", f"{path}/12345678", headers=headers,
+                                     json={"startup_revision": revision})
+        assert stale.status_code == 409 and len(manager.accounts()) == 1
+        restarted = NapCatAccountManager(tmp_path, RuntimeConfig.model_validate(
+            load_static_config(env_file=str(env)).model_dump(),
+        ))
+        assert restarted.active_connections()["12345678"] == saved
+        assert not restarted.accounts()[0]["connection_restart_required"]
+        deleted = await client.request("DELETE", f"{path}/12345678", headers=headers, json={
+            "startup_revision": manager.startup.read().revision,
+        })
+        assert deleted.status_code == 200
+        assert manager.accounts() == [] and manager._configured_connections() == {}
+
+
+@pytest.mark.asyncio
+async def test_remote_web_without_password_cannot_write_qq_accounts(admin_store, admin_runtime):
+    """免密码模式不会向远程来源开放启动文件写入。"""
+    from agent_bot.admin.config import AdminConfig
+    from agent_bot.admin.routes import install_admin
+
+    app = FastAPI()
+    install_admin(app, admin_store, admin_runtime, AdminConfig())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, client=("192.0.2.1", 123)),
+        base_url="https://admin.example",
+    ) as client:
+        response = await client.post("/api/v1/napcat/accounts", headers={
+            "Origin": "https://admin.example",
+        }, json={
+            "mode": "forward_ws", "startup_revision": "0" * 64,
+            "websocket_url": "ws://qq.example/", "websocket_token": "offline-token-" * 4,
+        })
+        assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [
+    "invalid JSON", "[]",
+    json.dumps({"echo": "agentbot.login_info", "status": "failed", "retcode": 100}),
+    json.dumps({"echo": "agentbot.login_info", "status": "ok", "retcode": 0, "data": None}),
+    json.dumps({"echo": "agentbot.login_info", "status": "ok", "retcode": 0,
+                "data": {"user_id": 0}}),
+])
+async def test_forward_identity_rejects_invalid_login_replies(forward_socket, reply):
+    """无效或未登录响应明确失败，不能生成假 QQ，也不能重试查询。"""
+    from agent_bot.admin.napcat_routes import read_forward_account_id
+    from agent_bot.napcat.configuration import ConfigurationError
+    from agent_bot.onebot_config import OneBotAccountConnection
+
+    driver, socket = forward_socket
+    socket.receive.return_value = reply
+    connection = OneBotAccountConnection(
+        mode="forward_ws", websocket_url="ws://qq.example.invalid/",
+        access_token="offline-test-token-at-least-32-characters",
+    )
+    with pytest.raises(ConfigurationError):
+        await read_forward_account_id(connection)
+    driver.websocket.assert_called_once()
+    socket.receive.assert_awaited_once()
+    socket.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [TimeoutError, asyncio.CancelledError])
+async def test_forward_identity_timeout_and_cancel_release_socket(forward_socket, failure):
+    """超时返回明确错误；取消继续向上传播，两者都会释放临时 WS。"""
+    from agent_bot.admin.napcat_routes import read_forward_account_id
+    from agent_bot.napcat.configuration import ConfigurationError
+    from agent_bot.onebot_config import OneBotAccountConnection
+
+    driver, socket = forward_socket
+    socket.receive.side_effect = failure
+    connection = OneBotAccountConnection(
+        mode="forward_ws", websocket_url="ws://qq.example.invalid/",
+        access_token="offline-test-token-at-least-32-characters",
+    )
+    expected = ConfigurationError if failure is TimeoutError else asyncio.CancelledError
+    with pytest.raises(expected):
+        await read_forward_account_id(connection)
+    driver.websocket.assert_called_once()
+    socket.close.assert_awaited_once()

@@ -4,7 +4,7 @@
 
 适用已具备完整统一归档表 `agent_bot_call_record` 的旧业务库。
 备份并停止共享该库的旧实例后，启动清单在既有迁移之后执行
-`call-record-classification.sql` / `call-record-classification.sqlite.sql`，
+`mysql/v0.6.2.sql#call-record-classification` / `sqlite/v0.6.2.sql#call-record-classification`，
 以 `call-record-classification-v1` 登记；同版本缺少流水时也执行。
 完整新库已含相同生成列和索引，首次启动只核验结构并登记流水。
 
@@ -23,7 +23,7 @@ MySQL DDL 隐式提交，中断后按已有列和索引恢复，不重复 ADD。
 
 适用已具备 `agent_bot_job_owner`、`agent_bot_job` 的完整旧业务库。
 停止旧代码的所有实例并备份后，由启动清单在既有迁移之后执行
-`job-recovery.sql` / `job-recovery.sqlite.sql`，登记 `job-recovery-v1`。
+`mysql/v0.6.2.sql#job-recovery` / `sqlite/v0.6.2.sql#job-recovery`，登记 `job-recovery-v1`。
 即使版本已为 0.6.2，缺少该迁移流水时仍执行；新库完整初始化脚本已含相同结构。
 
 仅新增 `agent_bot_job_attempt` 及索引和外键，不修改任务、身份、密钥或历史结果。
@@ -46,18 +46,18 @@ MySQL DDL 可重入，SQLite 同一事务提交；升级失败停止启动，不
 
 支持已完成 0.5.5 模型身份及记忆生命周期升级的 0.5.5、0.5.6、0.5.7 完整结构。
 这些旧版没有数据库版本表，因此先核对实际表列及模型身份唯一索引，不用软件版本猜测库状态。
-起点匹配后自动补齐 `startup-versioning.sql` / `startup-versioning.sqlite.sql`，
-并执行 `bilibili-init.sql` / `bilibili-init.sqlite.sql`，保留已有配置、凭据、账号与业务数据。
+起点匹配后自动补齐 `mysql/v0.5.7.sql#startup-versioning` / `sqlite/v0.5.7.sql#startup-versioning`，
+并执行 `mysql/v0.5.7.sql#bilibili-init` / `sqlite/v0.5.7.sql#bilibili-init`，保留已有配置、凭据、账号与业务数据。
 已手工执行 B站增量的库可直接登记，不覆盖已有账号。
 
 更旧或结构不完整的部署若缺少所需历史数据转换，会停止启动并提示缺少的结构。
 请先完成原版本升级说明中的模型身份、会话及记忆数据迁移；不能为了通过检测而手填版本号。
-当前版本不会自动执行 `sql/legacy/dispatch_chat_setting.sql` 等历史破坏性脚本。
+无引用的历史归档已删除；`sql/script/` 中的手动过渡及旧表清理脚本不会自动执行。
 
 ## Comfy 插件兼容选择（0.5.9）
 
 完整 0.5.5–0.5.9 起点通过结构核验后，先完成 B站结构步骤，再执行
-`2026-10-28-comfy-plugin.sql` / `2026-10-28-comfy-plugin.sqlite.sql`。
+`mysql/v0.5.9.sql#comfy-plugin` / `sqlite/v0.5.9.sql#comfy-plugin`。
 该步骤无结构变化：仅旧 `chat_local_workflow_enabled=true` 时，在原有插件列表补入 `comfy`；
 列表缺失时保留原默认 `qqbot`，显式空列表只添加 `comfy`。变更同时增加配置 revision，
 工作流、默认选择、连接配置及密钥保留。新库默认不启用 Comfy。
@@ -68,7 +68,7 @@ MySQL DDL 可重入，SQLite 同一事务提交；升级失败停止启动，不
 
 ## 素材来源类型与标签（0.5.9）
 
-完成上述步骤后执行 `material-classification.sql` / `material-classification.sqlite.sql`，
+完成上述步骤后执行 `mysql/v0.5.9.sql#material-classification` / `sqlite/v0.5.9.sql#material-classification`，
 以 `material-classification-v1` 登记迁移。升级起点必须已具备完整 `chat_material` 素材表；
 无版本旧库允许缺少这两个新增关联表，但不会放宽原素材表的结构要求。
 该步骤仅新增 `chat_material_category`、`chat_material_tag` 与筛选索引，保留所有原件和旧数据，
@@ -76,8 +76,8 @@ MySQL DDL 可重入，SQLite 同一事务提交；升级失败停止启动，不
 
 ## Agent 独立人格（0.5.10）
 
-完成上述步骤后，以 `agent-personality-v1` 登记 `agent-personality.sql` /
-`agent-personality.sqlite.sql`。适用起点包括已完成历史模型身份与记忆升级的完整
+完成上述步骤后，以 `agent-personality-v1` 登记 `mysql/v0.5.10.sql#agent-personality` /
+`sqlite/v0.5.10.sql#agent-personality`。适用起点包括已完成历史模型身份与记忆升级的完整
 0.5.5–0.5.10 部署；即使版本表已是 0.5.10，缺少该迁移流水仍须执行。
 无版本库只允许缺少新增 `personality_prompt`，不会放宽任何既有 Agent 字段的核验。
 
@@ -96,8 +96,8 @@ MySQL 中断后重启按列状态跳过已提交的 ADD，恢复回填及非空�
 
 ## 独立表情包图库（0.5.10）
 
-完成上述步骤后，以 `stickers-v1` 登记 `stickers-init.sql` /
-`stickers-init.sqlite.sql`。适用完整 0.5.5 至 0.5.10 业务库；同版本缺少流水仍执行。
+完成上述步骤后，以 `stickers-v1` 登记 `mysql/v0.5.10.sql#stickers-init` /
+`sqlite/v0.5.10.sql#stickers-init`。适用完整 0.5.5 至 0.5.10 业务库；同版本缺少流水仍执行。
 无版本基线只排除新增 `agent_bot_sticker`，不会放宽任何既有业务表的要求。
 只增加图库元数据表与索引，不修改配置、凭据、原素材、历史记录或插件启用列表。
 完整初始化包含同后端相同定义；`CREATE TABLE IF NOT EXISTS` 支持 MySQL 已提交 DDL
@@ -110,7 +110,7 @@ MySQL 中断后重启按列状态跳过已提交的 ADD，恢复回填及非空�
 
 ## 长期互动驱动的表达习惯（0.6.0）
 
-完成前述登记步骤后执行 `agent-evolution.sql` / `agent-evolution.sqlite.sql`，以
+完成前述登记步骤后执行 `mysql/v0.6.0.sql#agent-evolution` / `sqlite/v0.6.0.sql#agent-evolution`，以
 `agent-evolution-v1` 登记。适用已完成旧版模型身份与记忆升级的完整 0.5.5 至 0.6.0
 业务库；同版本缺少流水时也补齐。只增加 `agent_bot_evolution_config`、
 `agent_bot_evolution_profile` 和 `agent_bot_evolution_event` 及其索引、外键。
@@ -128,8 +128,8 @@ UTC 日期且跨度七天、反向抵消后净支持三次才调整一档，档�
 
 ## 不依赖角色的演化及独立记录（0.6.0）
 
-在 `agent-evolution-v1` 之后执行 `evolution-independent.sql` /
-`evolution-independent.sqlite.sql`，以 `evolution-independent-v2` 登记。
+在 `agent-evolution-v1` 之后执行 `mysql/v0.6.0.sql#evolution-independent` /
+`sqlite/v0.6.0.sql#evolution-independent`，以 `evolution-independent-v2` 登记。
 适用已完成前述历史结构及演化 v1 的业务库；同版本缺少新增流水时仍须执行。
 
 新增 `agent_bot_evolution_scope`、`agent_bot_evolution_state` 和
@@ -150,7 +150,7 @@ UTC 日期且跨度七天、反向抵消后净支持三次才调整一档，档�
 ## 四阶段持续智能体（0.6.3）
 
 在 `call-record-classification-v1` 之后登记 `persistent-agent-v1`，执行
-`persistent-agent.sql` / `persistent-agent.sqlite.sql`。完整 0.6.2 业务库更新至 0.6.3
+`mysql/v0.6.3.sql#persistent-agent` / `sqlite/v0.6.3.sql#persistent-agent`。完整 0.6.2 业务库更新至 0.6.3
 时自动执行；0.6.3 同版本缺少该流水时仍追加执行，更早部署先完成前述历史兼容起点。
 
 只新增 `agent_bot_autonomy_profile`、`agent_bot_autonomy_task`、
@@ -190,7 +190,7 @@ SQLite 在升级事务内原子提交；MySQL 的 `CREATE TABLE IF NOT EXISTS` �
 ## 角色人物图持久化（0.6.3 补充迁移）
 
 完成已有 0.6.3 的 `persistent-agent-v1` 后，自动执行并登记 `agent-portrait-v1`，
-对应 `agent-portrait.sql` / `agent-portrait.sqlite.sql`。版本号已为 0.6.3 但未登记
+对应 `mysql/v0.6.3.sql#agent-portrait` / `sqlite/v0.6.3.sql#agent-portrait`。版本号已为 0.6.3 但未登记
 该步骤的部署仍会补执行；重复启动不重放已完成迁移，缺失脚本或结构核验失败停止启动。
 只新增 `agent_bot_agent_portrait`，旧角色默认无图片，不修改旧角色、配置或密钥。
 每张图片最大 5 MiB，以二进制保存于所选数据库，与角色配置同事务写入并校验角色版本。
@@ -202,7 +202,7 @@ SQLite 在升级事务内原子提交；MySQL 的 `CREATE TABLE IF NOT EXISTS` �
 ## Job Agent 执行迁移（0.6.3 补充）
 
 完成 `agent-portrait-v1` 后执行 `job-agent-execution-v1`，对应
-`job-agent-execution.sql` / `job-agent-execution.sqlite.sql`。适用于已有 Job 表的完整
+`mysql/v0.6.3.sql#job-agent-execution` / `sqlite/v0.6.3.sql#job-agent-execution`。适用于已有 Job 表的完整
 0.6.3 库；已是 0.6.3 但缺少该流水也会自动补执行。更早版本先按既有清单升级。
 
 为 `agent_bot_job` 新增可空 `agent_code` 和 `execution_context`，不重建表、不改任务正文、

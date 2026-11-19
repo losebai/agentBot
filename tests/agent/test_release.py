@@ -7,6 +7,7 @@ import tomllib
 from _fake_mysql import FakeMySQL
 from agent_bot.config import RuntimeConfig
 from agent_bot.settings import DatabaseParams, SettingsStore, runtime_config_to_plain_values
+from agent_bot.sql_scripts import read_sql_file
 
 
 def test_new_settings_cas_preserves_existing_credentials_and_budgets():
@@ -40,14 +41,15 @@ def test_new_settings_cas_preserves_existing_credentials_and_budgets():
 
 
 def test_agent_sql_is_a_packaged_nondestructive_resource():
+    """旧 Agent 建表片段在过渡版本合集内仍可读取且不删除历史表。"""
     root = Path(__file__).resolve().parents[2]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     resources = project["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
     assert (
-        resources["sql/legacy/agent_bot_agent_init.sql"]
-        == "agent_bot/resources/agent_bot_agent_init.sql"
+        resources["sql/script/mysql/v0.5.5.sql"]
+        == "agent_bot/resources/script/mysql/v0.5.5.sql"
     )
-    sql = (root / "sql/legacy/agent_bot_agent_init.sql").read_text(encoding="utf-8")
+    sql = read_sql_file(root / "sql/script/mysql/v0.5.5.sql#agent_bot_agent_init")
     assert not re.search(r"\bDROP\b", sql, re.I)
     assert sql.count("CREATE TABLE IF NOT EXISTS") == 7
 

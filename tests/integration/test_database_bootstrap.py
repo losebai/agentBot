@@ -9,15 +9,14 @@ import pytest
 
 from agent_bot.config import RuntimeConfig
 from agent_bot.settings import DatabaseParams, SettingsStore
+from agent_bot.sql_scripts import read_sql_file
 
 
 def test_auto_speak_trigger_mode_migration_is_idempotent_and_revisioned() -> None:
-    """Pin the offline migration contract without requiring a real database."""
+    """离线核对自动发言触发模式的过渡脚本，不连接真实数据库。"""
 
     project_root = Path(__file__).resolve().parents[2]
-    sql = (project_root / "sql/legacy" / "2026-09-29-auto-speak-trigger-mode.sql").read_text(
-        encoding="utf-8"
-    )
+    sql = read_sql_file(project_root / "sql" / "script/mysql/v0.5.5.sql#auto-speak-trigger-mode")
     normalized = " ".join(sql.split()).casefold()
 
     assert "get_lock('dispatch_chat_setting', 5)" in normalized
@@ -33,12 +32,10 @@ def test_auto_speak_trigger_mode_migration_is_idempotent_and_revisioned() -> Non
 
 
 def test_auto_speak_laya_prompt_migration_is_idempotent_and_revisioned() -> None:
-    """Pin the Laya decision prompt migration without requiring a real database."""
+    """离线核对 Laya 决策提示词的过渡脚本，不连接真实数据库。"""
 
     project_root = Path(__file__).resolve().parents[2]
-    sql = (project_root / "sql/legacy" / "2026-09-30-auto-speak-laya-prompt.sql").read_text(
-        encoding="utf-8"
-    )
+    sql = read_sql_file(project_root / "sql" / "script/mysql/v0.5.5.sql#auto-speak-laya-prompt")
     normalized = " ".join(sql.split()).casefold()
     duplicate_clause = normalized.split("on duplicate key update", maxsplit=1)[1]
 

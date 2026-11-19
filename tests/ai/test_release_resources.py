@@ -22,7 +22,7 @@ def test_package_rejects_missing_ai_sql(tmp_path):
             "agent_bot/static/index.html",
             "agent_bot/bot_cli.py",
             "agent_bot/runtime_fields.py",
-            "agent_bot/resources/sdxl_lightning_4step_api.json",
+            "agent_bot/resources/template.json",
             "agent_bot/static/assets/app.js",
         ):
             archive.writestr(name, "")

@@ -10,16 +10,16 @@
 3. 启动主服务、桌面后端或独立 worker 前，自动读取所选业务库并执行登记清单。
    可提前运行 `taobot database upgrade`；命令成功退出且结构核验通过才表示迁移完成。
 4. 在 `call-record-classification-v1` 后执行 `persistent-agent-v1`，对应
-   `persistent-agent.sql` / `persistent-agent.sqlite.sql`，创建持续身份、任务、
+   `mysql/v0.6.3.sql#persistent-agent` / `sqlite/v0.6.3.sql#persistent-agent`，创建持续身份、任务、
    情节、记忆提案及审计五表与索引、外键。更早登记增量按清单补齐，不扫描历史 SQL。
-5. 随后执行 `agent-portrait-v1`，对应 `agent-portrait.sql` /
-   `agent-portrait.sqlite.sql`，新增角色人物图表和级联外键；现有角色及图片数据不改写。
+5. 随后执行 `agent-portrait-v1`，对应 `mysql/v0.6.3.sql#agent-portrait` /
+   `sqlite/v0.6.3.sql#agent-portrait`，新增角色人物图表和级联外键；现有角色及图片数据不改写。
 6. 执行 `job-agent-execution-v1` 后执行 `call-record-read-indexes-v1`，对应
-   `call-record-read-indexes.sql` / `call-record-read-indexes.sqlite.sql`。
+   `mysql/v0.6.3.sql#call-record-read-indexes` / `sqlite/v0.6.3.sql#call-record-read-indexes`。
    在调用归档表原地新增失败说明分类虚拟列、可见性与分类分页索引、同会话请求索引。
    建索引时扫描历史记录，不改写或删除正文、JSON、模型用量及关联身份，不重建表。
    已是 0.6.3 且没有本项流水的部署同样补齐；MySQL 中断后只恢复缺失的列与索引。
-7. 执行 `job-recurring-v1`，对应 `job-recurring.sql` / `job-recurring.sqlite.sql`。
+7. 执行 `job-recurring-v1`，对应 `mysql/v0.6.3.sql#job-recurring` / `sqlite/v0.6.3.sql#job-recurring`。
    原地增加周期首任务标识、固定间隔、启用状态以及周期与计划时间的唯一索引。
    起点为完整 0.6.3 Job 结构；已有一次性任务保留且默认不启用重复，不自动创建每日任务。
    MySQL 每条 DDL 可能独立提交，中断后按列和索引恢复；SQLite 在同一事务中完成。

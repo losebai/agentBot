@@ -37,10 +37,12 @@ runtime/
 docs/**
 /docs/migration/
 /docs/superpowers/
-# 日期命名的 SQL 和 Markdown 允许本地保留，不进入版本跟踪；发布资源单独收集。
+# 日期命名的 SQL 和 Markdown 只在本地保留；发布使用不带日期的资源路径。
 [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.sql
 [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md
-/workflows/
-/src/resources/
+/workflows/*
+/src/resources/*
+!/src/resources/template.json
 
 .soloncode/
+/data/

@@ -95,7 +95,7 @@ def test_independent_upgrade_preserves_existing_ids_and_evidence(
         )
         # 验证应用更新后的新值不能被独立增量的重复执行回填覆盖。
         connection.execute("UPDATE agent_bot_evolution_record SET excerpt='后续记录' WHERE id=92")
-        connection.executescript(resource('evolution-independent.sqlite.sql'))
+        connection.executescript(resource('sqlite/v0.6.0.sql#evolution-independent'))
         assert connection.execute('SELECT excerpt FROM agent_bot_evolution_record '
                                   'WHERE id=92').fetchone() == ('后续记录',)
     assert upgrade_database(params, read_resource=resource, **options).applied == ()

@@ -14,6 +14,7 @@ from agent_bot.models import ChatMessage
 from agent_bot.sent_messages import SentMessageStore
 from agent_bot.services.chat import ChatService
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 from agent_bot.state import ConversationStore, ConversationStoreProtocol
 
 
@@ -52,8 +53,10 @@ def context_database(tmp_path):
     """同步准备独立库，避免在异步服务生命周期中阻塞读取初始化脚本。"""
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "context.sqlite3"))
     with sqlite3.connect(params.sqlite_path) as connection:
-        connection.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
-        connection.executescript(Path("sql/legacy/session-context-v1.sqlite.sql").read_text("utf-8"))
+        connection.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
+        connection.executescript(
+            read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#session-context-v1"))
+        )
     return params
 
 

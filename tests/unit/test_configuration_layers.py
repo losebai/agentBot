@@ -13,15 +13,16 @@ from agent_bot.admin.models import SettingsUpdate
 from agent_bot.config import RuntimeConfig
 from agent_bot.database import connect_database, initialize_database
 from agent_bot.settings import DatabaseParams, SettingsRevisionConflictError, SettingsStore
+from agent_bot.sql_scripts import read_sql_file
 
 
 @pytest.fixture
 def source_sql_resources(monkeypatch):
-    """配置测试使用本次源码SQL，发布资源布局另由真实wheel隔离安装测试验证。"""
+    """配置测试读取本次源码的版本片段，发布布局另由隔离安装测试验证。"""
     directory = Path(__file__).resolve().parents[2] / "sql"
     monkeypatch.setattr(
         "agent_bot.database_upgrade.read_sql_resource",
-        lambda name: (directory / name).read_text(encoding="utf-8"),
+        lambda name: read_sql_file(directory / name),
     )
 
 

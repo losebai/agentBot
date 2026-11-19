@@ -24,17 +24,11 @@ class QQBotPlugin:
     def prepare(self, context: PluginContext) -> None:
         """纯校验后注册适配器，队列与客户端保留到异步启动。"""
         from agent_bot.integrations.onebot.adapter import AccountTokenAdapter
-        from agent_bot.onebot_config import connections_for_config
 
         validate_onebot_driver(context.driver, context.runtime.config)
-        manager = getattr(context.app.state, "napcat", None) if context.app is not None else None
-        # 只有唯一旧账号可关联原连接；所有新账号都显式绑定独立的地址与凭据。
-        accounts = (manager.active_connections()
-                    if getattr(manager, "has_registered_accounts", False)
-                    else connections_for_config(context.runtime.config))
         context.driver.register_adapter(
             AccountTokenAdapter,
-            accounts=accounts,
+            accounts=context.runtime.config.onebot_v11_accounts,
         )
         self._context = context
         bind_context(context)

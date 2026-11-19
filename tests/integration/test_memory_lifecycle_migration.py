@@ -8,6 +8,7 @@ import pytest
 
 from agent_bot.integrations.memory_migration import migrate_memory_lifecycle
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 def test_explicit_migration_preserves_old_fact_and_summary(tmp_path):
@@ -65,7 +66,7 @@ def test_explicit_migration_preserves_old_fact_and_summary(tmp_path):
 def test_fresh_sqlite_schema_contains_full_lifecycle(tmp_path):
     """新库直接使用完整初始化脚本，不依赖先跑ALTER增量。"""
     with sqlite3.connect(tmp_path / "new.db") as db:
-        db.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+        db.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
         columns = {row[1] for row in db.execute("PRAGMA table_info(chat_tagged_memory)")}
         assert {"revision", "topic", "valid_until", "content_fingerprint"} <= columns
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -157,7 +158,7 @@ def test_json_constraints_match_for_fresh_and_migrated_sqlite(tmp_path, fresh):
     if fresh:
         with sqlite3.connect(params.sqlite_path) as db:
             db.executescript("DROP TABLE chat_tagged_memory; DROP TABLE chat_session_context;")
-            db.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+            db.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
     else:
         migrate_memory_lifecycle(params)
     with sqlite3.connect(params.sqlite_path) as db:
@@ -176,12 +177,12 @@ def test_sqlite_initial_and_incremental_added_structure_are_equal(tmp_path, manu
     if manual_ddl:
         with sqlite3.connect(params.sqlite_path) as db:
             db.executescript(
-                Path("sql/2026-10-20-memory-lifecycle.sqlite.sql").read_text(encoding="utf-8")
+                read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#memory-lifecycle"))
             )
     migrate_memory_lifecycle(params)
     fresh_path = tmp_path / "fresh.db"
     with sqlite3.connect(fresh_path) as db:
-        db.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+        db.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
 
     def inspect(path):
         """忽略原始基线字段差异，比较这次升级负责的完整结构。"""
@@ -246,7 +247,7 @@ def test_evidence_source_lookup_index_is_present_and_resumable(tmp_path, fresh):
     if fresh:
         params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "fresh.db"))
         with sqlite3.connect(params.sqlite_path) as db:
-            db.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+            db.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
     else:
         params = _legacy_database(tmp_path)
         migrate_memory_lifecycle(params)

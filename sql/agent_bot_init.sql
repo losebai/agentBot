@@ -2,8 +2,8 @@
 -- Comfy 插件沿用配置及工作流表，无新增结构；新库默认不启用，旧库由 comfy-plugin-v1 流水保留原启用选择。
 -- 执行顺序：管理员先创建并选中数据库，再执行本文件，最后用 settings import-env 导入配置。
 -- 数据影响：仅创建不存在的表，不插入配置、不覆盖模型、不清空或迁移现有数据。
--- 统一会话仅建 chat_session_context；既有部署校验迁移与备份后使用 2026-10-20-retire-legacy-session-context.sql 清理旧表。
--- 记忆及工作流索引使用 chat 前缀；既有表遗留 dispatch 索引名时执行 2026-10-13-chat-index-names.sql。
+-- 统一会话仅建 chat_session_context；既有部署校验迁移与备份后使用 retire-legacy-session-context.sql 清理旧表。
+-- 记忆及工作流索引使用 chat 前缀；既有表遗留 dispatch 索引名时执行 chat-index-names.sql。
 -- 旧服务模型目录 ai_model 已退出运行时，新库不再创建；本脚本不会删除已有旧表。
 -- 聊天相关表统一使用 chat_ 前缀；配置键使用 chat_*，对应环境变量为 CHAT_*。
 -- 建表按外键依赖排序；字段类型、默认值、可空性、索引和删除约束与运行时代码一致。

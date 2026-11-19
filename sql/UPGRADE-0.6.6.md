@@ -12,8 +12,8 @@
 3. 启动主服务、桌面后端或独立 worker 前，自动读取所选业务库并执行明确登记清单；
    也可提前运行 `taobot database upgrade`。成功退出且结构核验通过才表示升级完成。
 4. 从 0.6.3 升级时，按登记顺序补执行 0.6.4 引入的
-   `knowledge-review-index-v1`，使用 `knowledge-review-index.sql` 或
-   `knowledge-review-index.sqlite.sql`。已有 0.6.4 但缺少该流水的部署同样补齐；
+   `knowledge-review-index-v1`，使用 `mysql/v0.6.4.sql#knowledge-review-index` 或
+   `sqlite/v0.6.4.sql#knowledge-review-index`。已有 0.6.4 但缺少该流水的部署同样补齐；
    该迁移只新增知识审核状态生成列及索引，保留全部历史调用和知识数据。
 5. 从 0.6.4 升级时不执行新的业务 SQL；升级程序仅在所有已登记迁移核验通过后，
    将 `agent_bot_schema_version` 推进到 `0.6.6`。SQLite 在同一事务中完成核验和版本推进，

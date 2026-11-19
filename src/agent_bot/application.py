@@ -26,7 +26,7 @@ def create_application(
     napcat: NapCatSupervisor | NapCatAccountManager | None = None,
     standalone_plugin: str | None = None,
 ) -> FastAPI:
-    """独立进程只在内存固定插件选择；桌面可注入所属托管上下文。"""
+    """Web 装配 QQ 连接管理；独立进程固定插件选择，桌面注入所属托管上下文。"""
     if standalone_plugin is not None:
         from agent_bot.plugins.catalog import BUILTIN_PLUGIN_IDS
 
@@ -47,6 +47,9 @@ def create_application(
     app = driver.server_app
     if not isinstance(app, FastAPI):
         raise ValueError("taobot management requires a FastAPI application")
+    # 普通 Web 只管理账号配置；进程操作仍要求桌面注入实际后端地址。
+    if napcat is None and "qqbot" in stored.config.app_enabled_plugins:
+        napcat = NapCatAccountManager(Path.cwd(), stored.config)
     app.state.napcat = napcat
     if napcat is not None and hasattr(napcat, "connection_settings"):
         napcat.startup = startup

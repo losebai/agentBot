@@ -13,7 +13,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "tools/ci/check_build_inputs.py"
 @pytest.mark.parametrize("present", [False, True])
 def test_preflight_checks_forced_files_without_git_or_project_dependencies(tmp_path, present):
     """只运行标准库脚本；完整资源通过，遗漏 SQL 时返回精确文件名。"""
-    source = "sql/2026-10-13-agent-model-routing.sql"
+    source = "sql/script/mysql/v0.5.5.sql"
     (tmp_path / "pyproject.toml").write_text(
         '[tool.hatch.build.targets.wheel.force-include]\n'
         f'"{source}" = "agent_bot/resources/routing.sql"\n'
@@ -22,7 +22,7 @@ def test_preflight_checks_forced_files_without_git_or_project_dependencies(tmp_p
     )
     (tmp_path / "src/static").mkdir(parents=True)
     if present:
-        (tmp_path / "sql").mkdir()
+        (tmp_path / source).parent.mkdir(parents=True)
         (tmp_path / source).write_text("-- 离线资源检查，不执行 SQL。\n", encoding="utf-8")
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--root", str(tmp_path)],

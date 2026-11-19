@@ -13,6 +13,7 @@ from agent_bot.media.files import MediaFiles
 from agent_bot.plugins.stickers.contracts import StickerPatch
 from agent_bot.plugins.stickers.store import StickerStore
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 from stickers.test_images import picture
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +24,7 @@ async def store(tmp_path):
     """只使用测试创建的库和图库目录，不读取安装资源或真实配置。"""
     path = tmp_path / 'test.sqlite3'
     with sqlite3.connect(path) as connection:
-        connection.executescript((ROOT / 'sql/stickers-init.sqlite.sql').read_text('utf-8'))
+        connection.executescript(read_sql_file(ROOT / 'sql/sqlite/v0.5.10.sql#stickers-init'))
     params = DatabaseParams(backend='sqlite', sqlite_path=str(path))
     result = StickerStore(params, connect=database_connector(params),
                           files=MediaFiles(tmp_path / 'stickers'))

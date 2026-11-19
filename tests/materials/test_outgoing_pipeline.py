@@ -32,6 +32,7 @@ from agent_bot.services.conversation_queue import (
 )
 from agent_bot.services.replies import GeneratedReply
 from agent_bot.services.tool_images import current_tool_images
+from agent_bot.sql_scripts import read_sql_file
 from materials.test_store import material_database as _legacy_material_database
 from materials.test_store import materials as materials
 from media.test_inputs import picture
@@ -44,7 +45,9 @@ def material_database(legacy_material_database):
     """旧轮次与出站适配器的兼容测试显式加载归档结构，新库不创建旧表。"""
     params, _ = legacy_material_database
     with sqlite3.connect(params.sqlite_path) as connection:
-        connection.executescript(Path('sql/legacy/session-context-v1.sqlite.sql').read_text('utf-8'))
+        connection.executescript(
+            read_sql_file(Path('sql/script/sqlite/v0.5.5.sql#session-context-v1'))
+        )
     return legacy_material_database
 
 
@@ -166,7 +169,7 @@ def live_confirmation_receipts(tmp_path):
     path = tmp_path / 'live-confirmation.sqlite3'
     with sqlite3.connect(path) as connection:
         connection.executescript(
-            Path('sql/agent_bot_queue_init.sqlite.sql').read_text(encoding='utf-8'),
+            (Path('sql/agent_bot_queue_init.sqlite.sql').read_text("utf-8")),
         )
     return SqliteToolOperationStore(str(path), key_prefix='live-confirmation', ttl_seconds=60)
 

@@ -124,12 +124,5 @@ def validate_account_connections(
 
 
 def connections_for_config(config: "RuntimeConfig") -> dict[str, OneBotAccountConnection]:
-    """完整配置优先，旧 Token 映射补成账号专用反向地址，不复制无归属的全局地址。"""
-    accounts = dict(config.onebot_v11_accounts)
-    for account_id, token in config.onebot_v11_account_tokens.items():
-        if account_id not in accounts:
-            accounts[account_id] = OneBotAccountConnection(
-                websocket_url=default_account_ws_url(str(config.host), config.port, account_id),
-                access_token=token,
-            )
-    return validate_account_connections(accounts)
+    """只从显式配置的账号获取连接，旧 Token 映射不产生监听路由。"""
+    return dict(config.onebot_v11_accounts)

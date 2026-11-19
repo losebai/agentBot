@@ -5,12 +5,13 @@ from pathlib import Path
 
 from agent_bot.evolution.service import EvolutionService
 from agent_bot.evolution.store import EvolutionStore
+from agent_bot.sql_scripts import read_sql_file
 
 from .test_agent_routes import agent_api  # noqa: F401
 from .test_ai_routes import HEADERS
 
-EVOLUTION_SQL = (Path('sql/agent-evolution.sqlite.sql').read_text('utf-8')
-                 + Path('sql/evolution-independent.sqlite.sql').read_text('utf-8'))
+EVOLUTION_SQL = (read_sql_file(Path('sql/sqlite/v0.6.0.sql#agent-evolution'))
+                 + read_sql_file(Path('sql/sqlite/v0.6.0.sql#evolution-independent')))
 
 
 async def test_learning_status_is_authenticated_paginated_and_independent_of_habit_profiles(

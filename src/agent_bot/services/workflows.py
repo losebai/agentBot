@@ -1085,7 +1085,7 @@ def _workflow_key(stem: str, digest: str) -> str:
 def _load_sdxl_api_template() -> str:
     """读取随包发布且经仓库评审的 SDXL API 工作流模板。"""
 
-    resource = files("agent_bot").joinpath("resources/sdxl_lightning_4step_api.json")
+    resource = files("agent_bot").joinpath("resources/template.json")
     raw = resource.read_text(encoding="utf-8")
     _validate_api_workflow(json.loads(raw))
     return raw

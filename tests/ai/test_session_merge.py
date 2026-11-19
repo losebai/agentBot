@@ -14,11 +14,12 @@ from agent_bot.ai.errors import AiError
 from agent_bot.ai.sessions import AiSessionStore
 from agent_bot.database import database_connector
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 def read_sql(name: str) -> str:
     """测试夹具同步读取小型 SQL，不在服务事件循环运行。"""
-    return Path("sql", name).read_text("utf-8")
+    return read_sql_file(Path("sql", name))
 
 
 def old_record() -> SessionWrite:
@@ -137,14 +138,14 @@ async def test_sqlite_upgrade_merge_retire_matches_fresh_schema(tmp_path):
     current = read_sql("agent_bot_init.sqlite.sql")
     with sqlite3.connect(path) as connection:
         connection.executescript(current)
-        connection.executescript(read_sql("legacy/ai-session-v1.sqlite.sql"))
+        connection.executescript(read_sql("script/sqlite/v0.5.5.sql#ai-session-v1"))
         expected_columns = list(connection.execute("PRAGMA table_info(agent_bot_call_record)"))
         expected_indexes = list(connection.execute("PRAGMA index_info(idx_call_source_created)"))
         connection.executescript(
             "DROP INDEX idx_call_source_created;"
             "ALTER TABLE agent_bot_call_record DROP COLUMN created_at_utc;",
         )
-        connection.executescript(read_sql("2026-10-20-merge-ai-sessions.sqlite.sql"))
+        connection.executescript(read_sql("script/sqlite/v0.5.5.sql#merge-ai-sessions"))
         # 增量新增列的位置不同不影响有效结构，比较名称、类型、默认值和约束。
         assert sorted(row[1:] for row in expected_columns) == sorted(
             row[1:] for row in connection.execute("PRAGMA table_info(agent_bot_call_record)")
@@ -159,7 +160,7 @@ async def test_sqlite_upgrade_merge_retire_matches_fresh_schema(tmp_path):
     await seed_old(store, record)
     await record_migration.merge_ai_sessions(store)
     with sqlite3.connect(path) as connection:
-        connection.executescript(read_sql("2026-10-20-retire-ai-session.sqlite.sql"))
+        connection.executescript(read_sql("script/sqlite/v0.5.5.sql#retire-ai-session"))
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE name='agent_bot_ai_session'",
         ).fetchone() is None

@@ -10,8 +10,8 @@
    SQLite 应保存含 WAL 数据的一致备份；停止共享同一数据库的旧程序。
 2. 安装 0.5.8，保留已有配置、密钥和数据，再手动启动后端。
 3. 首次启动在读取配置及监听网络前核对业务库结构，先补齐对应后端的
-   `startup-versioning.sql` / `startup-versioning.sqlite.sql`，再按登记清单执行
-   `bilibili-init.sql` / `bilibili-init.sqlite.sql`，最后登记程序版本 0.5.8。
+   `mysql/v0.5.7.sql#startup-versioning` / `sqlite/v0.5.7.sql#startup-versioning`，再按登记清单执行
+   `mysql/v0.5.7.sql#bilibili-init` / `sqlite/v0.5.7.sql#bilibili-init`，最后登记程序版本 0.5.8。
    已有迁移 ID `bilibili-v1` 的目标版本保持 0.5.7，不修改已应用流水。
    也可停服后先运行 `agent-bot database upgrade`，不要重复初始化或批量执行历史 SQL。
 4. 增量只新增版本记录、迁移流水、B站账号及操作记录四张表，不删除已有业务数据。

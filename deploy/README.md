@@ -63,7 +63,7 @@ Runner 标签变量 `DEPLOY_RUNNER_TAG` 和 `WINDOWS_RUNNER_TAG` 应使用全环
 ## Linux 服务器首次准备
 
 服务器需有 Docker Engine、Compose v2（支持 `up --wait`）、Bash、`flock`、SSH。
-放行局域网客户端到 `192.168.1.5:8080`；该映射也支持 `/onebot/v11/ws` WebSocket。
+放行局域网客户端到 `192.168.1.5:8080`；反向 WebSocket 使用每个 QQ 的 `/onebot/v11/accounts/<QQ>/ws` 路径。
 使用现有 HTTPS 反向代理时，设置绑定地址为 `127.0.0.1`，代理保留 WebSocket 升级头。
 
 1. 管理员创建 `/opt/agentbot` 并授予部署用户写权限，将本目录 `runtime.env.example`
@@ -86,8 +86,9 @@ docker compose --project-name agentbot -f compose.yaml run --rm --no-deps agentb
 ```
 
 首次初始化后，数据库是运行配置的权威来源；供应商/MCP 的 URL 与密钥在管理页面保存。
-OneBot Token 与会话密钥始终来自服务器环境文件，修改后重启服务；NapCat Token
-须与 `ONEBOT_V11_ACCESS_TOKEN` 一致。管理 HTTP API 可修改页面提供且严格授权的静态字段，
+在服务器环境文件的 `ONEBOT_V11_ACCOUNTS` 中为每个 QQ 配置连接和独立 Token，
+NapCat 使用对应账号的 Token。未配置账号时可使用管理页面，但不接收 OneBot 上报。
+管理 HTTP API 可修改页面提供且严格授权的静态字段，
 保存到可写启动文件后需手动重启；环境变量覆盖的字段只读。本容器部署通过环境变量注入
 启动配置，修改服务器环境文件后重启服务。动态运行字段仍写数据库并热刷新。
 `HOST=0.0.0.0`、`PORT=8080` 等静态启动参数始终来自服务器环境文件。

@@ -22,7 +22,7 @@ def summary_database(tmp_path):
     """创建发布初始化脚本的完整新库，只写入本测试的虚构证据。"""
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "summary.db"))
     with sqlite3.connect(params.sqlite_path) as connection:
-        connection.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
+        connection.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
         connection.execute(
             "INSERT INTO chat_tagged_memory (id,scope_id,memory_key,content,create_time,"
             "update_time,scope,tags_json,material_ids_json,subject_id,subject_type) "

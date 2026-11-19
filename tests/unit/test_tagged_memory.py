@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity
+from agent_bot.sql_scripts import read_sql_file
 
 
 def test_memory_identity_binds_scopes_to_bot_and_current_subject() -> None:
@@ -191,7 +192,7 @@ def memory_store(tmp_path):
     from pathlib import Path
     with sqlite3.connect(tmp_path / "memory.db") as connection:
         connection.executescript(
-            Path("sql/2026-10-17-material-memory.sqlite.sql").read_text(encoding="utf-8")
+            read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#material-memory"))
         )
         # 历史素材迁移的关联表已经退出当前结构，原件表继续供会话鉴权使用。
         connection.execute("DROP TABLE chat_memory_material")
@@ -546,9 +547,7 @@ def test_schema_script_matches_automatic_initialization() -> None:
 
     from agent_bot.integrations.tagged_memory_store import SCHEMA_STATEMENTS
 
-    script = (Path(__file__).parents[2] / "sql/agent_bot_init.sql").read_text(
-        encoding="utf-8",
-    )
+    script = (Path(__file__).parents[2] / "sql/agent_bot_init.sql").read_text("utf-8")
     normalized = " ".join(re.sub(r"--[^\n]*", "", script).split())
     for statement in SCHEMA_STATEMENTS:
         statement_sql = " ".join(re.sub(r"--[^\n]*", "", statement).split())

@@ -17,7 +17,7 @@ from agent_bot.database_upgrade import MIGRATIONS, upgrade_database
 from agent_bot.settings import DatabaseParams
 
 ROOT = Path(__file__).resolve().parents[2]
-RESOURCES = ('stickers-init.sql', 'stickers-init.sqlite.sql')
+RESOURCES = ('mysql/v0.5.10.sql', 'sqlite/v0.5.10.sql')
 
 
 def test_sticker_increment_matches_fresh_database_and_preserves_legacy(legacy_database):  # noqa: F811
@@ -41,7 +41,7 @@ def test_same_version_missing_stickers_migration_is_applied(legacy_database):  #
     """同为当前版本也依迁移流水补齐图库，不能仅比较版本号。"""
     # 旧清单的最终核验使用当前完整脚本，因此先保留新表，再模拟旧部署缺表。
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
-        connection.executescript(resource('stickers-init.sqlite.sql'))
+        connection.executescript(resource('sqlite/v0.5.10.sql#stickers-init'))
     upgrade_database(legacy_database, read_resource=resource,
                      migrations=tuple(item for item in MIGRATIONS if item.name != 'stickers-v1'))
     with sqlite3.connect(legacy_database.sqlite_path) as connection:
@@ -65,21 +65,22 @@ def test_mysql_stickers_upgrade_is_registered_and_reentrant(legacy_database):  #
 
 def test_mysql_column_comments_and_increment_are_in_full_schema():
     """双后端完整初始化显式包含增量，MySQL新增字段全部带中文注释。"""
-    for suffix in ('.sql', '.sqlite.sql'):
-        assert resource('stickers-init' + suffix) in resource('agent_bot_init' + suffix)
-    for line in resource('stickers-init.sql').splitlines():
+    for backend, suffix in (('mysql', '.sql'), ('sqlite', '.sqlite.sql')):
+        script = resource(f'{backend}/v0.5.10.sql#stickers-init')
+        assert script in resource('agent_bot_init' + suffix)
+    for line in resource('mysql/v0.5.10.sql#stickers-init').splitlines():
         if re.match(r'    [a-z_]+ (?:CHAR|VARCHAR|TEXT|BIGINT|INT|BOOLEAN|DATETIME)', line):
             assert re.search(r"COMMENT '[^']*[\u4e00-\u9fff]", line)
 
 
 def test_sticker_resources_explicitly_included_in_release():
-    """两个后端增量显式进入wheel及源码包，不依赖Git忽略状态。"""
+    """图库增量随版本合集进入 wheel，源码包钩子使用同一份清单。"""
     project = tomllib.loads((ROOT / 'pyproject.toml').read_text('utf-8'))
     targets = project['tool']['hatch']['build']['targets']
     for name in RESOURCES:
         assert (ROOT / 'sql' / name).is_file()
         assert targets['wheel']['force-include'][f'sql/{name}'] == f'agent_bot/resources/{name}'
-    assert targets['sdist']['force-include']['sql'] == 'sql'
+    assert targets['sdist']['hooks']['custom']['path'] == 'tools/build_hook.py'
 
 
 @pytest.mark.parametrize('missing', RESOURCES)

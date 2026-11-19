@@ -30,8 +30,8 @@ MySQL、SQLite 完整初始化、适用增量、升级说明与四个迁移工�
 增量 SQL、升级说明和两个离线迁移工具；未登记的历史数据转换仍按对应版本说明处理。
 
 0.5.3 新增持久素材及图片记忆。已有部署升级前请备份业务数据库和媒体目录，
-在所选业务库执行 `2026-10-17-material-memory.sql`（MySQL）或
-`2026-10-17-material-memory.sqlite.sql`（SQLite）；脚本位于安装目录的
+在所选业务库执行 `sql/script/mysql/v0.5.5.sql#material-memory`（MySQL）或
+`sql/script/sqlite/v0.5.5.sql#material-memory`（SQLite）；脚本位于安装目录的
 `_internal/agent_bot/resources/`。普通启动只升级所选业务库的已登记增量，不对独立队列库执行。
 
 Windows PowerShell：
@@ -99,13 +99,13 @@ curl -fsSL -o "%TEMP%\agentbot-install.bat" https://public.loserbai.cn/agentbot/
 `taobot-cli.exe settings init`；不要对已有配置重复执行初始化。
 OneBot Token 与会话密钥须使用至少 32 字符的不同随机值。
 
-已有 `.env`／环境变量中的 `ONEBOT_V11_ACCESS_TOKEN` 继续使用，修改后重启后端。
+QQ 使用 `ONEBOT_V11_ACCOUNTS` 中对应账号的连接和独立 Token，修改后重启后端。
 会话密钥仍由静态 `CHAT_SESSION_SECRET` 提供。页面提供的静态字段可在严格授权、
 存在启动文件且无环境覆盖时保存，之后手动重启；环境覆盖或缺少启动文件时相应字段只读；写入权限不足时保存明确报错。
 
 ## NapCat 桌面托管
 
-在管理页面进入“插件管理 → QQ 配置”，点击“启动 NapCat”，就绪后直接扫描本页二维码完成 QQ 登录。
+在管理页面进入“插件管理 → QQ 配置”，新增 QQ 账号并重启后端，然后从对应账号卡片打开“扫码登录”。
 页面显示实际运行的管理端口；二维码支持刷新，并显示扫码确认、连接中和已登录状态。
 首次成功登录后默认记住账号，之后启动尝试快速登录；已有自动登录账号不覆盖，不保存 QQ 密码。
 后台会完成记忆，不要求 QQ 配置页保持打开；凭据失效时仍需扫码或安全验证。
@@ -115,7 +115,7 @@ OneBot Token 与会话密钥须使用至少 32 字符的不同随机值。
 普通 `taobot-cli.exe` 命令行服务保持外部接入，不提供桌面 NapCat 启动和登录能力。
 
 桌面包携带固定版本 NapCat Node 运行资源，无需用户安装 Node 或另外启动 NapCat。
-点击“启动 NapCat”后，taobot 在后台隐藏启动配套 Node 进程；二维码直接显示在项目内。
+从账号卡片打开“扫码登录”后，taobot 在后台启动该账号的配套 Node 进程，二维码显示在弹窗内。
 不定位、注入或修改系统安装的 QQ，也不接管其他已运行的 QQ 或 NapCat。
 进程属于本窗口的 Windows Job，退出或重启后端时只清理所属进程树。
 运行资源缺失或校验失败时明确提示安装包含 Node 运行包的新版桌面程序，不回退为 QQ 注入。

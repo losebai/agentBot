@@ -76,17 +76,18 @@ def test_activation_rejects_bad_release_without_public_changes(tmp_path, release
     assert {p.name: p.read_bytes() for p in root.iterdir() if p.is_file()} == before
 
 
-def test_prepare_includes_ignored_sql_and_migration_tools_only(tmp_path, release):
-    """日期增量随包交付，启动密钥与数据库不能进入 SQL 归档。"""
+def test_prepare_includes_canonical_sql_and_migration_tools_only(tmp_path, release):
+    """过渡脚本按 script 路径交付，日期草稿、密钥与数据库不进入归档。"""
     root = tmp_path / 'source'
     stage = tmp_path / 'installer'
     stage.mkdir()
-    for name in ['sql', 'tools', 'dist/release-0.5.5']:
+    for name in ['sql/script/mysql', 'tools', 'dist/release-0.5.5']:
         (root / name).mkdir(parents=True)
     for name in ['agent_bot_init.sql', 'agent_bot_init.sqlite.sql',
-                 '2026-10-20-model-identity.sql', 'UPGRADE-0.5.5.md']:
+                 'script/mysql/v0.5.5.sql', 'UPGRADE-0.5.5.md']:
         (root / 'sql' / name).write_text('-- fixture')
     (root / 'sql/private.db').write_bytes(b'private')
+    (root / 'sql/2026-10-20-model-identity.sql').write_text('-- local copy')
     (root / '.env').write_text('SECRET=private')
     (root / 'tools/migrate_model_identity.py').write_text('# fixture')
     (root / 'dist/release-0.5.5/taobot-0.5.5-py3-none-any.whl').write_bytes(b'wheel')
@@ -99,7 +100,8 @@ def test_prepare_includes_ignored_sql_and_migration_tools_only(tmp_path, release
         (stage / script).write_text('fixture')
     release.prepare(root, stage, '0.5.5')
     with ZipFile(stage / 'taobot-0.5.5-sql.zip') as archive:
-        assert 'sql/2026-10-20-model-identity.sql' in archive.namelist()
+        assert 'sql/script/mysql/v0.5.5.sql' in archive.namelist()
+        assert 'sql/2026-10-20-model-identity.sql' not in archive.namelist()
         assert 'tools/migrate_model_identity.py' in archive.namelist()
         assert archive.read('sql/agent_bot_init.sqlite.sql') == b'-- fixture'
         assert not any(name.endswith(('.env', '.db')) for name in archive.namelist())

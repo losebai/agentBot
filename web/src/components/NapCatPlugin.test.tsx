@@ -302,3 +302,74 @@ it('手机确认后 QQ 拒绝登录时显示原因，清除已扫码提示和持
   expect(within(screen.getByRole('article', { name: 'QQ 12345678' })).getByText('登录失败')).toBeVisible();
   expect(within(dialog).getByRole('button', { name: '重新扫码登录' })).toBeEnabled();
 });
+
+it('Web 新增 WS 无需填写 QQ，卡片使用后端自动识别的账号且不启动扫码', async () => {
+  const api = setupAccounts([]);
+  const manual = { ...account(), scan_login: false, websocket_url: 'wss://qq.example/onebot', connection_restart_required: true };
+  vi.mocked(api.napcatPlugin).mockResolvedValue({ available: false, plugin_enabled: true,
+    status: account().status, accounts: [], startup_revision: 'startup-one', connection_read_only: false });
+  const add = vi.spyOn(api, 'addNapcatAccount').mockImplementation(async () => {
+    vi.mocked(api.napcatPlugin).mockResolvedValue({ available: false, plugin_enabled: true,
+      status: account().status, accounts: [manual], startup_revision: 'startup-two', connection_read_only: false });
+    return manual;
+  });
+  const start = vi.spyOn(api, 'startNapcatAccount');
+  const login = vi.spyOn(api, 'napcatAccountLogin');
+  render(<NapCatPlugin api={api} />);
+  fireEvent.click(await screen.findByRole('button', { name: '新增账号' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).queryByRole('button', { name: '添加并扫码' })).not.toBeInTheDocument();
+  expect(within(dialog).queryByLabelText('新增 QQ 号码')).not.toBeInTheDocument();
+  fireEvent.change(within(dialog).getByLabelText('新增 WebSocket 地址'), { target: { value: manual.websocket_url } });
+  expect(within(dialog).getByRole('button', { name: '保存连接' })).toBeDisabled();
+  const token = 'offline-external-token-at-least-32-characters';
+  fireEvent.change(within(dialog).getByLabelText('新增 WebSocket 密钥'), { target: { value: token } });
+  fireEvent.click(within(dialog).getByRole('button', { name: '保存连接' }));
+  await waitFor(() => expect(add).toHaveBeenCalledExactlyOnceWith(undefined, '', 'startup-one', token,
+    { mode: 'forward_ws', websocket_url: manual.websocket_url }));
+  const card = await screen.findByRole('article', { name: 'QQ 12345678' });
+  expect(within(card).getByText('待重启')).toBeVisible();
+  expect(within(card).queryByRole('button', { name: /扫码/ })).not.toBeInTheDocument();
+  expect(start).not.toHaveBeenCalled(); expect(login).not.toHaveBeenCalled();
+  fireEvent.click(within(card).getByRole('button', { name: '编辑 QQ 12345678' }));
+  expect(await screen.findByLabelText('12345678 WebSocket 密钥')).toHaveValue('');
+  expect(screen.queryByRole('tab', { name: '扫码登录' })).not.toBeInTheDocument();
+});
+
+it('自动获取 QQ 失败时保留 WS 草稿并显示错误，不自动重试', async () => {
+  const api = setupAccounts([]);
+  vi.mocked(api.napcatPlugin).mockResolvedValue({ available: false, plugin_enabled: true,
+    status: account().status, accounts: [], startup_revision: 'startup-one', connection_read_only: false });
+  const add = vi.spyOn(api, 'addNapcatAccount').mockRejectedValue(new Error('无法获取 QQ 账号，请确认 QQ 客户端已登录。'));
+  render(<NapCatPlugin api={api} />);
+  fireEvent.click(await screen.findByRole('button', { name: '新增账号' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText('新增 WebSocket 地址'), { target: { value: 'ws://qq.example/' } });
+  fireEvent.change(within(dialog).getByLabelText('新增 WebSocket 密钥'), { target: { value: 'offline-account-token-at-least-32-characters' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: '保存连接' }));
+  expect(await within(dialog).findByText('无法获取 QQ 账号，请确认 QQ 客户端已登录。')).toBeVisible();
+  expect(within(dialog).getByLabelText('新增 WebSocket 地址')).toHaveValue('ws://qq.example/');
+  expect(screen.queryByRole('article')).not.toBeInTheDocument();
+  expect(add).toHaveBeenCalledTimes(1);
+});
+
+it('Web 编辑外部 WS 只提交修改字段，留空密钥保留且环境只读仍禁止写入', async () => {
+  const manual = { ...account(), scan_login: false, websocket_url: 'ws://qq.example:3001/' };
+  const api = setupAccounts([manual]);
+  vi.mocked(api.napcatPlugin).mockResolvedValue({ available: false, plugin_enabled: true,
+    status: account().status, accounts: [manual], startup_revision: 'startup-one', connection_read_only: false });
+  const update = vi.spyOn(api, 'updateNapcatAccountProfile').mockResolvedValue(manual);
+  render(<NapCatPlugin api={api} />);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑 QQ 12345678' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText('12345678 WebSocket 地址'), { target: { value: 'wss://qq.example/ws' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }));
+  await waitFor(() => expect(update).toHaveBeenCalledExactlyOnceWith('12345678', { websocket_url: 'wss://qq.example/ws' }, 'startup-one'));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  vi.mocked(api.napcatPlugin).mockResolvedValue({ available: false, plugin_enabled: true,
+    status: account().status, accounts: [manual], startup_revision: 'startup-two', connection_read_only: true });
+  await waitFor(() => expect(screen.getByRole('button', { name: '新增账号' })).toBeDisabled(), { timeout: 4000 });
+  expect(screen.getByRole('button', { name: '删除 QQ 12345678' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '编辑 QQ 12345678' }));
+  expect(await screen.findByLabelText('12345678 WebSocket 密钥')).toBeDisabled();
+});

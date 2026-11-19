@@ -36,7 +36,7 @@ def workflows(tmp_path, admin_runtime):
 @pytest.fixture
 def workflow_json():
     """使用正式 API 模板，测试不连接 Comfy 或生成图片。"""
-    return (Path(__file__).parents[2] / "src/resources/sdxl_lightning_4step_api.json").read_text(
+    return (Path(__file__).parents[2] / "src/resources/template.json").read_text(
         "utf-8"
     )
 
@@ -85,28 +85,6 @@ async def test_disabled_comfy_denies_formal_workflow_http(
     assert result.status_code == 503
     assert result.json()['code'] == 'WORKFLOW_NOT_READY'
     plugins.running_plugin.assert_called_with('comfy')
-
-
-@pytest.mark.parametrize('resource', [
-    'minimax_h3_r2v_upscale2x_api.json',
-])
-async def test_h3_import_requires_enable_and_cannot_replace_default_image(
-    workflow_api, resource,
-):
-    """视频可同步和启用，但不能被默认生图入口选择。"""
-    content = await asyncio.to_thread(
-        (Path('src/resources') / resource).read_text, 'utf-8',
-    )
-    item = await import_one(workflow_api, content, filename='h3.json')
-    assert item['workflow_type'] == 'image_to_video'
-    assert item['executable'] and not item['enabled']
-    result = await workflow_api.patch('/api/v1/workflows/h3', headers=HEADERS,
-        json={'expected_revision': item['revision'], 'values': {'enabled': True}})
-    assert result.status_code == 200, result.text
-    catalog = (await workflow_api.get('/api/v1/workflows', headers=HEADERS)).json()
-    response = await workflow_api.post('/api/v1/workflows/h3/default', headers=HEADERS,
-        json={'expected_revision': catalog['settings_revision']})
-    assert response.status_code == 422
 
 
 async def test_workflow_import_and_detail_respect_authentication(workflow_api, workflow_json):

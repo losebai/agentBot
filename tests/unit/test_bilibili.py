@@ -15,6 +15,7 @@ from agent_bot.plugins.bilibili.contracts import Account, PublishArguments, Repl
 from agent_bot.plugins.bilibili.service import BilibiliService
 from agent_bot.plugins.bilibili.store import BilibiliStore
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 from agent_bot.sqlite_database import SqliteConnection
 
 
@@ -23,7 +24,7 @@ def store(tmp_path):
     """仅向临时 SQLite 导入新增表，不接触开发者数据库。"""
     path = tmp_path / 'bili.sqlite3'
     with sqlite3.connect(path) as connection:
-        connection.executescript(Path('sql/bilibili-init.sqlite.sql').read_text('utf-8'))
+        connection.executescript(read_sql_file(Path('sql/sqlite/v0.5.7.sql#bilibili-init')))
     return BilibiliStore(DatabaseParams(backend='sqlite', sqlite_path=str(path)),
                          connect=lambda **kw: SqliteConnection(
                              str(path), cursorclass=kw['cursorclass']))
@@ -94,9 +95,9 @@ async def test_publication_records_are_paginated_and_bound_to_current_account(st
 def test_incremental_sqlite_schema_matches_full_initialization():
     """新库与既有库增量得到相同字段、默认值和 CHECK 约束。"""
     schemas = []
-    for path in ('sql/bilibili-init.sqlite.sql', 'sql/agent_bot_init.sqlite.sql'):
+    for path in ('sql/sqlite/v0.5.7.sql#bilibili-init', 'sql/agent_bot_init.sqlite.sql'):
         with sqlite3.connect(':memory:') as connection:
-            connection.executescript(Path(path).read_text('utf-8'))
+            connection.executescript(read_sql_file(Path(path)))
             schemas.append(connection.execute(
                 "SELECT name,sql FROM sqlite_master WHERE name LIKE 'agent_bot_bilibili_%' "
                 'ORDER BY name').fetchall())

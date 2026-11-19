@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pymysql
 
+from agent_bot.sql_scripts import read_sql_file
+
 
 class Cursor:
     def __init__(self, connection):
@@ -95,19 +97,19 @@ class FakeDatabase:
         """)
         # 统一记录参与原存储事务，替身同样安装真实增量结构。
         self.connection.executescript(
-            Path('sql/2026-10-13-unified-call-records.sqlite.sql').read_text(encoding='utf-8')
+            read_sql_file(Path('sql/script/sqlite/v0.5.5.sql#unified-call-records'))
         )
         # 分类生成列及索引与真实升级一致，测试不再依赖运行时 JSON 分类表达式。
         self.connection.executescript(
-            Path('sql/call-record-classification.sqlite.sql').read_text(encoding='utf-8')
+            read_sql_file(Path('sql/sqlite/v0.6.2.sql#call-record-classification'))
         )
         # 读取索引与真实升级一致，列表不再扫描 JSON，关联详情精确定位会话请求。
         self.connection.executescript(
-            Path('sql/call-record-read-indexes.sqlite.sql').read_text(encoding='utf-8')
+            read_sql_file(Path('sql/sqlite/v0.6.3.sql#call-record-read-indexes'))
         )
         # 审核队列由生成列投影状态，离线替身也使用实际迁移验证自动更新。
         self.connection.executescript(
-            Path('sql/knowledge-review-index.sqlite.sql').read_text(encoding='utf-8')
+            read_sql_file(Path('sql/sqlite/v0.6.4.sql#knowledge-review-index'))
         )
 
     def connect(self, **kwargs):

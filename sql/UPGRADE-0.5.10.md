@@ -12,11 +12,11 @@
 2. 安装 0.5.10，保留已有配置、密钥和数据库，再手动启动后端。
    程序读取配置前按明确清单自动升级；也可停服后先运行 `agent-bot database upgrade`。
 3. 在已完成 B站表等历史结构的基础上，先执行 `comfy-plugin-v1`：对应后端的
-   `2026-10-28-comfy-plugin.sql` / `2026-10-28-comfy-plugin.sqlite.sql`。
+   `mysql/v0.5.9.sql#comfy-plugin` / `sqlite/v0.5.9.sql#comfy-plugin`。
    原本开启本地工作流的部署会在原插件列表补入 `comfy`，并增加配置 revision；
    工作流、默认选择和连接配置保留。新库默认停用 Comfy，后续主动停用不会被再次开启。
-4. 再执行 `material-classification-v1`：`material-classification.sql` /
-   `material-classification.sqlite.sql`，仅新增 `chat_material_category`、
+4. 再执行 `material-classification-v1`：`mysql/v0.5.9.sql#material-classification` /
+   `sqlite/v0.5.9.sql#material-classification`，仅新增 `chat_material_category`、
    `chat_material_tag` 两张关联表、索引和外键，不猜测或回填历史素材分类和标签。
    独立 SQLite 队列不执行这些业务库增量。不要重复初始化或批量执行历史 SQL。
 5. 插件配置入口移至“插件管理”：QQ、B站和 Comfy 各自配置，仅运行中的插件开放所属工具。

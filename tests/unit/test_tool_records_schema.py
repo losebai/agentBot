@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from agent_bot.sql_scripts import read_sql_file
+
 
 def test_tool_payload_upgrade_matches_new_database_and_preserves_steps() -> None:
     """字段默认值、类型或 JSON 约束缺失，以及历史数据变化都会使测试失败。"""
@@ -13,13 +15,13 @@ def test_tool_payload_upgrade_matches_new_database_and_preserves_steps() -> None
         closing(sqlite3.connect(":memory:")) as fresh,
         closing(sqlite3.connect(":memory:")) as upgraded,
     ):
-        fresh.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+        fresh.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
         upgraded.executescript("""
             CREATE TABLE agent_bot_agent_step(sequence INTEGER PRIMARY KEY, summary TEXT);
             INSERT INTO agent_bot_agent_step VALUES (1, '历史摘要');
         """)
         upgraded.executescript(
-            Path("sql/2026-10-13-tool-call-payloads.sqlite.sql").read_text(encoding="utf-8")
+            read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#tool-call-payloads"))
         )
         assert upgraded.execute(
             "SELECT summary,arguments,result FROM agent_bot_agent_step"

@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any
 
+import tomllib
 from editables import EditableProject
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
@@ -11,30 +12,17 @@ class CustomBuildHook(BuildHookInterface):
     """开发入口保留已安装资源路径，业务子模块仍直接从源码目录导入。"""
 
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
-        """生成标准导入映射并随 editable wheel 发布所需依赖。"""
-        # Git 忽略不能导致发布缺少升级资源；缺失时在打包前明确失败。
-        for filename in ('agent_bot_init.sql', 'agent_bot_init.sqlite.sql',
-                         'UPGRADE-0.6.3.md', 'UPGRADE-0.6.4.md', 'UPGRADE-0.6.6.md',
-                         'job-recurring.sql', 'job-recurring.sqlite.sql',
-                         'persistent-agent.sql', 'persistent-agent.sqlite.sql',
-                         'agent-portrait.sql', 'agent-portrait.sqlite.sql',
-                         'job-agent-execution.sql', 'job-agent-execution.sqlite.sql',
-                         'call-record-read-indexes.sql', 'call-record-read-indexes.sqlite.sql',
-                         'knowledge-review-index.sql', 'knowledge-review-index.sqlite.sql',
-                         'call-record-classification.sql', 'call-record-classification.sqlite.sql',
-                         'job-recovery.sql', 'job-recovery.sqlite.sql',
-                         'stickers-init.sql', 'stickers-init.sqlite.sql',
-                         'agent-evolution.sql', 'agent-evolution.sqlite.sql',
-                         'evolution-independent.sql', 'evolution-independent.sqlite.sql',
-                         'agent-personality.sql', 'agent-personality.sqlite.sql',
-                         'bilibili-init.sql', 'bilibili-init.sqlite.sql', 'UPGRADE-BILIBILI.md',
-                         'startup-versioning.sql', 'startup-versioning.sqlite.sql',
-                         'UPGRADE-AUTOMATIC.md', '2026-10-28-comfy-plugin.sql',
-                         '2026-10-28-comfy-plugin.sqlite.sql', 'material-classification.sql',
-                         'material-classification.sqlite.sql', 'provider-user-agent.sql',
-                         'provider-user-agent.sqlite.sql'):
-            if not (Path(self.root) / 'sql' / filename).is_file():
-                raise FileNotFoundError(f'required database resource missing: {filename}')
+        """校验发布资源，并为源码包和 editable 安装准备各自的资源映射。"""
+        root = Path(self.root)
+        project_config = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))
+        wheel_inputs = project_config['tool']['hatch']['build']['targets']['wheel']['force-include']
+        for relative_path in wheel_inputs:
+            source = root / relative_path
+            if not source.exists():
+                raise FileNotFoundError(f'required wheel resource missing: {relative_path}')
+            if self.target_name == 'sdist':
+                # 保留原路径供源码包重建 wheel，避免整目录收集本地草稿和缓存。
+                build_data['force_include'][str(source)] = relative_path
         if version != "editable":
             return
         project = EditableProject(self.metadata.core.name, self.root)

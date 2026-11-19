@@ -8,6 +8,7 @@ from tests.ai.fake_database import Connection, Cursor, FakeDatabase
 
 from agent_bot.jobs.store import JobStore
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 class JobCursor(Cursor):
@@ -68,10 +69,10 @@ def job_database():
             confidence REAL, duration_ms INTEGER, error_code TEXT, created_at TEXT);
     """)
     database.connection.executescript(
-        (Path(__file__).resolve().parents[2] / "sql/job-recovery.sqlite.sql").read_text("utf-8")
+        read_sql_file(Path(__file__).resolve().parents[2] / "sql/sqlite/v0.6.2.sql#job-recovery")
     )
     database.connection.executescript(
-        (Path(__file__).resolve().parents[2] / "sql/job-recurring.sqlite.sql").read_text("utf-8")
+        read_sql_file(Path(__file__).resolve().parents[2] / "sql/sqlite/v0.6.3.sql#job-recurring")
     )
     yield database
     database.close()

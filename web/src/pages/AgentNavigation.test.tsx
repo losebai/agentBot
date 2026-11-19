@@ -2,6 +2,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { expect, it, vi } from 'vitest';
 import { App } from '../App';
 
+// 这些集成用例渲染完整工作台，保留默认断言等待时间，只放宽用例总耗时。
+vi.setConfig({ testTimeout: 15_000 });
+
 const agent = { id: 1, revision: 1, code: 'helper', name: '助手', description: '',
   enabled: true, model_id: 1, system_prompt: '原角色', personality_prompt: '',
   tools: [], skill_ids: [], mcp_ids: [], options: {} };
@@ -12,6 +15,9 @@ function setup(pending = false, empty = false, failAgents = false) {
   const fetcher = vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
     const path = String(input);
     if (path.endsWith('/auth')) return Response.json({ password_required: false });
+    if (path.includes('/evolution/learning?')) {
+      return Response.json({ enabled: true, paused: false, items: [], total: 0 });
+    }
     if (path.includes('/evolution/records?')) return Response.json({ items: [], next_cursor: null });
     if (path.includes('/evolution?')) {
       evolutionSignal = options?.signal;

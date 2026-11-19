@@ -12,9 +12,9 @@
 2. 安装 0.6.1，保留已有配置、密钥及数据，再手动启动后端。
    程序读取运行配置前按明确清单升级；也可停服后先运行 `agent-bot database upgrade`。
 3. 完成既有历史增量后，先执行 `agent-evolution-v1`：对应后端的
-   `agent-evolution.sql` / `agent-evolution.sqlite.sql`，新增演化配置、画像及事件表。
-4. 再执行 `evolution-independent-v2`：`evolution-independent.sql` /
-   `evolution-independent.sqlite.sql`，新增范围、状态及记录表，并按稳定键复制旧演化数据。
+   `mysql/v0.6.0.sql#agent-evolution` / `sqlite/v0.6.0.sql#agent-evolution`，新增演化配置、画像及事件表。
+4. 再执行 `evolution-independent-v2`：`mysql/v0.6.0.sql#evolution-independent` /
+   `sqlite/v0.6.0.sql#evolution-independent`，新增范围、状态及记录表，并按稳定键复制旧演化数据。
    旧表、画像和事件 ID、证据引用保留；不改写角色、凭据、聊天历史或记忆。
    独立 SQLite 队列不执行这些业务库增量，不重跑完整初始化或批量执行历史 SQL。
 5. 核对长期互动演化的范围、学习与应用开关、状态和记录，以及原有 Agent 工具授权。

@@ -7,12 +7,13 @@ from pathlib import Path
 import pytest
 
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 def _legacy(tmp_path):
     """从完整基线构造旧模型结构，真实外键用于检查单表升级。"""
     path = tmp_path / "models.db"
-    source = Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8")
+    source = (Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
     source = source.replace("alias TEXT NULL", "alias TEXT NOT NULL")
     source = source.replace(
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_model_provider_upstream "
@@ -119,7 +120,7 @@ def test_fresh_and_upgraded_model_structure_match(tmp_path):
     migrate_model_identity(params)
     fresh = tmp_path / "fresh.db"
     with sqlite3.connect(fresh) as db:
-        db.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+        db.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
 
     def inspect(path):
         """忽略SQLite内部索引编号，比较有效约束。"""
@@ -216,7 +217,7 @@ def test_standalone_sqlite_increment_preserves_bindings_and_is_repeatable(tmp_pa
     from agent_bot.integrations.model_identity_migration import migrate_model_identity
 
     params = _legacy(tmp_path)
-    script = Path("sql/2026-10-20-model-identity.sqlite.sql").read_text(encoding="utf-8")
+    script = read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#model-identity"))
     with sqlite3.connect(params.sqlite_path) as db:
         before = list(db.execute("SELECT * FROM agent_bot_ai_model"))
         db.executescript(script)

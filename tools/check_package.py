@@ -4,36 +4,28 @@ import argparse
 from pathlib import Path
 from zipfile import ZipFile
 
+from agent_bot.sql_scripts import read_sql_section
+
 
 def check(path: Path) -> None:
-    """只读取指定 wheel，不安装或启动服务，也不执行 SQL。"""
+    """核对版本合集及原迁移片段，不安装、启动服务或执行 SQL。"""
     with ZipFile(path) as archive:
         names = archive.namelist()
         required = {
-            'agent_bot/resources/knowledge-review-index.sql',
-            'agent_bot/resources/knowledge-review-index.sqlite.sql',
-            'agent_bot/resources/job-recurring.sql',
-            'agent_bot/resources/job-recurring.sqlite.sql',
+            'agent_bot/resources/mysql/v0.6.4.sql',
+            'agent_bot/resources/sqlite/v0.6.4.sql',
+            'agent_bot/resources/mysql/v0.6.3.sql',
+            'agent_bot/resources/sqlite/v0.6.3.sql',
             "agent_bot/updates.py",
             "agent_bot/desktop_updates.py",
-            "agent_bot/resources/agent-portrait.sql",
-            "agent_bot/resources/agent-portrait.sqlite.sql",
-            "agent_bot/resources/job-agent-execution.sql",
-            "agent_bot/resources/job-agent-execution.sqlite.sql",
-            "agent_bot/resources/call-record-read-indexes.sql",
-            "agent_bot/resources/call-record-read-indexes.sqlite.sql",
             'agent_bot/resources/UPGRADE-0.6.3.md',
             'agent_bot/resources/UPGRADE-0.6.4.md',
             'agent_bot/resources/UPGRADE-0.6.6.md',
-            'agent_bot/resources/persistent-agent.sql',
-            'agent_bot/resources/persistent-agent.sqlite.sql',
             'agent_bot/autonomy/worker.py',
             'agent_bot/autonomy/store.py',
-            'agent_bot/resources/call-record-classification.sql',
-            'agent_bot/resources/call-record-classification.sqlite.sql',
+            'agent_bot/resources/mysql/v0.6.2.sql',
+            'agent_bot/resources/sqlite/v0.6.2.sql',
             'agent_bot/jobs/worker.py',
-            'agent_bot/resources/job-recovery.sql',
-            'agent_bot/resources/job-recovery.sqlite.sql',
             'agent_bot/evolution/__init__.py',
             'agent_bot/evolution/contracts.py',
             'agent_bot/evolution/rules.py',
@@ -48,17 +40,13 @@ def check(path: Path) -> None:
             'agent_bot/plugins/stickers/tool_contracts.py',
             'agent_bot/plugins/stickers/routes.py',
             'agent_bot/plugins/stickers/plugin.py',
-            'agent_bot/resources/stickers-init.sql',
-            'agent_bot/resources/stickers-init.sqlite.sql',
-            'agent_bot/resources/agent-evolution.sql',
-            'agent_bot/resources/evolution-independent.sql',
-            'agent_bot/resources/evolution-independent.sqlite.sql',
-            'agent_bot/resources/agent-evolution.sqlite.sql',
-            'agent_bot/resources/agent-personality.sql',
-            'agent_bot/resources/agent-personality.sqlite.sql',
+            'agent_bot/resources/mysql/v0.5.10.sql',
+            'agent_bot/resources/sqlite/v0.5.10.sql',
+            'agent_bot/resources/mysql/v0.6.0.sql',
+            'agent_bot/resources/sqlite/v0.6.0.sql',
             'agent_bot/database_upgrade.py',
-            'agent_bot/resources/material-classification.sql',
-            'agent_bot/resources/material-classification.sqlite.sql',
+            'agent_bot/resources/mysql/v0.5.9.sql',
+            'agent_bot/resources/sqlite/v0.5.9.sql',
             'agent_bot/plugin_cli.py',
             'agent_bot/plugins/comfy/__init__.py',
             'agent_bot/plugins/comfy/plugin.py',
@@ -66,28 +54,20 @@ def check(path: Path) -> None:
             'agent_bot/plugins/gpt_sovits/plugin.py',
             'agent_bot/media/speech.py',
             'agent_bot/sql_scripts.py',
-            'agent_bot/resources/2026-10-28-comfy-plugin.sql',
-            'agent_bot/resources/2026-10-28-comfy-plugin.sqlite.sql',
-            'agent_bot/resources/provider-user-agent.sql',
-            'agent_bot/resources/provider-user-agent.sqlite.sql',
-            'agent_bot/resources/startup-versioning.sql',
-            'agent_bot/resources/startup-versioning.sqlite.sql',
+            'agent_bot/resources/mysql/v0.5.7.sql',
+            'agent_bot/resources/sqlite/v0.5.7.sql',
             'agent_bot/resources/UPGRADE-AUTOMATIC.md',
             'agent_bot/plugins/bilibili/plugin.py',
             'agent_bot/plugins/bilibili/tools.py',
-            'agent_bot/resources/bilibili-init.sql',
-            'agent_bot/resources/bilibili-init.sqlite.sql',
             'agent_bot/resources/UPGRADE-BILIBILI.md',
             "agent_bot/ai/model_reference.py",
             "agent_bot/integrations/model_identity_migration.py",
-            "agent_bot/resources/2026-10-20-model-identity.sql",
-            "agent_bot/resources/2026-10-20-model-identity.sqlite.sql",
+            "agent_bot/resources/script/mysql/v0.5.5.sql",
+            "agent_bot/resources/script/sqlite/v0.5.5.sql",
             "agent_bot/resources/UPGRADE-MODEL-IDENTITY.md",
             "agent_bot/memory/contracts.py",
             "agent_bot/memory/embeddings.py",
             "agent_bot/integrations/memory_migration.py",
-            "agent_bot/resources/2026-10-20-memory-lifecycle.sql",
-            "agent_bot/resources/2026-10-20-memory-lifecycle.sqlite.sql",
             "agent_bot/resources/UPGRADE-MEMORY-LIFECYCLE.md",
             "agent_bot/__main__.py",
             "agent_bot/application.py",
@@ -98,25 +78,7 @@ def check(path: Path) -> None:
             "agent_bot/session_delivery.py",
             "agent_bot/session_schema.py",
             "agent_bot/session_migration.py",
-            "agent_bot/resources/2026-10-19-session-context.sql",
-            "agent_bot/resources/2026-10-19-session-context.sqlite.sql",
-            "agent_bot/resources/2026-10-20-retire-legacy-session-context.sql",
-            "agent_bot/resources/2026-10-20-retire-legacy-session-context.sqlite.sql",
-            "agent_bot/resources/2026-10-20-merge-ai-sessions.sql",
-            "agent_bot/resources/2026-10-20-merge-ai-sessions.sqlite.sql",
-            "agent_bot/resources/2026-10-20-retire-ai-session.sql",
-            "agent_bot/resources/2026-10-20-retire-ai-session.sqlite.sql",
             "agent_bot/integrations/tagged_memory_migration.py",
-            "agent_bot/resources/2026-10-20-merge-tagged-memory.sql",
-            "agent_bot/resources/2026-10-20-merge-tagged-memory.sqlite.sql",
-            "agent_bot/resources/2026-10-20-retire-legacy-tagged-memory.sql",
-            "agent_bot/resources/2026-10-20-retire-legacy-tagged-memory.sqlite.sql",
-            "agent_bot/resources/2026-10-13-unified-call-records.sql",
-            "agent_bot/resources/2026-10-13-unified-call-records.sqlite.sql",
-            "agent_bot/resources/2026-10-13-agent-model-routing.sql",
-            "agent_bot/resources/2026-10-13-agent-model-routing.sqlite.sql",
-            "agent_bot/resources/2026-10-13-tool-call-payloads.sql",
-            "agent_bot/resources/2026-10-13-tool-call-payloads.sqlite.sql",
             "agent_bot/agent/model_routing.py",
             "agent_bot/admin/streaming.py",
             "agent_bot/resources/agent_bot_init.sql",
@@ -126,13 +88,6 @@ def check(path: Path) -> None:
             "agent_bot/database.py",
             "agent_bot/sqlite_database.py",
             "agent_bot/database_cli.py",
-            "agent_bot/resources/2026-10-13-chat-index-names.sql",
-            "agent_bot/resources/2026-10-13-dynamic-provider-mcp-credentials.sql",
-            "agent_bot/resources/agent_bot_ai_init.sql",
-            "agent_bot/resources/agent_bot_agent_init.sql",
-            "agent_bot/resources/agent_bot_media_init.sql",
-            "agent_bot/resources/2026-10-12-agentbot-schema-comments.sql",
-            "agent_bot/resources/2026-10-12-python-jobs-auto-speak.sql",
             "agent_bot/jobs/service.py",
             "agent_bot/jobs/store.py",
             "agent_bot/jobs/tools.py",
@@ -149,17 +104,14 @@ def check(path: Path) -> None:
             "agent_bot/napcat/supervisor.py",
             "agent_bot/napcat/node_entry.cjs",
             "agent_bot/napcat/webui.py",
-            "agent_bot/resources/sdxl_lightning_4step_api.json",
-            "agent_bot/resources/minimax_h3_r2v_upscale2x_api.json",
-            "agent_bot/resources/minimax_h3_r2v_ultrasharp1080p_api.json",
-            "agent_bot/resources/minimax_h3_r2v_ultrasharp720p_api.json",
-            "agent_bot/resources/h3_frame_upscale.py",
-            "agent_bot/resources/h3_temporal_consistency.py",
-            "agent_bot/resources/minimax_h3_video_guide.md",
+            "agent_bot/resources/template.json",
         }
         missing = required - set(names)
         if missing:
             raise ValueError(f"wheel resources missing: {sorted(missing)}")
+        unexpected_sql = {name for name in names if name.endswith(".sql")} - required
+        if unexpected_sql:
+            raise ValueError(f"wheel contains unregistered SQL: {sorted(unexpected_sql)}")
         if any(name.startswith("dispatch_chat/") for name in names):
             raise ValueError("wheel contains the retired dispatch_chat package")
         if not any(
@@ -188,14 +140,14 @@ def check(path: Path) -> None:
         statements = re.sub(r"--[^\n]*|'(?:''|[^'])*'", "", sql)
         if re.search(r"(?:^|;)\s*(ALTER|TRUNCATE|INSERT|UPDATE|DELETE)\b", statements, re.I):
             raise ValueError("unified initialization SQL contains migration statements")
-        agent_sql = archive.read("agent_bot/resources/agent_bot_agent_init.sql").decode("utf-8")
+        transition = archive.read("agent_bot/resources/script/mysql/v0.5.5.sql").decode("utf-8")
+        agent_sql = read_sql_section(transition, "agent_bot_agent_init")
         if re.search(r"\bDROP\b", agent_sql, flags=re.IGNORECASE):
             raise ValueError("agent initialization SQL contains destructive statements")
         for name in (
-            "agent_bot_media_init.sql", "2026-10-12-agentbot-schema-comments.sql",
-            "2026-10-12-python-jobs-auto-speak.sql",
+            "agent_bot_media_init", "agentbot-schema-comments", "python-jobs-auto-speak",
         ):
-            media_sql = archive.read(f"agent_bot/resources/{name}").decode("utf-8")
+            media_sql = read_sql_section(transition, name)
             if re.search(r"\b(DROP|TRUNCATE|DELETE\s+FROM)\b", media_sql, flags=re.IGNORECASE):
                 raise ValueError("media SQL contains destructive statements")
             if not re.search(r"COMMENT\s+'[^']*[\u4e00-\u9fff]", media_sql):

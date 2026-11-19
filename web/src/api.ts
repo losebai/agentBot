@@ -38,14 +38,14 @@ export class ApiClient {
   bots(signal?: AbortSignal) { return this.request<BotInfo[]>('bots', 'GET', undefined, signal); }
   /** 只读观察所属托管实例，不触发程序启动或重启。 */
   napcatStatus(signal?: AbortSignal) { return this.request<NapCatStatus>('napcat/status', 'GET', undefined, signal); }
-  /** QQ 插件只读取所属桌面能力，不接收可执行文件、端口或登录密钥。 */
+  /** 读取 QQ 配置与桌面扫码能力，不回填密钥。 */
   napcatPlugin(signal?: AbortSignal) {
     return this.request<{ available: boolean; plugin_enabled: boolean; status: NapCatStatus; webui_port?: number | null; accounts?: NapCatAccount[] | null; startup_revision?: string | null; websocket_token_read_only?: boolean; connection_read_only?: boolean }>('napcat/plugin', 'GET', undefined, signal);
   }
   /** 读取总管理中已登记的多 QQ 实例，查询不会启动进程。 */
   napcatAccounts(signal?: AbortSignal) { return this.request<NapCatAccount[]>('napcat/accounts', 'GET', undefined, signal); }
-  /** 新账号绑定独立密钥；省略密钥时由服务端生成，启动文件必须校验版本。 */
-  addNapcatAccount(account_id: string, name: string, startup_revision: string, websocket_token?: string, connection?: NapCatConnectionPatch) {
+  /** 外部 WS 不提交 QQ 号，由后端查询登录身份；扫码账号仍显式指定 QQ。 */
+  addNapcatAccount(account_id: string | undefined, name: string, startup_revision: string, websocket_token?: string, connection?: NapCatConnectionPatch) {
     return this.request<NapCatAccount>('napcat/accounts', 'POST', { account_id, name, startup_revision, websocket_token, ...connection });
   }
   /** 地址、协议与密钥绑定同一 QQ 保存，不能提交其他账号的未编辑值。 */

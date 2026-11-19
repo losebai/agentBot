@@ -12,6 +12,7 @@ from agent_bot.knowledge.contracts import KnowledgeCreate, KnowledgeSearchArgume
 from agent_bot.knowledge.errors import KnowledgeError
 from agent_bot.knowledge.store import KnowledgeStore
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 @pytest.fixture
@@ -98,10 +99,8 @@ async def test_numbered_pages_and_count_share_filters_without_counting_deleted(k
 def test_incremental_schema_matches_initialization_and_preserves_data(knowledge_database, tmp_path):
     """增量只补两张表，旧记忆不会被删除，新旧知识结构一致。"""
     root = Path(__file__).resolve().parents[2]
-    initial = (root / "sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8")
-    migration = (root / "sql/2026-10-14-tags-knowledge-memory.sqlite.sql").read_text(
-        encoding="utf-8"
-    )
+    initial = (root / "sql/agent_bot_init.sqlite.sql").read_text("utf-8")
+    migration = read_sql_file(root / "sql/script/sqlite/v0.5.5.sql#tags-knowledge-memory")
     with (
         sqlite3.connect(tmp_path / "old.db") as old,
         sqlite3.connect(knowledge_database.sqlite_path) as fresh,

@@ -267,15 +267,10 @@ class NapCatAccountManager:
                     "port": self._next_port(), "legacy": False,
                 }
         self.startup: StartupSettingsStore | None = None
-        # 只给升级前唯一的旧账号保留全局凭据；新建账号不能借用这个兼容入口。
-        self._legacy_account_id = (next(iter(self._accounts))
-                                   if len(self._accounts) == 1
-                                   and not config.onebot_v11_account_tokens
-                                   and not config.onebot_v11_accounts else None)
 
     @property
     def has_registered_accounts(self) -> bool:
-        """装配阶段只观察已读清单；无托管账号时保留旧外部单 QQ 接入方式。"""
+        """只观察已读账号清单，不构造任何连接。"""
         with self._lock:
             return bool(self._accounts)
 
@@ -284,32 +279,9 @@ class NapCatAccountManager:
         connection = self.connection_for_account(account_id)
         return connection.access_token if connection else None
 
-    def _legacy_connection(self, config: RuntimeConfig) -> OneBotAccountConnection:
-        """只有明确的旧单 QQ 可以迁移原连接，不能把全局地址复制给新增账号。"""
-        account_id = self._legacy_account_id
-        if account_id in config.onebot_v11_api_roots:
-            return OneBotAccountConnection(
-                mode="http", api_root=str(config.onebot_v11_api_roots[account_id]),
-                access_token=config.onebot_v11_access_token, http_secret=config.onebot_v11_secret,
-            )
-        if config.onebot_v11_ws_urls:
-            if len(config.onebot_v11_ws_urls) != 1:
-                raise ConfigurationError("旧版正向连接无法确定 QQ 归属，请按 QQ 配置独立地址。")
-            return OneBotAccountConnection(
-                mode="forward_ws", websocket_url=str(next(iter(config.onebot_v11_ws_urls))),
-                access_token=config.onebot_v11_access_token,
-            )
-        return OneBotAccountConnection(
-            websocket_url=default_account_ws_url(str(config.host), config.port, account_id),
-            access_token=config.onebot_v11_access_token,
-        )
-
     def active_connections(self) -> dict[str, OneBotAccountConnection]:
         """适配器和托管实例共享同一份启动账号连接，不读取待重启的文件值。"""
-        accounts = connections_for_config(self.config)
-        if self._legacy_account_id and self._legacy_account_id not in accounts:
-            accounts[self._legacy_account_id] = self._legacy_connection(self.config)
-        return accounts
+        return connections_for_config(self.config)
 
     def connection_for_account(self, account_id: str) -> OneBotAccountConnection | None:
         """根据 QQ 取活动连接；未知账号不借用任何其他账号的地址或 Token。"""
@@ -321,9 +293,7 @@ class NapCatAccountManager:
             return {"startup_revision": None, "websocket_token_read_only": True,
                     "connection_read_only": True}
         snapshot = self.startup.read()
-        read_only = not {"onebot_v11_accounts", "onebot_v11_account_tokens"}.issubset(
-            self.startup.editable_names,
-        )
+        read_only = "onebot_v11_accounts" not in self.startup.editable_names
         return {
             "startup_revision": snapshot.revision,
             "websocket_token_read_only": read_only,
@@ -331,7 +301,7 @@ class NapCatAccountManager:
         }
 
     def _saved_config(self) -> RuntimeConfig:
-        """组合启动文件与原运行快照，保留旧部署尚未迁移的动态接入字段。"""
+        """用启动文件中的配置校验待保存的账号变更。"""
         if self.startup is None:
             return self.config
         return RuntimeConfig.model_validate(
@@ -341,11 +311,7 @@ class NapCatAccountManager:
 
     def _configured_connections(self) -> dict[str, OneBotAccountConnection]:
         """卡片展示保存的地址与待重启状态，秘密始终不进入公开响应。"""
-        config = self._saved_config()
-        accounts = connections_for_config(config)
-        if self._legacy_account_id and self._legacy_account_id not in accounts:
-            accounts[self._legacy_account_id] = self._legacy_connection(config)
-        return accounts
+        return connections_for_config(self._saved_config())
 
     def _configured_tokens(self) -> dict[str, SecretStr]:
         """兼容内部凭据观察入口，权威来源已是完整的账号连接。"""
@@ -359,7 +325,7 @@ class NapCatAccountManager:
         """只合并目标 QQ 的已编辑字段；账号清单保存失败时回滚地址和秘密。"""
         if self.startup is None:
             raise StartupSettingsValidationError("当前入口不支持修改 QQ 连接配置。")
-        if "onebot_v11_account_tokens" not in self.startup.editable_names:
+        if "onebot_v11_accounts" not in self.startup.editable_names:
             raise StartupSettingsValidationError("账号配置由环境变量覆盖，不能通过文件修改。")
         snapshot = self.startup.read()
         if snapshot.revision != startup_revision:
@@ -370,8 +336,6 @@ class NapCatAccountManager:
                 | StaticConfig.model_validate(snapshot.values).model_dump(),
             )
             accounts = connections_for_config(baseline)
-            if self._legacy_account_id and self._legacy_account_id not in accounts:
-                accounts[self._legacy_account_id] = self._legacy_connection(baseline)
             previous = accounts.get(account_id)
             values = previous.model_dump() if previous else {
                 "mode": "reverse_ws",
@@ -387,9 +351,7 @@ class NapCatAccountManager:
                 values["api_root"] = None
                 values["http_secret"] = None
             if token is not None:
-                if (token == baseline.onebot_v11_access_token.get_secret_value()
-                        and account_id != self._legacy_account_id):
-                    raise ConfigurationError("每个 QQ 必须使用独立密钥，不能复用旧版全局 Token。")
+                # 旧全局 Token 已不参与鉴权；账号之间及会话密钥的隔离由配置模型校验。
                 values["access_token"] = SecretStr(token)
             accounts[account_id] = OneBotAccountConnection.model_validate(values)
             candidate = RuntimeConfig.model_validate(
@@ -515,7 +477,7 @@ class NapCatAccountManager:
     def update_account_profile(
         self, account_id: str, changes: dict, startup_revision: str,
     ) -> dict:
-        """原子保存卡片已编辑字段，扫码账号只允许本机正向 NapCat WS。"""
+        """保存正向 WS 卡片已编辑字段；只有托管扫码账号限制为本机监听地址。"""
         with self._lock:
             record = self._record(account_id)
             changes = dict(changes)
@@ -524,11 +486,12 @@ class NapCatAccountManager:
                 raise ConfigurationError("QQ 账号备注无效。")
             token = changes.pop("websocket_token", None)
             saved = self._configured_connections().get(account_id)
-            if saved is None or saved.mode != "forward_ws" or not record.get("scan_login"):
-                raise ConfigurationError("请先将此 QQ 准备为正向 WS 扫码账号。")
-            self._validate_scan_address(
-                account_id, changes.get("websocket_url", saved.websocket_url),
-            )
+            if saved is None or saved.mode != "forward_ws":
+                raise ConfigurationError("请先为此 QQ 配置正向 WS 连接。")
+            if record.get("scan_login"):
+                self._validate_scan_address(
+                    account_id, changes.get("websocket_url", saved.websocket_url),
+                )
             previous = dict(record)
             try:
                 with self._edit_connection(account_id, token or None, startup_revision, changes):
@@ -543,7 +506,7 @@ class NapCatAccountManager:
             return self._summary(record)
 
     def delete_account(self, account_id: str, startup_revision: str) -> None:
-        """事务删除账号和两种启动映射；只停止所属进程，保留聊天及本地资料。"""
+        """事务删除账号与启动连接；只停止所属进程，保留聊天及本地资料。"""
         with self._operations:
             self._record(account_id)
             if self.startup is None:
@@ -574,20 +537,15 @@ class NapCatAccountManager:
                     raise StartupSettingsConflictError("启动配置已被修改，请重新加载。")
                 baseline = self._saved_config()
                 accounts = connections_for_config(baseline)
-                if self._legacy_account_id and self._legacy_account_id not in accounts:
-                    accounts[self._legacy_account_id] = self._legacy_connection(baseline)
                 accounts.pop(account_id, None)
-                tokens = dict(baseline.onebot_v11_account_tokens)
-                tokens.pop(account_id, None)
                 candidate = RuntimeConfig.model_validate(baseline.model_dump() | {
-                    "onebot_v11_accounts": accounts, "onebot_v11_account_tokens": tokens,
+                    "onebot_v11_accounts": accounts,
                 })
                 plain = runtime_config_to_plain_values(candidate)
                 previous = dict(self._accounts)
                 try:
                     with self.startup.edit({
                         "onebot_v11_accounts": plain["onebot_v11_accounts"],
-                        "onebot_v11_account_tokens": plain["onebot_v11_account_tokens"],
                     }, expected_revision=startup_revision):
                         self._accounts.pop(account_id)
                         self._save_accounts()
@@ -599,8 +557,6 @@ class NapCatAccountManager:
                         raise ConfigurationError("QQ 账号删除未完成，请重试。") from exc
                     raise
                 self._instances.pop(account_id, None)
-                if self._legacy_account_id == account_id:
-                    self._legacy_account_id = None
 
     def relogin_account(self, account_id: str, backend_url: str) -> dict:
         """显式掉线重登先释放所属进程，再以扫码模式启动，不能复用旧快速登录。"""
@@ -843,17 +799,8 @@ class NapCatAccountManager:
         return self._instance(record).login(refresh=refresh)
 
     def start(self, backend_url: str, *, managed: bool = False) -> None:
-        """兼容旧单实例入口；没有清单时保留原目录作为待登录实例。"""
-        with self._lock:
-            account_id = next(iter(self._accounts), None)
-        if account_id is None:
-            instance = NapCatSupervisor(self.directory, self.config)
-            instance.on_status = self._publish_status
-            with self._lock:
-                self._instances["__legacy__"] = instance
-            instance.start(backend_url, managed=managed)
-            return
-        self.start_account(account_id, backend_url)
+        """拒绝未指定账号的启动意图，避免误启动其他 QQ。"""
+        raise ConfigurationError("请从 QQ 账号列表选择要启动的账号。")
 
     def snapshot(self) -> NapCatStatus:
         """聚合旧状态接口，任一账号运行即可表示托管服务可用。"""

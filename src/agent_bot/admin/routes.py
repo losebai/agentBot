@@ -86,7 +86,9 @@ def install_admin(app: FastAPI, store, runtime, admin: AdminConfig) -> None:
         supervisor = getattr(app.state, "napcat", None)
         return supervisor.snapshot() if supervisor is not None else NapCatStatus()
 
-    install_napcat_routes(router, napcat_snapshot)
+    install_napcat_routes(
+        router, napcat_snapshot, password_required=bool(admin.token.get_secret_value()),
+    )
     install_comfy_routes(router, runtime)
 
     @app.get("/api/v1/auth")

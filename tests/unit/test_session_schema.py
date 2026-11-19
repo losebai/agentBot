@@ -9,6 +9,7 @@ import pytest
 from agent_bot.memory_store import ChatMemorySchemaError
 from agent_bot.session_schema import SessionContextSchema
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -18,7 +19,7 @@ def after_nonebot_init():
 
 def _create_statement(path: str, table: str) -> str:
     """从已发布脚本提取指定建表语句，不手写另一套测试结构。"""
-    source = re.sub(r"--[^\n]*", "", Path(path).read_text("utf-8"))
+    source = re.sub(r"--[^\n]*", "", read_sql_file(Path(path)))
     found = re.search(
         rf"CREATE TABLE (?:IF NOT EXISTS )?{re.escape(table)}\s*\(.*?\)\s*(?:ENGINE[^;]*)?;",
         source,
@@ -89,9 +90,9 @@ def test_new_and_upgraded_sqlite_context_schemas_match(tmp_path):
         (
             "upgrade",
             [
-                "sql/legacy/session-context-v1.sqlite.sql",
-                "sql/2026-10-19-session-context.sqlite.sql",
-                "sql/2026-10-20-memory-lifecycle.sqlite.sql",
+                "sql/script/sqlite/v0.5.5.sql#session-context-v1",
+                "sql/script/sqlite/v0.5.5.sql#session-context",
+                "sql/script/sqlite/v0.5.5.sql#memory-lifecycle",
             ],
         ),
     ):
@@ -100,12 +101,12 @@ def test_new_and_upgraded_sqlite_context_schemas_match(tmp_path):
                 # 生命周期增量还升级事实表；复用合表迁移的真实最终DDL准备其依赖。
                 connection.execute(
                     _create_statement(
-                        "sql/2026-10-20-merge-tagged-memory.sqlite.sql",
+                        "sql/script/sqlite/v0.5.5.sql#merge-tagged-memory",
                         "chat_tagged_memory_merged",
                     ).replace("chat_tagged_memory_merged", "chat_tagged_memory", 1)
                 )
             for script in scripts:
-                connection.executescript(Path(script).read_text("utf-8"))
+                connection.executescript(read_sql_file(Path(script)))
             schemas.append(_sqlite_structure(connection))
             _assert_sqlite_context_constraints(connection)
     assert schemas[0] == schemas[1]
@@ -125,11 +126,13 @@ def test_new_and_upgraded_mysql_context_declarations_match():
 
     fresh_statement = _create_statement("sql/agent_bot_init.sql", "chat_session_context")
     upgraded_statement = _create_statement(
-        "sql/2026-10-19-session-context.sql", "chat_session_context"
+        "sql/script/mysql/v0.5.5.sql#session-context", "chat_session_context"
     )
     fresh = declarations(fresh_statement)
     upgraded = declarations(upgraded_statement)
-    latest = re.sub(r"--[^\n]*", "", Path("sql/2026-10-20-memory-lifecycle.sql").read_text("utf-8"))
+    latest = re.sub(r"--[^\n]*", "", read_sql_file(
+        Path("sql/script/mysql/v0.5.5.sql#memory-lifecycle"),
+    ))
     alteration = re.search(r"ALTER TABLE chat_session_context\s+ADD COLUMN (.*?);", latest, re.S)
     assert alteration is not None
     for item in re.split(r",\s*ADD COLUMN\s+", alteration[1]):
@@ -151,7 +154,7 @@ def test_context_schema_requires_session_primary_key(tmp_path):
     """只有字段但缺少会话唯一性不能安全合并并发消息，启动必须明确拒绝。"""
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "bad.db"))
     with sqlite3.connect(params.sqlite_path) as connection:
-        original = Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")
+        original = (Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
         connection.executescript(
             original.replace("session_id TEXT NOT NULL PRIMARY KEY,", "session_id TEXT NOT NULL,")
         )

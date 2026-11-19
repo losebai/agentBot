@@ -1,5 +1,5 @@
 import { CheckCircleFilled, DeleteOutlined, EditOutlined, ExportOutlined, PlusOutlined, QqOutlined, QrcodeOutlined, ReloadOutlined } from '@ant-design/icons';
-import { Alert, Button, Input, Modal, QRCode, Space, Spin, Tabs, Tag, Tooltip } from 'antd';
+import { Alert, Button, Input, Modal, QRCode, Radio, Space, Spin, Tabs, Tag, Tooltip } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { ApiClient, errorMessage } from '../api';
 import type { NapCatAccount, NapCatLogin, NapCatProfilePatch } from '../types';
@@ -110,7 +110,7 @@ export function NapCatPlugin({ api }: { api: ApiClient }) {
   if (Array.isArray(state?.accounts)) {
     return <section className="napcat-access napcat-multi-access" aria-label="QQ NapCat 接入">
       {error && <Alert type="error" showIcon message={error} />}
-      <MultiNapCatAccounts api={api} accounts={state.accounts} enabled={enabled}
+      <MultiNapCatAccounts api={api} accounts={state.accounts} enabled={state.plugin_enabled} scanAvailable={state.available}
         startupRevision={state.startup_revision} tokenReadOnly={(state.connection_read_only ?? state.websocket_token_read_only) !== false}
         onRefresh={() => setRevision(value => value + 1)} />
     </section>;
@@ -152,20 +152,24 @@ export function NapCatPlugin({ api }: { api: ApiClient }) {
   </section>;
 }
 
-/** 列表只展示方形账号卡片，新增账号的连接与独立密钥由后端生成。 */
-function MultiNapCatAccounts({ api, accounts, enabled, startupRevision, tokenReadOnly, onRefresh }: {
-  api: ApiClient; accounts: NapCatAccount[]; enabled: boolean; onRefresh: () => void;
+/** Web 可登记外部正向 WS；桌面另提供由后端分配连接的扫码入口。 */
+function MultiNapCatAccounts({ api, accounts, enabled, scanAvailable, startupRevision, tokenReadOnly, onRefresh }: {
+  api: ApiClient; accounts: NapCatAccount[]; enabled: boolean; scanAvailable: boolean; onRefresh: () => void;
   startupRevision?: string | null; tokenReadOnly: boolean;
 }) {
   const [accountId, setAccountId] = useState('');
   const [accountName, setAccountName] = useState('');
+  const [mode, setMode] = useState<'scan' | 'forward_ws'>(scanAvailable ? 'scan' : 'forward_ws');
+  const [address, setAddress] = useState('');
+  const [secret, setSecret] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [newLoginAccount, setNewLoginAccount] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(true);
   const canEdit = enabled && !tokenReadOnly && Boolean(startupRevision);
-  const validAccount = /^[1-9][0-9]{4,19}$/.test(accountId.trim());
+  const validAccount = mode === 'scan' ? scanAvailable && /^[1-9][0-9]{4,19}$/.test(accountId.trim())
+    : /^wss?:\/\/[^\s]+$/i.test(address.trim()) && secret.length >= 32;
 
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
 
@@ -173,15 +177,22 @@ function MultiNapCatAccounts({ api, accounts, enabled, startupRevision, tokenRea
   function closeAdd() {
     if (saving) return;
     setShowAdd(false); setAccountId(''); setAccountName(''); setError('');
+    setMode(scanAvailable ? 'scan' : 'forward_ws'); setAddress(''); setSecret('');
   }
 
-  /** 新增只提交 QQ 和备注，不允许页面为多个账号复用全局密钥。 */
+  /** WS 只提交连接信息，由后端读取真实 QQ；只有扫码账号新增后打开登录弹窗。 */
   async function addAccount() {
     if (saving || !canEdit || !validAccount) return;
     setSaving(true); setError('');
     try {
-      await api.addNapcatAccount(accountId.trim(), accountName.trim() || accountId.trim(), startupRevision!);
-      if (active.current) { setNewLoginAccount(accountId.trim()); setShowAdd(false); setAccountId(''); setAccountName(''); onRefresh(); }
+      if (mode === 'forward_ws') {
+        await api.addNapcatAccount(undefined, accountName.trim(), startupRevision!, secret,
+          { mode: 'forward_ws', websocket_url: address.trim() });
+      } else await api.addNapcatAccount(accountId.trim(), accountName.trim() || accountId.trim(), startupRevision!);
+      if (active.current) {
+        setNewLoginAccount(mode === 'scan' ? accountId.trim() : ''); setShowAdd(false); setAccountId(''); setAccountName('');
+        setMode(scanAvailable ? 'scan' : 'forward_ws'); setAddress(''); setSecret(''); onRefresh();
+      }
     } catch (failure) { if (active.current) { setError(errorMessage(failure)); onRefresh(); } }
     finally { if (active.current) setSaving(false); }
   }
@@ -192,35 +203,43 @@ function MultiNapCatAccounts({ api, accounts, enabled, startupRevision, tokenRea
       <Button size="small" type="primary" icon={<PlusOutlined aria-hidden />} disabled={!canEdit}
         onClick={() => setShowAdd(true)}>新增账号</Button>
     </div>
-    {!enabled && <Alert type="info" showIcon message="请在 Windows 桌面版启用 QQ 插件后使用扫码登录。" />}
+    {!enabled && <Alert type="info" showIcon message="请先启用 QQ 插件并重启后端，再配置账号连接。" />}
     {tokenReadOnly && <Alert type="info" showIcon message="当前启动配置只读，无法新增、编辑或删除 QQ 账号。" />}
     <Modal open={showAdd} title="新增 QQ 账号" footer={null} onCancel={closeAdd} width={420}
       closable={!saving} maskClosable={!saving} keyboard={!saving}>
       <div className="napcat-account-form">
-        <label>QQ 号码<Input aria-label="新增 QQ 号码" value={accountId} maxLength={20}
-          placeholder="输入要扫码登录的 QQ 号" onChange={event => setAccountId(event.target.value)} /></label>
+        {mode === 'scan' && <label>QQ 号码<Input aria-label="新增 QQ 号码" value={accountId} maxLength={20}
+          placeholder="输入要扫码登录的 QQ 号" onChange={event => setAccountId(event.target.value)} /></label>}
         <label>账号备注（可选）<Input aria-label="新增 QQ 备注" value={accountName} maxLength={100}
           placeholder="例如：工作号" onChange={event => setAccountName(event.target.value)} /></label>
-        <p>自动创建独立的 NapCat 正向 WS 地址和密钥，添加后直接显示登录二维码。机器人接入配置需通过“服务 → 重启后端”生效。</p>
+        {scanAvailable && <Radio.Group aria-label="账号接入方式" value={mode} onChange={event => setMode(event.target.value)}
+          options={[{ label: '扫码登录', value: 'scan' }, { label: 'WS 直接连接', value: 'forward_ws' }]} />}
+        {mode === 'forward_ws' ? <>
+          <label>正向 WebSocket 地址<Input aria-label="新增 WebSocket 地址" value={address} maxLength={2048}
+            placeholder="ws://127.0.0.1:3001/" onChange={event => setAddress(event.target.value)} /></label>
+          <label>WebSocket 密钥<Input.Password aria-label="新增 WebSocket 密钥" value={secret} maxLength={4096}
+            autoComplete="new-password" placeholder="至少 32 字符，与 QQ 客户端配置一致" onChange={event => setSecret(event.target.value)} /></label>
+          <p>填写已登录 QQ 客户端的正向 WS/WSS 地址和密钥，保存时自动获取 QQ 号码。连接配置保存后手动重启后端生效。</p>
+        </> : <p>自动创建独立的 NapCat 正向 WS 地址和密钥，添加后直接显示登录二维码。机器人接入配置需通过“服务 → 重启后端”生效。</p>}
         {error && <Alert type="error" showIcon message={error} />}
         <div className="napcat-dialog-actions"><Button onClick={closeAdd} disabled={saving}>取消</Button>
           <Button type="primary" disabled={!canEdit || !validAccount} loading={saving}
-            onClick={() => void addAccount()}>添加并扫码</Button></div>
+            onClick={() => void addAccount()}>{mode === 'scan' ? '添加并扫码' : '保存连接'}</Button></div>
       </div>
     </Modal>
     {!accounts.length && <div className="napcat-account-empty"><QqOutlined aria-hidden />
-      <strong>添加第一个 QQ 账号</strong><span>每个账号独立连接，使用对应的手机 QQ 扫码登录。</span></div>}
+      <strong>添加第一个 QQ 账号</strong><span>每个账号使用独立的连接地址和密钥。</span></div>}
     <div className="napcat-account-grid">
       {accounts.map(account => <AccountScanLogin key={account.account_id} api={api}
-        account={account} enabled={enabled} onRefresh={onRefresh} initialLogin={newLoginAccount === account.account_id}
+        account={account} enabled={enabled} scanAvailable={scanAvailable} onRefresh={onRefresh} initialLogin={newLoginAccount === account.account_id}
         canEdit={canEdit} startupRevision={startupRevision} />)}
     </div>
   </div>;
 }
 
 /** 账号轮询与卡片绑定；二维码和配置只在当前账号弹窗中展示。 */
-function AccountScanLogin({ api, account, enabled, onRefresh, canEdit, startupRevision, initialLogin = false }: {
-  api: ApiClient; account: NapCatAccount; enabled: boolean; onRefresh: () => void;
+function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, canEdit, startupRevision, initialLogin = false }: {
+  api: ApiClient; account: NapCatAccount; enabled: boolean; scanAvailable: boolean; onRefresh: () => void;
   canEdit: boolean; startupRevision?: string | null; initialLogin?: boolean;
 }) {
   const [login, setLogin] = useState<NapCatLogin>();
@@ -241,7 +260,8 @@ function AccountScanLogin({ api, account, enabled, onRefresh, canEdit, startupRe
   const reading = useRef<AbortController>();
   const pending = Boolean(account.connection_restart_required || account.websocket_token_restart_required);
   const supportsScan = Boolean(account.scan_login && account.connection_mode === 'forward_ws');
-  const ready = enabled && supportsScan && account.status.webui_ready;
+  const manual = account.connection_mode === 'forward_ws' && !account.scan_login;
+  const ready = enabled && scanAvailable && supportsScan && account.status.webui_ready;
   const running = account.status.state === 'starting' || account.status.state === 'running';
   const accountId = account.account_id;
 
@@ -334,9 +354,10 @@ function AccountScanLogin({ api, account, enabled, onRefresh, canEdit, startupRe
   const online = ready && login?.status === 'online';
   const offline = account.status.state === 'stopped' || account.status.state === 'failed'
     || (ready && Boolean(login && login.status !== 'online'));
-  const statusText = online ? '已登录' : login?.status === 'error' ? '登录失败' : !supportsScan ? '待配置'
+  const statusText = manual ? (pending ? '待重启' : '已配置') : online ? '已登录' : login?.status === 'error' ? '登录失败' : !supportsScan ? '待配置'
     : offline ? '待扫码登录' : running ? '连接中' : '未登录';
-  const unavailable = pending ? '可直接扫码登录。机器人接入配置已保存，使用“服务 → 重启后端”生效。'
+  const unavailable = manual ? (pending ? '连接配置已保存，请手动重启后端生效。' : '')
+    : pending ? (scanAvailable ? '可直接扫码登录。机器人接入配置已保存，使用“服务 → 重启后端”生效。' : '连接配置已保存，请手动重启后端生效。')
     : !supportsScan ? '点击“准备扫码登录”，将此账号切换为独立的 NapCat 正向 WS。' : '';
   const hint = login ? (login.message || loginLabels[login.status]) : !enabled ? '请在桌面版启用 QQ 插件'
     : !supportsScan ? '完成账号准备后显示二维码'
@@ -356,9 +377,9 @@ function AccountScanLogin({ api, account, enabled, onRefresh, canEdit, startupRe
         <QqOutlined aria-hidden /><span className="napcat-avatar-edit"><EditOutlined aria-hidden /></span>
       </button>
       <div className="napcat-account-identity"><strong title={account.name}>{account.name}</strong><span>{accountId}</span></div>
-      <div className="napcat-account-footer"><Button size="small" type="text" icon={<QrcodeOutlined aria-hidden />}
+      <div className="napcat-account-footer">{scanAvailable && !manual && <Button size="small" type="text" icon={<QrcodeOutlined aria-hidden />}
         disabled={!enabled || Boolean(busy)} onClick={showLogin}>
-        {online ? '登录状态' : scanLabel}</Button>
+        {online ? '登录状态' : scanLabel}</Button>}
         <Button type="text" size="small" icon={<EditOutlined aria-hidden />} aria-label={`编辑配置 ${accountId}`}
           onClick={() => showDialog('config')}>编辑</Button></div>
       {failure && <Tooltip title={failure}><span className="napcat-card-error">{failure}</span></Tooltip>}
@@ -371,7 +392,7 @@ function AccountScanLogin({ api, account, enabled, onRefresh, canEdit, startupRe
       <Tabs activeKey={tab} onChange={setTab} items={[
         { key: 'config', label: '账号配置', children: <div className="napcat-account-form">
           <div className="napcat-connection-badge"><span className="napcat-connection-dot" />NapCat 正向 WebSocket</div>
-          {!supportsScan ? <Button type="primary" disabled={!canEdit || pending} loading={busy === 'start'}
+          {!supportsScan && !manual ? <Button type="primary" disabled={!scanAvailable || !canEdit || pending} loading={busy === 'start'}
             onClick={() => void operate('start')}>准备扫码登录</Button> : <>
             <label>账号备注<Input aria-label={`${accountId} 账号备注`} value={name} maxLength={100} disabled={!canEdit || Boolean(busy)}
               onChange={event => setName(event.target.value)} /></label>
@@ -380,14 +401,14 @@ function AccountScanLogin({ api, account, enabled, onRefresh, canEdit, startupRe
             <label>OneBot WebSocket 密钥<Input.Password aria-label={`${accountId} WebSocket 密钥`} value={token}
               placeholder={account.websocket_token_is_set ? '已设置，留空保留' : '输入至少 32 字符的独立密钥'} autoComplete="new-password"
               disabled={!canEdit || Boolean(busy)} onChange={event => setToken(event.target.value)} /></label>
-            <p>地址和密钥仅属于此 QQ。连接配置保存后，使用“服务 → 重启后端”生效。</p>
+            <p>地址和密钥仅属于此 QQ。连接配置保存后，手动重启后端生效。</p>
             <div className="napcat-dialog-actions"><Button danger icon={<DeleteOutlined aria-hidden />} disabled={!canEdit || Boolean(busy)}
               onClick={() => setConfirmDelete(true)}>删除账号</Button>
               <Button type="primary" disabled={!canEdit || !hasChanges || !name.trim() || !address.trim() || Boolean(token && token.length < 32)}
                 loading={busy === 'save'} onClick={() => void operate('save')}>保存配置</Button></div>
           </>}
         </div> },
-        { key: 'login', label: '扫码登录', children: <div className="napcat-account-login" role="region" aria-label={`${accountId} QQ 扫码登录`}>
+        ...(scanAvailable && !manual ? [{ key: 'login', label: '扫码登录', children: <div className="napcat-account-login" role="region" aria-label={`${accountId} QQ 扫码登录`}>
           <div className="napcat-qr">
             {online ? <CheckCircleFilled className="napcat-online" />
               : ready && login?.qr_code_url ? <div role="img" aria-label={`${accountId} QQ 登录二维码`}>
@@ -406,15 +427,16 @@ function AccountScanLogin({ api, account, enabled, onRefresh, canEdit, startupRe
               onClick={() => void operate('relogin')}>重新扫码登录</Button>}
           </Space>
           <p>请使用 QQ {accountId} 扫码，并在手机上确认登录。</p>
-        </div> },
+        </div> }] : []),
       ]} />
     </Modal>
     <Modal open={confirmDelete} title={`删除 QQ ${accountId}？`} width={400}
       okText="确认删除" cancelText="取消" okButtonProps={{ danger: true, loading: busy === 'delete' }}
       cancelButtonProps={{ disabled: Boolean(busy) }} closable={!busy} maskClosable={!busy} keyboard={!busy}
       onCancel={() => { if (!busy) setConfirmDelete(false); }} onOk={() => void operate('delete')}>
-      <p>将停止此 QQ 的托管实例并移除账号及连接配置。聊天记录和本地资料保留；重新添加后需要扫码登录。</p>
-      <p>删除后请使用“服务 → 重启后端”使连接配置生效。</p>
+      <p>{manual ? '将移除此 QQ 的账号及连接配置，聊天记录和本地资料保留。'
+        : '将停止此 QQ 的托管实例并移除账号及连接配置。聊天记录和本地资料保留；重新添加后需要扫码登录。'}</p>
+      <p>删除后请手动重启后端使连接配置生效。</p>
       {actionError && <Alert type="error" showIcon message={actionError} />}
     </Modal>
   </>;

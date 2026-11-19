@@ -51,12 +51,13 @@ def sums(stage: Path) -> dict[str, str]:
 
 
 def prepare(root: Path, stage: Path, version: str) -> None:
-    """SQL 与迁移工具显式入包，Git 忽略不影响发布资源。"""
+    """发布初始化、升级和迁移工具，排除仅供本地保留的日期副本。"""
     guide = root / 'sql' / f'UPGRADE-{version}.md'
     if not guide.is_file():
         raise ValueError(f'Missing upgrade guide: {guide}')
     files = sorted(p for p in (root / 'sql').rglob('*')
-                   if p.is_file() and p.suffix in {'.sql', '.md'})
+                   if p.is_file() and p.suffix in {'.sql', '.md'}
+                   and not re.match(r'\d{4}-\d{2}-\d{2}', p.name))
     files += sorted((root / 'tools').glob('migrate_*.py'))
     archive = stage / f'taobot-{version}-sql.zip'
     with ZipFile(archive, 'w', ZIP_DEFLATED) as output:

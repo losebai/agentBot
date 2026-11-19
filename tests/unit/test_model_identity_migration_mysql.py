@@ -19,7 +19,7 @@ class MysqlDatabase:
         self.path = path
         self.events = []
         self.failure = None
-        source = Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8")
+        source = (Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
         source = source.replace("alias TEXT NULL", "alias TEXT NOT NULL")
         source = re.sub(
             r"CREATE UNIQUE INDEX IF NOT EXISTS uq_model_provider_upstream[^;]+;", "", source
@@ -192,7 +192,7 @@ def test_mysql_fresh_and_upgraded_identity_constraints_match(tmp_path, monkeypat
         "agent_bot.integrations.model_identity_migration.connect_database", database.connect
     )
     migrate_model_identity(DatabaseParams(backend="mysql", user="offline", password="offline"))
-    source = Path("sql/agent_bot_init.sql").read_text(encoding="utf-8")
+    source = (Path("sql/agent_bot_init.sql").read_text("utf-8"))
     definition = re.search(
         r"CREATE TABLE IF NOT EXISTS agent_bot_ai_model \(.*?\) ENGINE=.*?;", source, re.S
     ).group()

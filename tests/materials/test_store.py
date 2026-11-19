@@ -10,6 +10,7 @@ from agent_bot.materials.store import MaterialStore
 from agent_bot.media.contracts import MediaOwner
 from agent_bot.media.files import MediaFiles
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 
 @pytest.fixture
@@ -17,7 +18,7 @@ def material_database(tmp_path):
     """只初始化测试临时库，不使用部署连接。"""
     path = tmp_path / "materials.sqlite3"
     with sqlite3.connect(path) as db:
-        db.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+        db.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
     params = DatabaseParams(backend="sqlite", sqlite_path=str(path))
     pool = create_database_pool(params)
     yield params, pool
@@ -560,8 +561,8 @@ async def test_same_filename_with_different_urls_is_not_same_source(materials):
 
 def test_migration_effective_schema_matches_fresh_database(tmp_path):
     """实际执行增量，比较生效后的表、索引和外键，而不是只检查 SQL 文本。"""
-    full = Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8")
-    migration = Path("sql/2026-10-17-material-memory.sqlite.sql").read_text(encoding="utf-8")
+    full = (Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8"))
+    migration = read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#material-memory"))
     fresh = sqlite3.connect(tmp_path / "fresh.db")
     upgraded = sqlite3.connect(tmp_path / "upgraded.db")
     try:
@@ -573,9 +574,9 @@ def test_migration_effective_schema_matches_fresh_database(tmp_path):
         upgraded.executescript(migration)
         upgraded.execute("CREATE TABLE chat_memory_scope (scope_id TEXT PRIMARY KEY,scope TEXT)")
         upgraded.execute("CREATE TABLE chat_memory_tag (memory_id INTEGER,tag TEXT)")
-        upgraded.executescript(Path(
-            "sql/2026-10-20-retire-legacy-tagged-memory.sqlite.sql"
-        ).read_text(encoding="utf-8"))
+        upgraded.executescript(read_sql_file(Path(
+            "sql/script/sqlite/v0.5.5.sql#retire-legacy-tagged-memory"
+        )))
         for table in ("chat_material", "chat_material_source"):
             for pragma in ("table_info", "index_list", "foreign_key_list"):
                 assert fresh.execute(f"PRAGMA {pragma}({table})").fetchall() == (

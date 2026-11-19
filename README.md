@@ -328,7 +328,7 @@ uv run python -c "import secrets; print(secrets.token_urlsafe(48))"
 | --- | --- | --- |
 | 静态引导 | 数据库类型与连接、Redis、管理员凭据、媒体目录 | `.env`／环境变量；页面提供且允许编辑的字段可保存到启动文件，修改后手动重启 |
 | 静态机器人与资源 | 驱动、监听地址、OneBot 签名密钥、会话密钥、命令匹配、MCP 挂载、目录、连接池、固定队列参数 | `.env`／环境变量；存在启动文件且无环境覆盖时可在页面保存，手动重启生效 |
-| OneBot Token | `ONEBOT_V11_ACCESS_TOKEN` | `.env`／环境变量；存在启动文件且无环境覆盖时，QQ 分类可保存到启动文件，手动重启后端生效 |
+| OneBot 账号连接 | `ONEBOT_V11_ACCOUNTS` | `.env`／环境变量；每个 QQ 单独配置协议、地址和 Token，手动重启后端生效 |
 | OneBot 接入地址 | 正向 WebSocket 地址、HTTP API 根地址 | 所选数据库，管理页面可修改，重启适配器连接后生效 |
 | 运行行为 | 机器人名称、模型选择、提示词、访问名单、业务开关、生成参数、历史与记忆策略、任务及自动发言行为 | 所选数据库，管理页面或离线命令保存后热刷新 |
 | 供应商／MCP 目录 | 每条记录独立的 URL、协议、密钥和工具权限 | 所选数据库，管理页面录入，新请求使用最新配置 |
@@ -348,7 +348,7 @@ uv run taobot database init
 两种脚本分别为 [MySQL 初始化](sql/agent_bot_init.sql) 和 [SQLite 初始化](sql/agent_bot_init.sqlite.sql)。重复初始化保留数据，不插入配置或模型，也不修正已有不兼容结构。已有部署启动前按版本清单自动升级适用业务表，失败停止启动；本地队列库由独立的 [队列初始化脚本](sql/agent_bot_queue_init.sqlite.sql) 创建。
 
 本地队列脚本也可作为既有 SQLite 库的独立增量执行；MySQL 结构基线对应
-[队列表增量](sql/2026-10-13-local-queue.sql)。队列运行仍使用独立 SQLite 文件或显式 Redis，
+[队列表增量](sql/script/mysql/v0.5.5.sql#local-queue)。队列运行仍使用独立 SQLite 文件或显式 Redis，
 不会迁移原 Redis 中的任务，也不会使用业务 MySQL 中的同名结构处理任务。
 
 ### 4. 初始化运行配置与迁移旧配置
@@ -372,7 +372,7 @@ uv run taobot settings export-static .env.static-export
 
 静态 OneBot Token 或会话密钥缺失、无效时启动明确失败，不会从数据库回填。已有 `.env`／环境变量中的 Token 继续作为启动配置使用；修改后重启服务。管理员密码可选，非空时须满足上述格式要求。运行配置缺失或数据库结构不匹配时按错误提示初始化或升级；SQLite 错误需检查文件路径、目录权限与结构，MySQL 错误需检查服务、账户与数据库。错误不回显配置值或驱动原文。
 
-切换 `CHAT_DB_BACKEND` 只选择另一份独立数据库，不迁移业务数据；本次不提供 MySQL／SQLite 数据互迁。旧 MySQL 库从 `dispatch_chat_*` 改名后若缺少当前索引，执行 `sql/2026-10-13-chat-index-names.sql` 原位升级，保留历史记录。
+切换 `CHAT_DB_BACKEND` 只选择另一份独立数据库，不迁移业务数据；本次不提供 MySQL／SQLite 数据互迁。旧 MySQL 库从 `dispatch_chat_*` 改名后若缺少当前索引，执行 `sql/script/mysql/v0.5.5.sql#chat-index-names` 原位升级，保留历史记录。
 
 ### 5. 启动服务并连接 QQ
 
@@ -384,13 +384,17 @@ uv run taobot
 
 默认管理地址为 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)，设置管理员密码时输入密码登录，密码留空时直接进入工作台。密码只保留在本次页面内存，退出或刷新后重新判断登录模式。实际监听地址由静态启动配置 `HOST`、`PORT` 决定。
 
-使用正向 WebSocket 时，在管理页面的“插件管理 → QQ 配置”中保存 `onebot_v11_ws_urls`，例如 `["ws://10.0.8.6:3001/"]`；启动时从数据库读取，旧 `.env` 中的空地址不会覆盖数据库。`onebot_v11_api_roots` 同样保存在数据库。地址修改后需重启适配器连接，页面会显示重启提示。静态 `DRIVER` 使用 `~fastapi+~websockets`（新默认值），NapCat Access Token 与 `.env`／环境变量中的 `ONEBOT_V11_ACCESS_TOKEN` 一致。
+QQ 连接按账号保存在启动配置 `ONEBOT_V11_ACCOUNTS`。桌面托管在“插件管理 → QQ 配置”新增账号，由程序分配本机正向 WebSocket 地址和独立 Token。外部 NapCat 则在启动配置中用 QQ 号作为键，每个账号填写 `mode`、连接地址和至少 32 字符的独立 `access_token`：
 
-OneBot Token 在网页“插件管理 → QQ 配置”中不回显；存在启动文件且未被环境变量覆盖时，可填写新 Token 并与其他运行草稿一起保存。管理 API 允许保存页面提供且严格授权的静态启动字段，值仍保存在 `.env`／启动文件中，不写入运行配置数据库；未编辑的字段和密钥保留。保存使用启动文件版本防止覆盖外部修改；静态密钥留空保留原值，可空密钥需明确点击“清除此密钥”才会清除。静态修改保存后保持当前连接与数据库后端，页面提示需要重启；手动使用已有桌面“服务 → 重启后端”应用新配置，并同步更新 NapCat Access Token。“插件管理 → QQ 配置”可启动本窗口所属 NapCat 并打开登录页；不提供其他进程控制。环境变量覆盖或缺少启动文件时相应字段只读；写入权限不足会明确报错，需修正实际启动环境或文件权限后再保存。
+- `forward_ws`：`websocket_url` 指向该 QQ 的 NapCat WebSocket 服务。驱动需包含 `~websockets`。
+- `reverse_ws`：`websocket_url` 使用 `ws://127.0.0.1:8080/onebot/v11/accounts/<QQ>/ws`，并在 NapCat 配置同一地址和该 QQ 的 Token。跨机器连接时填写 taobot 的可达地址。
+- `http`：`api_root` 指向该 QQ 的 HTTP API。上报发送至 `/onebot/v11/accounts/<QQ>/http`，使用 `Authorization: Bearer <该账号的 Token>`；可通过 `http_secret` 同时启用签名验证。驱动需包含 `~httpx`。
+
+未配置账号时，页面可以继续使用，服务不开放 OneBot 入站路由。账号地址或密钥保存后手动重启后端生效。不要同时运行两个连接同一机器人和队列前缀的实例。
+
+OneBot 账号 Token 在“插件管理 → QQ 配置”的账号卡片内编辑，页面不回显密钥，留空保留。存在可写启动文件且未被环境变量覆盖时，管理 API 使用启动文件版本保存实际编辑的字段，防止覆盖外部修改。保存后使用桌面“服务 → 重启后端”应用新配置；使用外部 NapCat 时也要同步更新对应账号的 Token。环境变量覆盖或缺少启动文件时，相应字段只读。
 
 `CHAT_SESSION_SECRET` 用于生成会话 ID 与标签记忆身份摘要。修改并重启后会使用新的会话与身份命名空间；旧历史和记忆数据保留，但不再匹配原会话身份。供应商和 MCP 密钥不受影响。修改数据库类型或连接也只会在重启后选择新后端，不迁移已有数据。
-
-使用反向 WebSocket 时，在 NapCat 配置地址 `ws://127.0.0.1:8080/onebot/v11/ws`，跨机器连接时改用 taobot 所在主机地址。不要同时运行两个连接同一机器人和队列前缀的实例。
 
 ## 管理界面与运行配置
 
@@ -451,7 +455,7 @@ QQ 支持主动发送文件工具 `file_send`：在 Agent 的允许工具中勾�
 
 统一调用记录的 `create_time` 使用北京时间（UTC+8），与旧系统历史记录保持一致；普通调用的原始 UTC 微秒保存在同表 `created_at_utc`，Agent 执行及自动发言决策表的 `created_at` 继续使用 UTC。`uv run taobot records repair-times` 按仍存在的源表校正统一归档时间，不会猜测已退出来源的时间或重复加八小时。校正后刷新记录并回到第一页，原分页游标应丢弃。
 
-普通调用已停止双写 `agent_bot_ai_session`，旧普通列表和详情接口直接读取统一归档，并保留原 UTC 微秒、完整长正文、用量和失败代码。已有部署先备份，执行一次 `sql/2026-10-20-merge-ai-sessions.sql`（MySQL）或对应 `.sqlite.sql`，再运行 `uv run --no-sync taobot records merge-ai-sessions`。合并按原来源及执行 ID 去重，补录缺失记录；已有记录逐字段校验后只补原始 UTC 时间，不改 ID、请求快照和指令分类；冲突明确失败，重跑不重复写入。所有旧后台停用并完成新版启动、全字段及备份校验后，显式执行 `sql/2026-10-20-retire-ai-session.sql` 或对应 SQLite 脚本删除旧普通表。普通启动不回放这些历史转换或执行旧表清理，新库初始化不再创建旧普通表，其结构归档在 `sql/legacy/ai-session-v1.*`。
+普通调用已停止双写 `agent_bot_ai_session`，旧普通列表和详情接口直接读取统一归档，并保留原 UTC 微秒、完整长正文、用量和失败代码。已有部署先备份，执行一次 `sql/script/mysql/v0.5.5.sql#merge-ai-sessions`（MySQL）或对应 `.sqlite.sql`，再运行 `uv run --no-sync taobot records merge-ai-sessions`。合并按原来源及执行 ID 去重，补录缺失记录；已有记录逐字段校验后只补原始 UTC 时间，不改 ID、请求快照和指令分类；冲突明确失败，重跑不重复写入。所有旧后台停用并完成新版启动、全字段及备份校验后，显式执行 `sql/script/mysql/v0.5.5.sql#retire-ai-session` 或对应 SQLite 脚本删除旧普通表。普通启动不回放这些历史转换或执行旧表清理，新库初始化不再创建旧普通表，其结构归档在 `sql/script/mysql/v0.5.5.sql#ai-session-v1（SQLite 使用同名 sqlite 目录片段）`。
 
 ## 配置模型与对话
 
@@ -511,15 +515,15 @@ MySQL 的回执字段仍为 `MEDIUMTEXT`；JSON 路径更新减少客户端传�
 
 QQ 当前上下文统一保存在 `chat_session_context`，每个 `session_id` 一行，不设置过期时间或按会话数自动淘汰。接收消息先登记，只有平台确认发送的回复、通知及素材引用进入助手消息；同一 session 的并发追加在短事务中合并，按消息 UTC 时间及稳定序号排序，不因普通消息版本竞争拒绝更新。超过近期窗口后按配置压缩或裁切旧消息，显式重置才清空当前上下文并切换代际。旧 `chat_history_ttl_seconds` 配置不再展示或生效。
 
-已有部署先停止服务并备份，执行 `sql/2026-10-19-session-context.sql`（MySQL）或 `sql/2026-10-19-session-context.sqlite.sql`（SQLite），再运行 `uv run python tools/migrate_session_context.py --dry-run` 核对来源数量，去掉 `--dry-run` 导入后手动重启。迁移读取旧会话、轮次及存在的出站表，保留摘要、实际分段和待确认发送身份；已有新上下文不会被覆盖，旧表和旧数据不会被删除。缺少旧 `chat_sent_message` 的部署也可直接迁移，无需先补建旧表。新库仅执行当前统一初始化脚本，不再创建旧 `chat_memory_session`、`chat_memory_turn`、`chat_memory_receipt` 或 `chat_sent_message`；其结构归档在 `sql/legacy/session-context-v1.*`。队列入队回执仍独立负责防止任务重复入队，长期标签记忆及群背景保持独立权限和检索行为。
+已有部署先停止服务并备份，执行 `sql/script/mysql/v0.5.5.sql#session-context`（MySQL）或 `sql/script/sqlite/v0.5.5.sql#session-context`（SQLite），再运行 `uv run python tools/migrate_session_context.py --dry-run` 核对来源数量，去掉 `--dry-run` 导入后手动重启。迁移读取旧会话、轮次及存在的出站表，保留摘要、实际分段和待确认发送身份；已有新上下文不会被覆盖，旧表和旧数据不会被删除。缺少旧 `chat_sent_message` 的部署也可直接迁移，无需先补建旧表。新库仅执行当前统一初始化脚本，不再创建旧 `chat_memory_session`、`chat_memory_turn`、`chat_memory_receipt` 或 `chat_sent_message`；其结构归档在 `sql/script/mysql/v0.5.5.sql#session-context-v1（SQLite 使用同名 sqlite 目录片段）`。队列入队回执仍独立负责防止任务重复入队，长期标签记忆及群背景保持独立权限和检索行为。
 
-确认所有实例已停用旧代码、当前上下文和请求及投递身份均已迁入新表，且旧原文已由调用记录或完整备份保留后，可显式执行 `sql/2026-10-20-retire-legacy-session-context.sql`（MySQL）或对应 `.sqlite.sql`，永久删除上述四张旧会话表。清理前备份旧表与新表；脚本只检查新表存在，不代替迁移、覆盖校验和备份。旧服务仍在运行时禁止清理。长期记忆、调用记录和队列回执不在此次删除范围内。
+确认所有实例已停用旧代码、当前上下文和请求及投递身份均已迁入新表，且旧原文已由调用记录或完整备份保留后，可显式执行 `sql/script/mysql/v0.5.5.sql#retire-legacy-session-context`（MySQL）或对应 `.sqlite.sql`，永久删除上述四张旧会话表。清理前备份旧表与新表；脚本只检查新表存在，不代替迁移、覆盖校验和备份。旧服务仍在运行时禁止清理。长期记忆、调用记录和队列回执不在此次删除范围内。
 
 长期标签记忆统一保存在 `chat_tagged_memory`，每条事实保留原 ID、匿名 `scope_id`、稳定键、原文、删除墓碑和时间；`scope`、`tags_json`、`material_ids_json` 内嵌授权类型、标签与素材 ID，取代 `chat_memory_scope`、`chat_memory_tag`、`chat_memory_material`。同范围写入先取得事务外命名锁，提交或回滚后释放；SQLite 用短写事务串行合并。用户、群和机器人权限及素材原件的会话校验保持有效。
 
-已有部署停止旧服务并完整备份后，执行 `uv run --no-sync python tools/migrate_tagged_memory.py`，再加 `--verify-only` 逐字段核对。工具自行完成 MySQL 增量或 SQLite 受控事务重建，保留 ID、自增序列、原文、墓碑、时间及全部关联；已有空作用域、孤儿或不一致时明确失败，保留来源供处理。确认代码已切换且完整备份可用后，可执行工具的 `--retire-legacy` 或对应 `sql/2026-10-20-retire-legacy-tagged-memory.*` 清理三张旧关联表。迁移和退役均须在无并发业务写入的维护窗口执行；新库仅运行统一初始化即可获得单表结构。
+已有部署停止旧服务并完整备份后，执行 `uv run --no-sync python tools/migrate_tagged_memory.py`，再加 `--verify-only` 逐字段核对。工具自行完成 MySQL 增量或 SQLite 受控事务重建，保留 ID、自增序列、原文、墓碑、时间及全部关联；已有空作用域、孤儿或不一致时明确失败，保留来源供处理。确认代码已切换且完整备份可用后，可执行工具的 `--retire-legacy` 或对应 `sql/script/mysql/v0.5.5.sql#retire-legacy-tagged-memory（SQLite 使用同名 sqlite 目录片段）` 清理三张旧关联表。迁移和退役均须在无并发业务写入的维护窗口执行；新库仅运行统一初始化即可获得单表结构。
 
-既有库先执行 `sql/2026-10-13-dynamic-provider-mcp-credentials.sql`，只增加字段并保留旧表和数据。旧环境变量引用需要在页面重新录入密钥；不会自动导入 `.env`。新库直接使用统一初始化脚本。
+既有库先执行 `sql/script/mysql/v0.5.5.sql#dynamic-provider-mcp-credentials`，只增加字段并保留旧表和数据。旧环境变量引用需要在页面重新录入密钥；不会自动导入 `.env`。新库直接使用统一初始化脚本。
 
 模型服务需支持所选协议和生成参数。不支持的参数会明确报错，不会更换参数后重试。“LLM设置”的 `chat_llm_reasoning_effort` 提供可选推理强度：留空使用模型默认，也可选择 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`；OpenAI Chat Completions、Responses 和 Ollama 按各自协议透传。记忆压缩请求固定使用 `none`，避免摘要任务额外消耗推理预算。
 
@@ -543,7 +547,7 @@ QQ Agent 已授权并启用 `material_get` 时，MCP 实际返回的图片会登
 
 错误转发默认关闭，选择备用模型后才开启。主模型配置或上游调用失败时，备用每请求最多接管一次，只继续失败的模型轮次，保留已完成的工具结果，不重复执行工作流。原任务的备用遇到 `AI_RESPONSE_INVALID` 或 `AGENT_MODEL_RESPONSE_INVALID` 时，在原总期限内最多额外重问一次；保留当前消息、工具回执、已有备用私有延续和收尾权限，不重启执行图，也不把失败草稿当作历史。此额度由整个请求共享，不随模型轮次重置；已有伪调用或素材占位符专用纠错不会再叠加这次重试。备用与本次实际使用的模型相同时跳过转发，避免向同一个模型自我兜底。带图请求的备用也需支持图片理解；跨模型接管移除旧供应商私有延续，不丢弃输入图片。权限拒绝、工具执行错误、取消和请求总超时不会触发转发或新增格式重试；重试仍失败时返回实际错误。执行记录的 warning 步骤保存原错误码及转交模型，新增格式重试标记为 `AGENT_MODEL_RESPONSE_RETRIED`；后续请求重新从主路由开始。
 
-既有数据库升级此功能需在新版本启动前执行一次 `sql/2026-10-13-agent-model-routing.sql`（MySQL）或 `sql/2026-10-13-agent-model-routing.sqlite.sql`（SQLite）。脚本仅新增两个可空模型引用，原聊天模型绑定和数据保留；新库直接执行对应 `agent_bot_init` 初始化脚本。普通启动仅自动执行已登记且适用的版本增量；本段所列历史转换仍先核对原版本起点。升级并由运维重启一次后，在管理页修改这些模型路由对新请求即时生效。
+既有数据库升级此功能需在新版本启动前执行一次 `sql/script/mysql/v0.5.5.sql#agent-model-routing`（MySQL）或 `sql/script/sqlite/v0.5.5.sql#agent-model-routing`（SQLite）。脚本仅新增两个可空模型引用，原聊天模型绑定和数据保留；新库直接执行对应 `agent_bot_init` 初始化脚本。普通启动仅自动执行已登记且适用的版本增量；本段所列历史转换仍先核对原版本起点。升级并由运维重启一次后，在管理页修改这些模型路由对新请求即时生效。
 
 QQ 专属工具包括标签记忆、永劫无间查询和群成员提及；工作流与语音生成分别由 Comfy 和 GPT-SoVITS 插件提供，QQ 和管理端均可按授权调用。内置网页工具仅保留 `read_url`。网页搜索使用单独关联并授权的 MCP 服务及其原生工具。QQ 本地工具链需要启用 `chat_mcp_enabled`，通过会话短期令牌校验权限。旧 NoneBot 直载入口不自行创建语音资源；需要语音时使用统一宿主并显式启用 `gpt_sovits` 插件。
 
@@ -565,7 +569,7 @@ Job 默认关闭，启用后作为 QQ 专属工具执行。管理 Agent 不接�
 
 “调用记录 → 查看详情”直接展示原生 Agent 每次工具调用的入参和返回值，按调用 ID 配对，保留调用轮次、状态、耗时和附件元数据。“Agent 执行详情”同样提供此视图。入参和返回值保存前递归清除凭据，JSON 工具正文格式化展示；媒体二进制及模型私有延续不进入步骤记录。工具取消或异常而没有返回时保留入参、稳定错误码与结果未知状态，不自动重执行。历史未保存的负载显示“未保存入参／未记录返回值”，无法补回。
 
-既有库需在新版本启动前执行一次 `sql/2026-10-13-tool-call-payloads.sql`（MySQL）或 `sql/2026-10-13-tool-call-payloads.sqlite.sql`（SQLite）。增量只添加工具步骤的可空 JSON 字段，不改写历史记录；新库初始化脚本已包含完整结构。此变更加载后，新工具调用即开始保存负载，服务启动时会按版本清单自动升级适用数据库结构。
+既有库需在新版本启动前执行一次 `sql/script/mysql/v0.5.5.sql#tool-call-payloads`（MySQL）或 `sql/script/sqlite/v0.5.5.sql#tool-call-payloads`（SQLite）。增量只添加工具步骤的可空 JSON 字段，不改写历史记录；新库初始化脚本已包含完整结构。此变更加载后，新工具调用即开始保存负载，服务启动时会按版本清单自动升级适用数据库结构。
 
 ## 配置图片和音频
 
@@ -596,8 +600,6 @@ Qwen Image 2.1 图生图和固定参考工作流支持最多 16 张连续编号�
 
 “同步配置目录”读取机器人服务所在机器当前生效的 `CHAT_LOCAL_WORKFLOW_DIRECTORY`，不会自动从远程 ComfyUI 拉取工作流。修改该启动目录后需要重启服务；未配置目录时仍可直接导入 JSON。同步新增记录或更新已有技术内容，保留管理员维护的名称、说明、附加提示词和启用状态，也不会删除目录中已移除文件对应的数据库记录。工作流存入当前选定的 MySQL 或 SQLite，后续绘图任务读取最新记录。
 
-H3 图生视频优先导入 [`minimax_h3_r2v_upscale2x_api.json`](src/resources/minimax_h3_r2v_upscale2x_api.json)，或同步受支持的平铺 H3 画布。导入后明确启用，并在目标 Agent 中授权 `local_workflow_list` 和 `local_workflow_generate_video`；不会自动给已有 Agent 添加权限，也不能把视频设为默认生图工作流。视频工具提供 `duration_seconds` 参数，按用户要求选择 5—15 秒，未指定时为 8 秒；程序会把时长向上对齐到 H3 的 `17n+5` 帧网格，并同步修改主采样与高清细化节点。该模板使用量化 `ref2va` 16G 底座和 4 步 Turbo LoRA，先输出 448×800，经视频潜变量 3D 学习型 2 倍放大到 896×1600，再做一步低降噪快速细化并保留首次采样音轨；test 的 8 GB 显卡使用 `fp8_e4m3fn` 加载量化底座。`minimax_h3_image_to_video_api.json` 是可选的 720×1280 RAFT 逐帧后处理模板，实测时序和速度不如两倍模板，导入时应保持停用。ComfyUI 需安装对应的潜空间放大节点和模型；RAFT 模板另需 `h3_frame_upscale.py`、`h3_temporal_consistency.py` 及本地模型。视频保存在媒体目录，QQ 后台任务和发送重试只持有附件引用；管理端支持认证播放和下载。视频上限为 100 MiB，图片仍为 10 MiB。长耗时设备需要显式调整 Comfy、管理端或队列预算，详见 [H3 部署说明](src/resources/minimax_h3_video_guide.md)。
-
 QQ 绘图任务允许持久化排队：当前绘图名额用满或队列正在恢复时，后续请求仍可保存到所选 SQLite 或 Redis 队列，等待空闲名额后执行。`chat_queue_media_workers` 只限制同时执行数量，队列容量、取消和任务有效期仍按原规则执行；普通聊天并发满额仍立即拒绝。
 
 QQ 发送遇到 WebSocket 异常断连时，按现有次数和期限限制重试，已保存的图片结果直接复用。工作流发送日志保留协议关闭码，便于区分断连原因。管理页“机器人配置 → 基础设置 → 队列维护”可查看普通对话和绘图死信数量，并一键清除当前服务的死信记录；清除不重投任务，也不删除待处理任务、已生成图片、聊天历史或记忆。
@@ -617,7 +619,7 @@ uv run taobot workflows list
 
 ## Python Job 与自动发言
 
-已有数据库先手动执行 [Job 与决策增量 SQL](sql/2026-10-12-python-jobs-auto-speak.sql)，增加 `agent_bot_job_owner`、`agent_bot_job`、`agent_bot_auto_speak_decision` 三张表。新库直接使用统一脚本。当前启动版本清单不回放这些更早历史结构，也不会复制旧 Java 待执行任务；切换前应处理旧任务，避免两套服务重复投递。
+已有数据库先手动执行 [Job 与决策增量 SQL](sql/script/mysql/v0.5.5.sql#python-jobs-auto-speak)，增加 `agent_bot_job_owner`、`agent_bot_job`、`agent_bot_auto_speak_decision` 三张表。新库直接使用统一脚本。当前启动版本清单不回放这些更早历史结构，也不会复制旧 Java 待执行任务；切换前应处理旧任务，避免两套服务重复投递。
 
 在“机器人配置”启用 `chat_mcp_enabled` 和 `chat_job_enabled`；前者的挂载变更需要重启。若 QQ 使用 Agent 预设，还须在其工具列表中授权 `job`。模型可以创建、查询、列出和取消当前发起人的一次性或周期任务；每条请求最多创建一项，每人每会话最多 50 项活动任务，周期按一项计数，延时范围为 1 秒至 365 天。绝对时间必须带时区。
 
@@ -660,7 +662,7 @@ Job 到期重新进入创建时绑定的 Agent 执行入口，使用 Agent 的�
 关闭 `chat_job_enabled` 可暂停新任务执行、结果拉取和后续分段发送；独立 worker 每轮读取数据库开关。
 已在途的模型调用允许结束并保存结果；新 Agent 任务的后续工具调用会重新核对开关，已开始的副作用和外部发送不能撤回。
 暂停中的发送进度和正文保留到确认，恢复开关或重启后从未发送的分段继续。
-已有库由启动版本清单执行 `job-recovery.sql` / `job-recovery.sqlite.sql`，增加执行租约审计表。
+已有库由启动版本清单执行 `sql/mysql/v0.6.2.sql#job-recovery` / `sql/sqlite/v0.6.2.sql#job-recovery`，增加执行租约审计表。
 升级前停止使用旧执行逻辑的所有实例并备份；详见[第一阶段交付与后续差距](docs/persistent-agent-phase-one.md)。
 
 长期标签记忆已有版本、来源证据、精确去重、冲突分支和人工预览清理。QQ 插件的后台整理循环每小时最多处理 500 条已到期事实，按作用域串行更新状态并写入版本历史；不调用模型、不删除正文，人工并发修订会被重新核对后保留。
@@ -804,7 +806,7 @@ Agent、主模型或供应商版本变化时，先重新保存宿主策略，再
 不修改已发布迁移脚本或数据库表结构。
 
 
-角色人物图：在角色页面选择 PNG、JPG 或 WebP（最大 5 MB），点击“保存 Agent”后，图片与角色资料在同一事务中持久保存。图片存于当前业务数据库的 `agent_bot_agent_portrait` 表，不放入临时附件目录，不随媒体过期清理；重新打开页面或重启服务后仍可加载。备份业务数据库即可同时备份人物图，删除角色时图片级联删除。仅选择图片但未保存的预览不会持久化；旧版仅存在浏览器内存的图片需重新选择并保存。已有数据库由启动升级器按登记清单自动执行 `agent-portrait.sql` 或 `agent-portrait.sqlite.sql`，包括已标记 0.6.3 但尚未执行此补充迁移的部署。
+角色人物图：在角色页面选择 PNG、JPG 或 WebP（最大 5 MB），点击“保存 Agent”后，图片与角色资料在同一事务中持久保存。图片存于当前业务数据库的 `agent_bot_agent_portrait` 表，不放入临时附件目录，不随媒体过期清理；重新打开页面或重启服务后仍可加载。备份业务数据库即可同时备份人物图，删除角色时图片级联删除。仅选择图片但未保存的预览不会持久化；旧版仅存在浏览器内存的图片需重新选择并保存。已有数据库由启动升级器按登记清单自动执行 `sql/mysql/v0.6.3.sql#agent-portrait` 或 `sql/sqlite/v0.6.3.sql#agent-portrait`，包括已标记 0.6.3 但尚未执行此补充迁移的部署。
 
 持续智能体的自我演进由后台 worker 自动检查（桌面版由独立智能体托管，命令行主服务默认内置）：读取本人对话及有效偏好记忆，
 无待办任务或未配置模型时也可演进，无需点击“预览/手动演进”。整批证据抵消后

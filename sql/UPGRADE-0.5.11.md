@@ -11,12 +11,12 @@
    SQLite 备份应包含 WAL 中的数据并保持一致。
 2. 安装 0.5.11，保留已有配置、密钥和数据库，再手动启动后端。
    启动读取配置前按明确清单自动升级；也可停服后先运行 `agent-bot database upgrade`。
-3. 既有历史增量完成后，先执行对应后端的 `agent-personality.sql` /
-   `agent-personality.sqlite.sql`，新增 `agent_bot_agent.personality_prompt`。
+3. 既有历史增量完成后，先执行对应后端的 `mysql/v0.5.10.sql#agent-personality` /
+   `sqlite/v0.5.10.sql#agent-personality`，新增 `agent_bot_agent.personality_prompt`。
    旧 Agent 人格初始化为空，角色设定、模型、工具权限和关联原样保留。
    SQLite 使用非空文本及空字符串默认值；MySQL 先新增可空列、回填该列再收紧非空，
    不设置文本默认值。中断重入由升级器核验列状态，不能盲目重复执行 ADD COLUMN。
-4. 再执行 `stickers-init.sql` / `stickers-init.sqlite.sql`，仅新增
+4. 再执行 `mysql/v0.5.10.sql#stickers-init` / `sqlite/v0.5.10.sql#stickers-init`，仅新增
    `agent_bot_sticker` 表及索引、约束，不改写已有业务数据，不自动启用插件。
    独立 SQLite 队列不执行这些业务库增量。不要重跑完整初始化或批量执行历史 SQL。
 5. Agent 管理改为内联编辑并增加独立人格；核对原角色、模型及工具授权。

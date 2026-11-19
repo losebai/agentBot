@@ -9,6 +9,7 @@ import pytest
 
 from agent_bot.database import connect_database
 from agent_bot.settings import DatabaseParams
+from agent_bot.sql_scripts import read_sql_file
 
 LEGACY_SCHEMA = """
 CREATE TABLE chat_memory_scope (scope_id TEXT PRIMARY KEY, scope TEXT NOT NULL);
@@ -69,9 +70,9 @@ def test_merge_preserves_every_fact_and_matches_fresh_schema(
 
     if migration_method == "sql":
         with sqlite3.connect(legacy_memory.sqlite_path) as manual:
-            manual.executescript(Path(
-                "sql/2026-10-20-merge-tagged-memory.sqlite.sql"
-            ).read_text(encoding="utf-8"))
+            manual.executescript(read_sql_file(Path(
+                "sql/script/sqlite/v0.5.5.sql#merge-tagged-memory"
+            )))
         manual.close()
     connection = connect_database(legacy_memory, cursorclass=pymysql.cursors.DictCursor)
     try:
@@ -84,16 +85,16 @@ def test_merge_preserves_every_fact_and_matches_fresh_schema(
         connection.close()
     # 合表迁移只负责0.5.4起点；与当前新库比较前还必须显式执行后续生命周期升级。
     with sqlite3.connect(legacy_memory.sqlite_path) as db:
-        db.executescript(Path("sql/2026-10-19-session-context.sqlite.sql").read_text("utf-8"))
+        db.executescript(read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#session-context")))
         if migration_method == "sql":
-            db.executescript(Path("sql/2026-10-20-memory-lifecycle.sqlite.sql").read_text("utf-8"))
+            db.executescript(read_sql_file(Path("sql/script/sqlite/v0.5.5.sql#memory-lifecycle")))
     migrate_memory_lifecycle(legacy_memory)
     assert migrate_memory_lifecycle(legacy_memory, verify_only=True)["verified"] is True
     with (
         sqlite3.connect(legacy_memory.sqlite_path) as db,
         sqlite3.connect(tmp_path / "fresh.db") as fresh,
     ):
-        fresh.executescript(Path("sql/agent_bot_init.sqlite.sql").read_text(encoding="utf-8"))
+        fresh.executescript((Path("sql/agent_bot_init.sqlite.sql").read_text("utf-8")))
         for table in ("chat_tagged_memory", "chat_memory_revision", "chat_memory_evidence",
                       "chat_memory_operation", "chat_memory_embedding"):
             assert _effective_structure(db, table) == _effective_structure(fresh, table), table

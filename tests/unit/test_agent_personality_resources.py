@@ -9,17 +9,17 @@ import pytest
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-RESOURCES = ('agent-personality.sql', 'agent-personality.sqlite.sql')
+RESOURCES = ('mysql/v0.5.10.sql', 'sqlite/v0.5.10.sql')
 
 
 def test_personality_resources_explicitly_included_in_release():
-    """忽略规则不能导致任一后端的必要人格增量遗漏。"""
+    """人格迁移随版本合集交付；源码包由同一资源清单构建钩子收集。"""
     project = tomllib.loads((ROOT / 'pyproject.toml').read_text('utf-8'))
     targets = project['tool']['hatch']['build']['targets']
     for name in RESOURCES:
         assert (ROOT / 'sql' / name).is_file()
         assert targets['wheel']['force-include'][f'sql/{name}'] == f'agent_bot/resources/{name}'
-    assert targets['sdist']['force-include']['sql'] == 'sql'
+    assert targets['sdist']['hooks']['custom']['path'] == 'tools/build_hook.py'
 
 
 @pytest.mark.parametrize('missing', RESOURCES)

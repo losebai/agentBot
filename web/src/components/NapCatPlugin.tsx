@@ -6,6 +6,8 @@ import type { NapCatAccount, NapCatLogin, NapCatProfilePatch } from '../types';
 import { napcatErrors } from './NapCatStatus';
 
 type PluginState = Awaited<ReturnType<ApiClient['napcatPlugin']>>;
+type Connector = 'napcat' | 'snowluma';
+const connectorLabels: Record<Connector, string> = { napcat: 'NapCat', snowluma: 'SnowLuma' };
 const labels = { not_started: '未启动', starting: '启动中', running: '运行中',
   stopped: '已停止', failed: '启动失败', plugin_disabled: 'QQ 插件未启用' };
 const loginLabels = { generating: '正在生成二维码', waiting: '使用手机 QQ 扫码登录',
@@ -108,7 +110,7 @@ export function NapCatPlugin({ api }: { api: ApiClient }) {
   const running = state?.status.state === 'starting' || state?.status.state === 'running';
   // 旧版接口可能省略或返回 null；只有数组才切换到多账号面板，保留单实例管理流程。
   if (Array.isArray(state?.accounts)) {
-    return <section className="napcat-access napcat-multi-access" aria-label="QQ NapCat 接入">
+    return <section className="napcat-access napcat-multi-access" aria-label="QQ 连接器接入">
       {error && <Alert type="error" showIcon message={error} />}
       <MultiNapCatAccounts api={api} accounts={state.accounts} enabled={state.plugin_enabled} scanAvailable={state.available}
         startupRevision={state.startup_revision} tokenReadOnly={(state.connection_read_only ?? state.websocket_token_read_only) !== false}
@@ -159,6 +161,7 @@ function MultiNapCatAccounts({ api, accounts, enabled, scanAvailable, startupRev
 }) {
   const [accountId, setAccountId] = useState('');
   const [accountName, setAccountName] = useState('');
+  const [connector, setConnector] = useState<Connector>('napcat');
   const [mode, setMode] = useState<'scan' | 'forward_ws'>(scanAvailable ? 'scan' : 'forward_ws');
   const [address, setAddress] = useState('');
   const [secret, setSecret] = useState('');
@@ -168,6 +171,7 @@ function MultiNapCatAccounts({ api, accounts, enabled, scanAvailable, startupRev
   const [error, setError] = useState('');
   const active = useRef(true);
   const canEdit = enabled && !tokenReadOnly && Boolean(startupRevision);
+  const napcat = connector === 'napcat';
   const validAccount = mode === 'scan' ? scanAvailable && /^[1-9][0-9]{4,19}$/.test(accountId.trim())
     : /^wss?:\/\/[^\s]+$/i.test(address.trim()) && secret.length >= 32;
 
@@ -177,6 +181,7 @@ function MultiNapCatAccounts({ api, accounts, enabled, scanAvailable, startupRev
   function closeAdd() {
     if (saving) return;
     setShowAdd(false); setAccountId(''); setAccountName(''); setError('');
+    setConnector('napcat');
     setMode(scanAvailable ? 'scan' : 'forward_ws'); setAddress(''); setSecret('');
   }
 
@@ -186,20 +191,22 @@ function MultiNapCatAccounts({ api, accounts, enabled, scanAvailable, startupRev
     setSaving(true); setError('');
     try {
       if (mode === 'forward_ws') {
+        const connection = { mode: 'forward_ws' as const, websocket_url: address.trim(),
+          ...(connector === 'snowluma' ? { connector } : {}) };
         await api.addNapcatAccount(undefined, accountName.trim(), startupRevision!, secret,
-          { mode: 'forward_ws', websocket_url: address.trim() });
+          connection);
       } else await api.addNapcatAccount(accountId.trim(), accountName.trim() || accountId.trim(), startupRevision!);
       if (active.current) {
         setNewLoginAccount(mode === 'scan' ? accountId.trim() : ''); setShowAdd(false); setAccountId(''); setAccountName('');
-        setMode(scanAvailable ? 'scan' : 'forward_ws'); setAddress(''); setSecret(''); onRefresh();
+        setConnector('napcat'); setMode(scanAvailable ? 'scan' : 'forward_ws'); setAddress(''); setSecret(''); onRefresh();
       }
-    } catch (failure) { if (active.current) { setError(errorMessage(failure)); onRefresh(); } }
+    } catch (failure) { if (active.current) setError(errorMessage(failure)); }
     finally { if (active.current) setSaving(false); }
   }
 
   return <div className="napcat-accounts">
     <div className="napcat-account-toolbar">
-      <span><strong>{accounts.length}</strong> 个 QQ 账号 <span className="napcat-toolbar-divider">·</span> NapCat 正向 WS</span>
+      <span><strong>{accounts.length}</strong> 个 QQ 账号 <span className="napcat-toolbar-divider">·</span> 可选 NapCat / SnowLuma</span>
       <Button size="small" type="primary" icon={<PlusOutlined aria-hidden />} disabled={!canEdit}
         onClick={() => setShowAdd(true)}>新增账号</Button>
     </div>
@@ -212,10 +219,14 @@ function MultiNapCatAccounts({ api, accounts, enabled, scanAvailable, startupRev
           placeholder="输入要扫码登录的 QQ 号" onChange={event => setAccountId(event.target.value)} /></label>}
         <label>账号备注（可选）<Input aria-label="新增 QQ 备注" value={accountName} maxLength={100}
           placeholder="例如：工作号" onChange={event => setAccountName(event.target.value)} /></label>
-        {scanAvailable && <Radio.Group aria-label="账号接入方式" value={mode} onChange={event => setMode(event.target.value)}
+        <Radio.Group aria-label="QQ 连接器" value={connector} onChange={event => {
+          const value = event.target.value as Connector;
+          setConnector(value); setMode(value === 'napcat' && scanAvailable ? 'scan' : 'forward_ws');
+        }} options={[{ label: 'NapCat', value: 'napcat' }, { label: 'SnowLuma（SL）', value: 'snowluma' }]} />
+        {napcat && scanAvailable && <Radio.Group aria-label="账号接入方式" value={mode} onChange={event => setMode(event.target.value)}
           options={[{ label: '扫码登录', value: 'scan' }, { label: 'WS 直接连接', value: 'forward_ws' }]} />}
         {mode === 'forward_ws' ? <>
-          <label>正向 WebSocket 地址<Input aria-label="新增 WebSocket 地址" value={address} maxLength={2048}
+          <label>{connectorLabels[connector]} 正向 WebSocket 地址<Input aria-label="新增 WebSocket 地址" value={address} maxLength={2048}
             placeholder="ws://127.0.0.1:3001/" onChange={event => setAddress(event.target.value)} /></label>
           <label>WebSocket 密钥<Input.Password aria-label="新增 WebSocket 密钥" value={secret} maxLength={4096}
             autoComplete="new-password" placeholder="至少 32 字符，与 QQ 客户端配置一致" onChange={event => setSecret(event.target.value)} /></label>
@@ -251,6 +262,7 @@ function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, can
   const [open, setOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [name, setName] = useState('');
+  const [connector, setConnector] = useState<Connector>('napcat');
   const [address, setAddress] = useState('');
   const [token, setToken] = useState('');
   const refreshRequested = useRef(false);
@@ -258,9 +270,12 @@ function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, can
   const active = useRef(false);
   const working = useRef(false);
   const reading = useRef<AbortController>();
+  const activeConnector: Connector = account.connector ?? 'napcat';
   const pending = Boolean(account.connection_restart_required || account.websocket_token_restart_required);
-  const supportsScan = Boolean(account.scan_login && account.connection_mode === 'forward_ws');
-  const manual = account.connection_mode === 'forward_ws' && !account.scan_login;
+  const supportsScan = activeConnector === 'napcat'
+    && Boolean(account.scan_login && account.connection_mode === 'forward_ws');
+  const manual = activeConnector === 'snowluma'
+    || (account.connection_mode === 'forward_ws' && !account.scan_login);
   const ready = enabled && scanAvailable && supportsScan && account.status.webui_ready;
   const running = account.status.state === 'starting' || account.status.state === 'running';
   const accountId = account.account_id;
@@ -298,7 +313,7 @@ function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, can
 
   /** 图标与编辑按钮共用入口，草稿只在打开弹窗时取当前账号的公开配置。 */
   function showDialog(nextTab: 'config' | 'login') {
-    setName(account.name); setAddress(account.websocket_url || ''); setToken('');
+    setName(account.name); setConnector(activeConnector); setAddress(account.websocket_url || ''); setToken('');
     setTab(nextTab); setOpen(true);
   }
 
@@ -324,6 +339,7 @@ function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, can
       } else if (kind === 'save') {
         const changes: NapCatProfilePatch = {};
         if (name.trim() !== account.name) changes.name = name.trim();
+        if (connector !== activeConnector) changes.connector = connector;
         if (address.trim() !== account.websocket_url) changes.websocket_url = address.trim();
         if (token) changes.websocket_token = token;
         await api.updateNapcatAccountProfile(accountId, changes, startupRevision!);
@@ -356,7 +372,7 @@ function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, can
     || (ready && Boolean(login && login.status !== 'online'));
   const statusText = manual ? (pending ? '待重启' : '已配置') : online ? '已登录' : login?.status === 'error' ? '登录失败' : !supportsScan ? '待配置'
     : offline ? '待扫码登录' : running ? '连接中' : '未登录';
-  const unavailable = manual ? (pending ? '连接配置已保存，请手动重启后端生效。' : '')
+  const unavailable = manual ? (pending ? `${connectorLabels[activeConnector]} 连接配置已保存，请手动重启后端生效。` : '')
     : pending ? (scanAvailable ? '可直接扫码登录。机器人接入配置已保存，使用“服务 → 重启后端”生效。' : '连接配置已保存，请手动重启后端生效。')
     : !supportsScan ? '点击“准备扫码登录”，将此账号切换为独立的 NapCat 正向 WS。' : '';
   const hint = login ? (login.message || loginLabels[login.status]) : !enabled ? '请在桌面版启用 QQ 插件'
@@ -365,7 +381,8 @@ function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, can
     : account.status.state === 'starting' ? '正在准备二维码'
     : ready ? '正在读取登录状态' : '点击“扫码登录”生成二维码';
   const scanLabel = !supportsScan ? '准备扫码登录' : offline ? '重新扫码登录' : '扫码登录';
-  const hasChanges = name.trim() !== account.name || address.trim() !== (account.websocket_url || '') || Boolean(token);
+  const hasChanges = connector !== activeConnector || name.trim() !== account.name
+    || address.trim() !== (account.websocket_url || '') || Boolean(token);
   const failure = actionError || error || (account.status.error_code && (napcatErrors[account.status.error_code] || account.status.error_code));
 
   return <>
@@ -391,12 +408,18 @@ function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, can
       {failure && <Alert type="error" showIcon message={failure} />}
       <Tabs activeKey={tab} onChange={setTab} items={[
         { key: 'config', label: '账号配置', children: <div className="napcat-account-form">
-          <div className="napcat-connection-badge"><span className="napcat-connection-dot" />NapCat 正向 WebSocket</div>
+          <div className="napcat-connection-badge"><span className="napcat-connection-dot" />{connectorLabels[connector]} 正向 WebSocket</div>
+          <Radio.Group aria-label={`${accountId} QQ 连接器`} value={connector} disabled={!canEdit || Boolean(busy)} onChange={event => {
+            const value = event.target.value as Connector;
+            setConnector(value);
+            if (value !== activeConnector) { setAddress(''); setToken(''); }
+            if (value === 'snowluma') setLogin(undefined);
+          }} options={[{ label: 'NapCat', value: 'napcat' }, { label: 'SnowLuma（SL）', value: 'snowluma' }]} />
           {!supportsScan && !manual ? <Button type="primary" disabled={!scanAvailable || !canEdit || pending} loading={busy === 'start'}
             onClick={() => void operate('start')}>准备扫码登录</Button> : <>
             <label>账号备注<Input aria-label={`${accountId} 账号备注`} value={name} maxLength={100} disabled={!canEdit || Boolean(busy)}
               onChange={event => setName(event.target.value)} /></label>
-            <label>OneBot WebSocket 地址<Input aria-label={`${accountId} WebSocket 地址`} value={address} disabled={!canEdit || Boolean(busy)}
+            <label>{connectorLabels[connector]} WebSocket 地址<Input aria-label={`${accountId} WebSocket 地址`} value={address} disabled={!canEdit || Boolean(busy)}
               onChange={event => setAddress(event.target.value)} /></label>
             <label>OneBot WebSocket 密钥<Input.Password aria-label={`${accountId} WebSocket 密钥`} value={token}
               placeholder={account.websocket_token_is_set ? '已设置，留空保留' : '输入至少 32 字符的独立密钥'} autoComplete="new-password"
@@ -404,7 +427,8 @@ function AccountScanLogin({ api, account, enabled, scanAvailable, onRefresh, can
             <p>地址和密钥仅属于此 QQ。连接配置保存后，手动重启后端生效。</p>
             <div className="napcat-dialog-actions"><Button danger icon={<DeleteOutlined aria-hidden />} disabled={!canEdit || Boolean(busy)}
               onClick={() => setConfirmDelete(true)}>删除账号</Button>
-              <Button type="primary" disabled={!canEdit || !hasChanges || !name.trim() || !address.trim() || Boolean(token && token.length < 32)}
+              <Button type="primary" disabled={!canEdit || !hasChanges || !name.trim() || !address.trim()
+                || Boolean((connector !== activeConnector && token.length < 32) || (connector === activeConnector && token && token.length < 32))}
                 loading={busy === 'save'} onClick={() => void operate('save')}>保存配置</Button></div>
           </>}
         </div> },

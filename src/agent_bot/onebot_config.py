@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from agent_bot.config import RuntimeConfig
 
 OneBotMode = Literal["reverse_ws", "forward_ws", "http"]
+OneBotConnector = Literal["napcat", "snowluma"]
 _ADDRESS_ADAPTER = TypeAdapter(AnyUrl)
 
 
@@ -41,10 +42,11 @@ def default_account_ws_url(host: str, port: int, account_id: str) -> str:
 
 
 class OneBotAccountConnection(BaseModel):
-    """同一 QQ 的连接方式、地址和秘密一起保存，不引用其他账号的全局认证状态。"""
+    """同一 QQ 的连接器、协议、地址和秘密一起保存，不引用其他账号的全局认证状态。"""
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, frozen=True)
 
+    connector: OneBotConnector = "napcat"
     mode: OneBotMode = "reverse_ws"
     websocket_url: str | None = None
     api_root: str | None = None

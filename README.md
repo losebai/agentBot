@@ -384,9 +384,9 @@ uv run taobot
 
 默认管理地址为 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)，设置管理员密码时输入密码登录，密码留空时直接进入工作台。密码只保留在本次页面内存，退出或刷新后重新判断登录模式。实际监听地址由静态启动配置 `HOST`、`PORT` 决定。
 
-QQ 连接按账号保存在启动配置 `ONEBOT_V11_ACCOUNTS`。桌面托管在“插件管理 → QQ 配置”新增账号，由程序分配本机正向 WebSocket 地址和独立 Token。外部 NapCat 则在启动配置中用 QQ 号作为键，每个账号填写 `mode`、连接地址和至少 32 字符的独立 `access_token`：
+QQ 连接按账号保存在启动配置 `ONEBOT_V11_ACCOUNTS`。在“插件管理 → QQ 配置”新增或编辑账号时，可选择 `NapCat` 或 `SnowLuma（SL）` 连接器；两者均使用 OneBot V11。NapCat 支持桌面托管扫码，SnowLuma 使用已登录客户端提供的外部正向 WebSocket，不提供本地扫码或进程启动。配置中 `connector` 可填写 `napcat` 或 `snowluma`，省略时按 `napcat` 处理；每个账号仍需填写 `mode`、连接地址和至少 32 字符的独立 `access_token`：
 
-- `forward_ws`：`websocket_url` 指向该 QQ 的 NapCat WebSocket 服务。驱动需包含 `~websockets`。
+- `forward_ws`：`websocket_url` 指向该 QQ 的 NapCat 或 SnowLuma WebSocket 服务。驱动需包含 `~websockets`；SnowLuma 只能使用此模式。
 - `reverse_ws`：`websocket_url` 使用 `ws://127.0.0.1:8080/onebot/v11/accounts/<QQ>/ws`，并在 NapCat 配置同一地址和该 QQ 的 Token。跨机器连接时填写 taobot 的可达地址。
 - `http`：`api_root` 指向该 QQ 的 HTTP API。上报发送至 `/onebot/v11/accounts/<QQ>/http`，使用 `Authorization: Bearer <该账号的 Token>`；可通过 `http_secret` 同时启用签名验证。驱动需包含 `~httpx`。
 

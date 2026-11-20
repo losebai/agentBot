@@ -135,6 +135,7 @@ export interface NapCatAccount {
   name: string;
   port: number;
   status: NapCatStatus;
+  connector?: 'napcat' | 'snowluma';
   websocket_token_is_set?: boolean;
   websocket_token_restart_required?: boolean;
   connection_mode?: 'reverse_ws' | 'forward_ws' | 'http';
@@ -148,6 +149,7 @@ export interface NapCatAccount {
 
 /** 只提交当前 QQ 的已编辑连接字段，空密钥保留、HTTP 签名 null 显式清除。 */
 export interface NapCatConnectionPatch {
+  connector?: 'napcat' | 'snowluma';
   mode?: 'reverse_ws' | 'forward_ws' | 'http';
   websocket_url?: string | null;
   api_root?: string | null;
@@ -157,6 +159,7 @@ export interface NapCatConnectionPatch {
 
 /** QQ 卡片只提交已编辑字段，连接方式固定为正向 NapCat WS。 */
 export interface NapCatProfilePatch {
+  connector?: 'napcat' | 'snowluma';
   name?: string;
   websocket_url?: string;
   websocket_token?: string;

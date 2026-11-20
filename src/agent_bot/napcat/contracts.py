@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from agent_bot.onebot_config import OneBotConnector
+
 NapCatMode = Literal["external", "managed"]
 NapCatState = Literal["not_started", "starting", "running", "stopped", "failed", "plugin_disabled"]
 NapCatErrorCode = Literal[
@@ -46,6 +48,7 @@ class NapCatAccountStatus:
     name: str
     port: int
     status: NapCatStatus
+    connector: OneBotConnector = "napcat"
     websocket_token_is_set: bool = False
     websocket_token_restart_required: bool = False
     connection_mode: Literal["reverse_ws", "forward_ws", "http"] = "reverse_ws"

@@ -22,6 +22,7 @@ from agent_bot.napcat.payload import PayloadError, is_link, load_payload
 from agent_bot.napcat.webui import NapCatWebUI, WebUIError
 from agent_bot.onebot_config import (
     OneBotAccountConnection,
+    OneBotConnector,
     connections_for_config,
     default_account_ws_url,
 )
@@ -262,9 +263,11 @@ class NapCatAccountManager:
         # 手工配置的外部 QQ 也进入账号卡片，不能只展示曾启动过本地 NapCat 的账号。
         for account_id in sorted(connections_for_config(config)):
             if account_id not in self._accounts:
+                connection = connections_for_config(config)[account_id]
                 self._accounts[account_id] = {
                     "account_id": account_id, "name": account_id,
                     "port": self._next_port(), "legacy": False,
+                    "connector": connection.connector,
                 }
         self.startup: StartupSettingsStore | None = None
 
@@ -344,6 +347,9 @@ class NapCatAccountManager:
                 ),
             }
             values.update(changes or {})
+            if (previous is not None and values.get("connector") != previous.connector
+                    and token is None):
+                raise ConfigurationError("切换 QQ 连接器必须重新填写独立 WebSocket 密钥。")
             # 切换协议只清理旧协议地址；空密钥保留，HTTP 签名须用 null 显式清除。
             if values["mode"] == "http":
                 values["websocket_url"] = None
@@ -369,14 +375,15 @@ class NapCatAccountManager:
 
     def create_account(
         self, account_id: str, name: str, token: str | None, startup_revision: str,
-        connection: dict | None = None,
+        connection: dict | None = None, *, connector: OneBotConnector = "napcat",
     ) -> dict:
-        """新增 QQ 时将地址、独立密钥和账号清单作为同一次事务保存。"""
+        """新增 QQ 时将连接器、地址、独立密钥和账号清单作为同一次事务保存。"""
         with self._lock:
+            connection = {"connector": connector, **(connection or {})}
             with self._edit_connection(
                 account_id, token or secrets.token_urlsafe(48), startup_revision, connection,
             ):
-                self.add_account(account_id, name)
+                self.add_account(account_id, name, connector=connector)
             return self._summary(self._record(account_id))
 
     def _new_scan_connection(self) -> dict:
@@ -392,7 +399,8 @@ class NapCatAccountManager:
                 probe.bind(("127.0.0.1", 0))
                 port = probe.getsockname()[1]
                 if port not in used:
-                    return {"mode": "forward_ws", "websocket_url": f"ws://127.0.0.1:{port}/"}
+                    return {"mode": "forward_ws", "websocket_url": f"ws://127.0.0.1:{port}/",
+                            "connector": "napcat"}
 
     def create_scan_account(
         self, account_id: str, name: str, startup_revision: str, *,
@@ -414,6 +422,9 @@ class NapCatAccountManager:
         """用户明确启用扫码时配置正向 WS，失败回滚启动文件和账号标记。"""
         with self._lock:
             record = self._record(account_id)
+            configured = self._configured_connections().get(account_id)
+            if configured is not None and configured.connector != "napcat":
+                raise ConfigurationError("SnowLuma 账号不能切换为 NapCat 扫码，请先修改连接器。")
             if record.get("scan_login"):
                 if self.startup is None or self.startup.read().revision != startup_revision:
                     raise StartupSettingsConflictError("启动配置已被修改，请重新加载。")
@@ -488,7 +499,12 @@ class NapCatAccountManager:
             saved = self._configured_connections().get(account_id)
             if saved is None or saved.mode != "forward_ws":
                 raise ConfigurationError("请先为此 QQ 配置正向 WS 连接。")
-            if record.get("scan_login"):
+            connector = changes.get("connector", saved.connector)
+            if connector not in {"napcat", "snowluma"}:
+                raise ConfigurationError("QQ 连接器无效。")
+            if connector != saved.connector and token is None:
+                raise ConfigurationError("切换 QQ 连接器必须重新填写独立 WebSocket 密钥。")
+            if record.get("scan_login") and connector == "napcat":
                 self._validate_scan_address(
                     account_id, changes.get("websocket_url", saved.websocket_url),
                 )
@@ -496,6 +512,9 @@ class NapCatAccountManager:
             try:
                 with self._edit_connection(account_id, token or None, startup_revision, changes):
                     record["name"] = name
+                    record["connector"] = connector
+                    if connector == "snowluma":
+                        record["scan_login"] = False
                     self._save_accounts()
             except Exception as exc:
                 record.clear()
@@ -611,6 +630,7 @@ class NapCatAccountManager:
                     or port in ports
                     or not isinstance(item.get("legacy", False), bool)
                     or not isinstance(item.get("scan_login", False), bool)
+                    or item.get("connector", "napcat") not in {"napcat", "snowluma"}
                 ):
                     raise ConfigurationError("QQ 账号清单包含无效或重复账号。")
                 ports.add(port)
@@ -620,6 +640,7 @@ class NapCatAccountManager:
                     "port": port,
                     "legacy": bool(item.get("legacy", False)),
                     "scan_login": bool(item.get("scan_login", False)),
+                    "connector": item.get("connector", "napcat"),
                 }
             return result
         # 旧版只维护 data/napcat/config；发现已记住的账号时原地接管，避免重复登录。
@@ -638,6 +659,7 @@ class NapCatAccountManager:
                     "name": account_id,
                     "port": self.config.agent_bot_napcat_webui_port,
                     "legacy": True,
+                    "connector": "napcat",
                 }}
         return {}
 
@@ -666,8 +688,9 @@ class NapCatAccountManager:
 
     def add_account(
         self, account_id: str, name: str | None = None, *, scan_login: bool = False,
+        connector: OneBotConnector = "napcat",
     ) -> dict:
-        """登记一个 QQ 实例；只有显式启动后才创建 NapCat 进程。"""
+        """登记一个 QQ 实例；只有 NapCat 扫码账号允许创建托管进程。"""
         account_id = account_id.strip()
         label = (name or account_id).strip()
         if not self._ACCOUNT_PATTERN.fullmatch(account_id):
@@ -683,6 +706,7 @@ class NapCatAccountManager:
                 "port": self._next_port(),
                 "legacy": False,
                 "scan_login": scan_login,
+                "connector": connector,
             }
             self._accounts[account_id] = record
             try:
@@ -706,7 +730,8 @@ class NapCatAccountManager:
         active = self.connection_for_account(account_id)
         connection = (active if active is not None and active.mode == "forward_ws"
                       else self._configured_connections().get(account_id))
-        if connection is None or connection.mode != "forward_ws":
+        if (connection is None or connection.connector != "napcat"
+                or connection.mode != "forward_ws"):
             raise ConfigurationError("请先为此 QQ 配置独立的 NapCat 正向 WS。")
         return connection
 
@@ -759,6 +784,7 @@ class NapCatAccountManager:
             "name": record["name"],
             "port": record["port"],
             "status": status,
+            "connector": saved.connector if saved else record.get("connector", "napcat"),
             "websocket_token_is_set": saved is not None,
             "websocket_token_restart_required": saved != active,
             "connection_restart_required": saved != active,
@@ -780,6 +806,9 @@ class NapCatAccountManager:
         """启动本号服务；旧协议账号沿用现有连接，扫码账号才要求正向 WS。"""
         with self._operations:
             record = self._record(account_id)
+            configured = self._configured_connections().get(account_id)
+            if configured is not None and configured.connector == "snowluma":
+                raise ConfigurationError("SnowLuma 账号由外部服务提供连接，不能启动 NapCat。")
             if record.get("scan_login"):
                 self._scan_connection(account_id)
             else:
@@ -796,6 +825,9 @@ class NapCatAccountManager:
     def login_account(self, account_id: str, *, refresh: bool = False) -> NapCatLogin:
         """读取指定实例二维码，二维码只在当前管理请求中返回。"""
         record = self._record(account_id)
+        configured = self._configured_connections().get(account_id)
+        if configured is not None and configured.connector == "snowluma":
+            raise WebUIError("SnowLuma 不提供 NapCat 扫码登录。")
         return self._instance(record).login(refresh=refresh)
 
     def start(self, backend_url: str, *, managed: bool = False) -> None:

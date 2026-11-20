@@ -336,6 +336,38 @@ it('Web 新增 WS 无需填写 QQ，卡片使用后端自动识别的账号且�
   expect(screen.queryByRole('tab', { name: '扫码登录' })).not.toBeInTheDocument();
 });
 
+it('新增 SnowLuma 账号使用外部 WS，不能启动或显示 NapCat 扫码', async () => {
+  const api = setupAccounts([]);
+  const manual = { ...account(), connector: 'snowluma' as const, scan_login: false,
+    websocket_url: 'ws://snowluma.example:3001/', connection_restart_required: true };
+  vi.mocked(api.napcatPlugin).mockResolvedValue({ available: false, plugin_enabled: true,
+    status: account().status, accounts: [], startup_revision: 'startup-one', connection_read_only: false });
+  const add = vi.spyOn(api, 'addNapcatAccount').mockImplementation(async () => {
+    vi.mocked(api.napcatPlugin).mockResolvedValue({ available: false, plugin_enabled: true,
+      status: account().status, accounts: [manual], startup_revision: 'startup-two', connection_read_only: false });
+    return manual;
+  });
+  const start = vi.spyOn(api, 'startNapcatAccount');
+  const view = render(<NapCatPlugin api={api} />);
+  fireEvent.click(await screen.findByRole('button', { name: '新增账号' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByLabelText('SnowLuma（SL）'));
+  fireEvent.change(within(dialog).getByLabelText('新增 WebSocket 地址'), { target: { value: manual.websocket_url } });
+  fireEvent.change(within(dialog).getByLabelText('新增 WebSocket 密钥'), {
+    target: { value: 'offline-snowluma-token-at-least-32-characters' },
+  });
+  fireEvent.click(within(dialog).getByRole('button', { name: '保存连接' }));
+  await waitFor(() => expect(add).toHaveBeenCalledExactlyOnceWith(undefined, '', 'startup-one',
+    'offline-snowluma-token-at-least-32-characters', {
+      connector: 'snowluma', mode: 'forward_ws', websocket_url: manual.websocket_url,
+    }));
+  const card = await screen.findByRole('article', { name: 'QQ 12345678' });
+  expect(within(card).getByText('待重启')).toBeVisible();
+  expect(within(card).queryByRole('button', { name: /扫码/ })).not.toBeInTheDocument();
+  expect(start).not.toHaveBeenCalled();
+  view.unmount();
+});
+
 it('自动获取 QQ 失败时保留 WS 草稿并显示错误，不自动重试', async () => {
   const api = setupAccounts([]);
   vi.mocked(api.napcatPlugin).mockResolvedValue({ available: false, plugin_enabled: true,
@@ -347,8 +379,8 @@ it('自动获取 QQ 失败时保留 WS 草稿并显示错误，不自动重试',
   fireEvent.change(within(dialog).getByLabelText('新增 WebSocket 地址'), { target: { value: 'ws://qq.example/' } });
   fireEvent.change(within(dialog).getByLabelText('新增 WebSocket 密钥'), { target: { value: 'offline-account-token-at-least-32-characters' } });
   fireEvent.click(within(dialog).getByRole('button', { name: '保存连接' }));
-  expect(await within(dialog).findByText('无法获取 QQ 账号，请确认 QQ 客户端已登录。')).toBeVisible();
-  expect(within(dialog).getByLabelText('新增 WebSocket 地址')).toHaveValue('ws://qq.example/');
+  expect(await screen.findByText('无法获取 QQ 账号，请确认 QQ 客户端已登录。')).toBeVisible();
+  expect(within(screen.getByRole('dialog')).getByLabelText('新增 WebSocket 地址')).toHaveValue('ws://qq.example/');
   expect(screen.queryByRole('article')).not.toBeInTheDocument();
   expect(add).toHaveBeenCalledTimes(1);
 });

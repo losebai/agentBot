@@ -1015,7 +1015,7 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     # OneBot 连接
     "onebot_v11_access_token": "旧版单账号 OneBot 访问令牌",
     "onebot_v11_account_tokens": "QQ 账号独立 WebSocket 密钥",
-    "onebot_v11_accounts": "按 QQ 绑定的 OneBot 连接方式、地址和密钥",
+    "onebot_v11_accounts": "按 QQ 绑定的连接器、OneBot 连接方式、地址和密钥",
     "onebot_v11_secret": "OneBot HTTP 上报签名密钥",
     "onebot_v11_ws_urls": "OneBot WebSocket 地址列表",
     "onebot_v11_api_roots": "OneBot HTTP API 根地址",

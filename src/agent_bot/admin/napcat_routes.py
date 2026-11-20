@@ -20,7 +20,7 @@ from websockets.exceptions import WebSocketException
 from agent_bot.napcat.configuration import ConfigurationError
 from agent_bot.napcat.contracts import NapCatAccountStatus, NapCatPluginStatus, NapCatStatus
 from agent_bot.napcat.webui import WebUIError
-from agent_bot.onebot_config import OneBotAccountConnection, OneBotMode
+from agent_bot.onebot_config import OneBotAccountConnection, OneBotConnector, OneBotMode
 from agent_bot.startup_settings import StartupSettingsConflictError, StartupSettingsError
 
 if TYPE_CHECKING:
@@ -28,11 +28,12 @@ if TYPE_CHECKING:
 
 
 class NapCatAccountCreate(BaseModel):
-    """扫码账号由后端分配连接；外部正向 WS 必须明确提供地址与独立密钥。"""
+    """NapCat 扫码或 SnowLuma 外部正向 WS 必须明确选择连接器。"""
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     account_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{4,19}$")
     name: str = Field(default="", max_length=100)
+    connector: OneBotConnector = "napcat"
     websocket_token: SecretStr | None = Field(default=None, max_length=4096)
     startup_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     mode: Literal["scan", "forward_ws"] = "scan"
@@ -41,6 +42,8 @@ class NapCatAccountCreate(BaseModel):
     @model_validator(mode="after")
     def validate_connection(self) -> NapCatAccountCreate:
         """正向 WS 的 QQ 身份由已认证连接读取，页面不能指定或伪造账号。"""
+        if self.connector == "snowluma" and self.mode != "forward_ws":
+            raise ValueError("SnowLuma 连接器必须使用正向 WebSocket。")
         if self.mode == "forward_ws":
             if self.account_id is not None:
                 raise ValueError("正向 WS 连接无需填写 QQ 号码，将自动获取登录账号。")
@@ -95,6 +98,7 @@ class NapCatAccountConnectionUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     startup_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    connector: OneBotConnector | None = None
     mode: OneBotMode | None = None
     websocket_url: str | None = Field(default=None, max_length=2048)
     api_root: str | None = Field(default=None, max_length=2048)
@@ -118,10 +122,11 @@ class NapCatAccountScanSetup(BaseModel):
 
 
 class NapCatAccountProfileUpdate(BaseModel):
-    """编辑 QQ 卡片的备注、正向 WS 地址和本账号密钥。"""
+    """编辑 QQ 卡片的连接器、备注、正向 WS 地址和本账号密钥。"""
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     name: str | None = Field(default=None, min_length=1, max_length=100)
+    connector: OneBotConnector | None = None
     websocket_url: str | None = Field(default=None, min_length=1, max_length=2048)
     websocket_token: SecretStr | None = Field(default=None, max_length=4096)
     startup_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -232,6 +237,7 @@ def install_napcat_routes(
                     supervisor.create_account, account_id, body.name or account_id,
                     body.websocket_token.get_secret_value(), body.startup_revision,
                     {"mode": "forward_ws", "websocket_url": body.websocket_url},
+                    connector=body.connector,
                 ))
             return NapCatAccountStatus(**await asyncio.to_thread(
                 supervisor.create_scan_account, body.account_id, body.name or body.account_id,

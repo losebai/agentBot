@@ -105,6 +105,37 @@ def test_static_external_accounts_are_visible_without_managed_metadata(manager, 
     assert not external.account_file.exists()
 
 
+def test_snowluma_connector_persists_and_cannot_start_napcat(manager, tmp_path):
+    """SnowLuma 使用外部正向 WS 保存，不能误走 NapCat 托管启动。"""
+    manager.create_account(
+        QQ_A, "SnowLuma 账号", TOKEN_A, manager.startup.read().revision,
+        {"mode": "forward_ws", "websocket_url": "ws://snowluma.invalid:3001/"},
+        connector="snowluma",
+    )
+    assert manager.accounts()[0]["connector"] == "snowluma"
+    assert manager._configured_connections()[QQ_A].connector == "snowluma"
+    with pytest.raises(ConfigurationError, match="不能启动 NapCat"):
+        manager.start_account(QQ_A, "http://127.0.0.1:8080/")
+
+    restarted = NapCatAccountManager(tmp_path, RuntimeConfig.model_validate(load_static_config(
+        env_file=str(tmp_path / ".env"),
+    ).model_dump()))
+    assert restarted.accounts()[0]["connector"] == "snowluma"
+
+
+def test_switching_connector_through_connection_endpoint_requires_new_token(manager):
+    """低层连接配置接口切换连接器时也必须更换本账号密钥。"""
+    manager.create_account(
+        QQ_A, "工作号", TOKEN_A, manager.startup.read().revision,
+        {"mode": "forward_ws", "websocket_url": URL_A},
+    )
+    with pytest.raises(ConfigurationError, match="重新填写独立 WebSocket 密钥"):
+        manager.update_account_connection(
+            QQ_A, {"connector": "snowluma"}, manager.startup.read().revision,
+        )
+    assert manager._configured_connections()[QQ_A].connector == "napcat"
+
+
 def test_environment_account_connections_cannot_be_overridden(manager, tmp_path, monkeypatch):
     """账号地址与秘密被环境覆盖时整条连接只读，网页不得虚假保存文件。"""
     monkeypatch.setenv("ONEBOT_V11_ACCOUNTS", json.dumps({QQ_A: {

@@ -195,6 +195,9 @@ h1 { font-size: 26px; line-height: 1.4; letter-spacing: -.4px; margin: 0 0 7px; 
 .record-json summary { cursor: pointer; font-weight: 600; }
 .call-records .page-heading { flex-wrap: wrap; gap: 16px; }
 .call-records .data-table { min-width: 1000px; }
+/* 附件入口与诊断折叠项分开，避免按钮紧贴上一行内容。 */
+.call-record-attachments { margin: 20px 0 4px; padding-top: 16px; border-top: 1px solid var(--border); }
+.call-record-attachments .ant-btn { min-height: 38px; padding-inline: 18px; }
 .catalog-form { max-width: 760px; padding: 22px; display: flex; flex-direction: column; gap: 12px; }
 .catalog-form h2 { font-size: 17px; margin: 0 0 10px; }
 .catalog-form p { color: var(--text-secondary); font-size: 13px; line-height: 1.8; margin: 0 0 8px; }
@@ -287,9 +290,6 @@ h1 { font-size: 26px; line-height: 1.4; letter-spacing: -.4px; margin: 0 0 7px; 
 /* 轮次和事件共用紧凑轨迹行，长正文只在节点展开时占用空间。 */
 .agent-trace, .agent-trace-lane { list-style: none; margin: 0; padding-left: 18px; }
 .agent-trace { padding-right: 6px; background: var(--trace-surface); color: var(--trace-text); }
-/* 当前输入与执行步骤来源不同，单独保留完整提示词，避免混入轨迹标题。 */
-.agent-current-input { margin-bottom: 8px; padding: 10px; border: 1px solid var(--trace-border); border-radius: 6px; background: var(--trace-surface); color: var(--trace-text); }
-.agent-current-input pre { max-height: 240px; margin: 6px 0 0; overflow: auto; overflow-wrap: anywhere; background: var(--trace-fill); }
 .agent-trace-root { border: 1px solid var(--trace-border); border-radius: 6px; overflow: hidden; background: var(--trace-surface); color: var(--trace-text); }
 .agent-trace-root-summary { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 10px; cursor: pointer; list-style: none; }
 .agent-trace-root-summary::-webkit-details-marker { display: none; }

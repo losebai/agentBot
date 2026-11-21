@@ -109,6 +109,8 @@ async def test_plugin_level_rules_follow_selected_qq_tools(tool_name, plugin_rul
         else:
             assert plugin_rule in prompt
             assert prompt.count(plugin_rule) == 1
+            assert f"已授权工具：{tool_name}" in prompt
+            assert f"- {tool_name}：" in prompt
         assert "plugin_id" not in bound.definitions[0].model_dump()
 
 
@@ -131,9 +133,35 @@ async def test_bilibili_plugin_and_tool_rules_follow_selected_read_tool():
             "角色", (), bound.definitions, usage_prompts=bound.usage_prompts,
         )
         assert "用户明确要求查询、发布或回复 B 站内容" in prompt
+        assert "插件：B站（bilibili）" in prompt
+        assert "已授权工具：bilibili_get_my_videos" in prompt
+        assert "- bilibili_get_my_videos：" in prompt
         assert "不把它当作收藏或历史记录" in prompt
         assert "回复评论前读取并确认" not in prompt
         assert "plugin_id" not in bound.definitions[0].model_dump()
+
+
+async def test_qq_plugin_rules_group_multiple_authorized_tools_once():
+    """同插件多工具只展示一个插件级定义，并且不展示本轮未授权的工具规则。"""
+    names = ("bot_config_get", "mention_member")
+    store = ToolSessionStore(ttl_seconds=30, max_sessions=1)
+    token = await store.create(ChatToolContext(
+        session_id="group:1", user_id="1", allowed_tools=frozenset(names),
+    ))
+    bridge = ChatToolBridge(ChatMcpServer(
+        store=store, registry=build_chat_tool_registry(), allowed_hosts=["localhost:*"],
+    ))
+    runtime = ToolRuntime(McpConnector(McpCredentials()), chat_bridge=bridge)
+    request = AgentRequest(prompt="查询配置", session_id="group:1", request_id="r")
+    authority = ExecutionAuthority(entry="qq", allowed_tools=names, chat_token=SecretStr(token))
+    async with runtime.open(SimpleNamespace(agent=None, mcps=()), request, authority) as bound:
+        prompt = AgentPromptBuilder.build(
+            "角色", (), bound.definitions, usage_prompts=bound.usage_prompts,
+        )
+        assert prompt.count("插件：QQBot（qqbot）") == 1
+        assert "已授权工具：bot_config_get, mention_member" in prompt
+        assert "- bot_config_get：" in prompt and "- mention_member：" in prompt
+        assert "- bot_config_update：" not in prompt
 
 
 async def test_revoked_token_prevents_second_call():

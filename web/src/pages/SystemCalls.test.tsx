@@ -50,5 +50,5 @@ it('系统指令仍可查看原 Agent 类型的详情弹窗与执行步骤入口
   const dialog = await screen.findByRole('dialog', { name: '调用详情 #1' });
   expect(await within(dialog).findByText('指令已完成')).toBeInTheDocument();
   expect(within(dialog).getByText(/类型：指令调用/)).toBeInTheDocument();
-  expect(within(dialog).getByRole('button', { name: '查看执行步骤与附件' })).toBeInTheDocument();
+  expect(within(dialog).getByRole('button', { name: '查看附件' })).toBeInTheDocument();
 });

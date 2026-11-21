@@ -7,6 +7,7 @@ it('查看记录不重新执行 Agent，running 保持原状态',async()=>{
  const fetcher=vi.fn(async (url)=>Response.json(String(url).includes('/steps')?{items:[{sequence:1,turn:1,tool:'lookup',status:'unknown',summary:'AGENT_TOOL_OUTCOME_UNKNOWN'}],next_cursor:null}:{execution_id:'a'.repeat(32),status:'running',prompt:'输入',content:'部分内容',revisions:{}}));
  vi.stubGlobal('fetch',fetcher);render(<AgentRunDetail api={new AgentApi('offline')} id={'a'.repeat(32)} onClose={()=>{}}/>);
  expect(await screen.findByText('运行中')).toBeInTheDocument();
+ fireEvent.click(screen.getByText('执行轨迹'));
  fireEvent.click(await screen.findByText('第 1 轮'));
  fireEvent.click(screen.getByText('lookup'));
  expect(await screen.findByText('AGENT_TOOL_OUTCOME_UNKNOWN')).toBeVisible();

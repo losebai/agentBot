@@ -60,25 +60,28 @@ it.each([
   expect(screen.queryByText('记录读取失败')).not.toBeInTheDocument();
 });
 
-it('调用详情中的执行步骤打开独立弹窗，关闭后保留调用正文', async () => {
-  vi.stubGlobal('fetch', vi.fn(async url => {
+it('调用详情的附件弹窗不重复执行轨迹，关闭后保留输入与输出', async () => {
+  const fetcher = vi.fn(async url => {
     if (String(url).includes('/count?')) return Response.json({ total: 1 });
-    if (String(url).includes('/steps')) return Response.json({ items: [], next_cursor: null });
+    if (String(url).includes('/steps')) throw new Error('附件弹窗不应请求执行步骤');
     return Response.json(String(url).includes('?') ? { items: [record], next_cursor: null } : record);
-  }));
+  });
+  vi.stubGlobal('fetch', fetcher);
   render(<CallRecords token="offline" />);
   fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
-  const trigger = await screen.findByRole('button', { name: '查看执行步骤与附件' });
+  const trigger = await screen.findByRole('button', { name: '查看附件' });
   trigger.focus();
   fireEvent.click(trigger);
-  // Ant Design 测试环境使用固定标题 ID；通过标题定位所属弹窗，避免多弹窗同名误判。
-  const steps = (await screen.findByText('Agent 执行详情')).closest('[role="dialog"]') as HTMLElement;
-  await waitFor(() => expect(within(steps).getByText('执行轨迹', {selector: 'h3'})).toBeVisible());
-  fireEvent.click(within(steps).getByRole('button', { name: '关闭详情' }));
+  const attachments = (await screen.findByText('Agent 附件')).closest('[role="dialog"]') as HTMLElement;
+  await waitFor(() => expect(within(attachments).getByText('没有保存的附件。')).toBeVisible());
+  expect(within(attachments).queryByText('执行轨迹')).not.toBeInTheDocument();
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/steps'))).toBe(false);
+  fireEvent.click(within(attachments).getByRole('button', { name: '关闭详情' }));
   expect(trigger).toHaveFocus();
-  expect(screen.queryByText('Agent 执行详情')).not.toBeInTheDocument();
+  expect(screen.queryByText('Agent 附件')).not.toBeInTheDocument();
   const callDialog = within(screen.getByRole('dialog', { name: '调用详情 #1' }));
-  fireEvent.click(callDialog.getByText('执行轨迹', {selector: 'strong'}));
+  expect(callDialog.getByText('当前输入提示词')).toBeVisible();
+  expect(callDialog.getByText('保存的正文')).toBeVisible();
   expect(callDialog.getByText('保存的回复')).toBeVisible();
 });
 
@@ -103,6 +106,11 @@ it('调用详情按轨迹展开系统提示词、思考与工具详情', async (
     ] })));
   render(<CallRecords token="offline" />);
   fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const dialog = within(await screen.findByRole('dialog', {name: '调用详情 #1'}));
+  await waitFor(() => expect(dialog.getByText('当前输入提示词')).toBeVisible());
+  expect(dialog.getByText('模型输出', {selector: 'h3'})).toBeVisible();
+  expect(dialog.getByText('保存的正文', {selector: 'pre'})).toBeVisible();
+  expect(dialog.getByText('保存的回复')).toBeVisible();
   const round = await screen.findByText(/^第 1 轮/);
   const trace = within(screen.getByRole('region', {name: '按轮执行详情'}));
   const traceDetails = trace.getByText('执行轨迹', {selector: 'strong'}).closest('details')!;
@@ -112,18 +120,18 @@ it('调用详情按轨迹展开系统提示词、思考与工具详情', async (
   const rows = trace.getAllByRole('list')[0].children;
   const roleLabel = ':scope > details > summary > .agent-trace-role, :scope > .agent-trace-row > .agent-trace-role';
   expect(Array.from(rows, row => row.querySelector(roleLabel)?.textContent)).toEqual([
-    '系统', '用户', '助手', undefined, '模型',
+    '系统', '用户', '助手', undefined,
   ]);
-  expect(trace.getByText('当前输入提示词')).toBeVisible();
+  expect(trace.queryByText('当前输入提示词')).not.toBeInTheDocument();
   expect(within(traceDetails).queryByText('用户输入', {selector: 'pre'})).not.toBeInTheDocument();
   expect(trace.queryByText('上下文')).not.toBeInTheDocument();
+  expect(within(traceDetails).queryByText('保存的回复')).not.toBeInTheDocument();
   expect(trace.getByText('仅供模型使用的系统提示词正文')).not.toBeVisible();
   fireEvent.click(trace.getByText('系统提示词'));
   expect(trace.getByText('仅供模型使用的系统提示词正文')).toBeVisible();
   fireEvent.click(trace.getByText('系统提示词'));
   expect(trace.getByText('仅供模型使用的系统提示词正文')).not.toBeVisible();
   expect(trace.getByText('上一次的模型回复', {selector: 'span'})).toBeVisible();
-  expect(trace.getByText('保存的回复')).toBeVisible();
   fireEvent.click(round);
   fireEvent.click(trace.getByText('模型输出'));
   fireEvent.click(trace.getByText('lookup'));
@@ -131,7 +139,8 @@ it('调用详情按轨迹展开系统提示词、思考与工具详情', async (
   expect(screen.getByText(/"temperature": 23/)).toBeVisible();
   expect(screen.getByText('先核对工具返回。')).toBeVisible();
   fireEvent.click(screen.getByText('请求上下文'));
-  expect(screen.getByText(/test-model/)).toBeVisible();
+  expect(dialog.getByText(/"model": "test-model"/, {selector: 'pre'})).toBeVisible();
+  expect(dialog.getByText(/"content": "上一次的用户问题"/, {selector: 'pre'})).toBeVisible();
   expect(screen.getAllByRole('dialog')).toHaveLength(1);
 });
 

@@ -260,15 +260,24 @@ class ToolRuntime:
             if authority.entry == "qq" and any(tool.name == "memory" for tool in selected):
                 context_messages = await self.chat_bridge.memory_context(authority)
             plugin_metadata = {plugin.metadata.id: plugin.metadata for plugin in BUILTIN_PLUGINS}
-            usage_prompts = tuple(dict.fromkeys(
-                prompt.strip()
-                for tool in selected
-                for prompt in (
-                    plugin_metadata[tool.plugin_id].usage_prompt if tool.plugin_id else "",
-                    tool.usage_prompt,
+            plugin_tools = {}
+            other_prompts = []
+            for tool in selected:
+                if tool.plugin_id:
+                    plugin_tools.setdefault(tool.plugin_id, []).append(tool)
+                elif tool.usage_prompt.strip():
+                    other_prompts.append(tool.usage_prompt.strip())
+            usage_prompts = tuple(
+                f"插件：{plugin_metadata[plugin_id].name}（{plugin_id}）\n"
+                f"已授权工具：{', '.join(tool.name for tool in tools)}\n"
+                f"插件使用规则：{plugin_metadata[plugin_id].usage_prompt.strip()}\n"
+                "工具专属规则：\n"
+                + "\n".join(
+                    f"- {tool.name}：{tool.usage_prompt.strip()}"
+                    for tool in tools if tool.usage_prompt.strip()
                 )
-                if prompt.strip()
-            ))
+                for plugin_id, tools in plugin_tools.items()
+            ) + tuple(dict.fromkeys(other_prompts))
             yield BoundTools(
                 selected, handlers, remote.warnings, context_messages=context_messages,
                 local_validators=local_validators, usage_prompts=usage_prompts,

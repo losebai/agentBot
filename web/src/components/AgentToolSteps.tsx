@@ -1,7 +1,6 @@
 import { theme } from 'antd';
 import type { CSSProperties, ReactNode } from 'react';
 import type { RunStep } from '../agent-types';
-import { MarkdownRenderer } from './MarkdownRenderer';
 
 const statusNames = { started: '执行中', completed: '已完成', failed: '失败', unknown: '结果未知' };
 const nodeNames = { model: '模型', tool: '工具', system: '系统', user: '用户', assistant: '助手', other: null };
@@ -125,8 +124,7 @@ function inputNodes(prompt: string | null | undefined, requestContext: unknown) 
         </TraceNode>;
       }
       if (typeof content !== 'string' || !content) return null;
-      const currentPrompt = message.role === 'user' && content === prompt
-        && snapshot.slice(index + 1).every(item => item?.role !== 'user' || item.content !== prompt);
+      const currentPrompt = index === snapshot.length - 1 && message.role === 'user' && content === prompt;
       if (currentPrompt) return null;
       const kind = message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : 'other';
       const title = kind === 'other' ? '请求消息' : undefined;
@@ -157,9 +155,9 @@ function StepTraceNode({ step, tool }: TraceStep) {
   </TraceNode>;
 }
 
-/** 两个历史详情入口复用只读轨迹视图，当前输入独立展示，总轨迹默认收起。 */
-export function AgentToolSteps({ steps, prompt, requestContext, response }: {
-  steps: RunStep[]; prompt?: string | null; requestContext?: unknown; response?: string | null;
+/** 两个历史详情入口复用只读轨迹视图，输入与输出由各自详情页单独展示。 */
+export function AgentToolSteps({ steps, prompt, requestContext }: {
+  steps: RunStep[]; prompt?: string | null; requestContext?: unknown;
 }) {
   const { token } = theme.useToken();
   // 用当前主题生成的色阶区分角色，弹窗中的文字、底色和分隔线也随主题更新。
@@ -177,10 +175,6 @@ export function AgentToolSteps({ steps, prompt, requestContext, response }: {
   } as CSSProperties;
   const rounds = agentRounds(steps);
   return <section aria-label="按轮执行详情" style={colors}>
-    <div className="agent-current-input">
-      <strong>当前输入提示词</strong>
-      <pre>{prompt == null ? '未记录' : prompt}</pre>
-    </div>
     <details className="agent-trace-root">
       <summary className="agent-trace-root-summary">
         <strong>执行轨迹</strong>
@@ -204,7 +198,6 @@ export function AgentToolSteps({ steps, prompt, requestContext, response }: {
             </details>
           </li>;
         })}
-        {response && <TraceNode kind="model" title="最终回复" initiallyOpen><MarkdownRenderer content={response} /></TraceNode>}
       </ol>
       {!rounds.length && <p>没有保存的执行轮次。</p>}
     </details>

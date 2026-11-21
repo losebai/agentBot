@@ -100,17 +100,16 @@ const CallTokenUsage = memo(function CallTokenUsage({ usage, compact = false }: 
   </div>;
 });
 
-/** Agent 的请求消息交给轨迹展示；诊断区只保留其余字段，不重复展开系统提示词。 */
+/** 输入、输出与执行轨迹分别展示；请求上下文保留完整已归档快照供诊断。 */
 function AgentCallTrace({ record, contextTitle }: { record: CallDetail; contextTitle: string }) {
-  const context = record.request_context;
-  const { messages: _messages, ...metadata } = context != null && typeof context === 'object' && !Array.isArray(context)
-    ? context as Record<string, unknown> : {};
   const response = record.replay_context;
   return <>
+    <h3>当前输入提示词</h3><pre>{record.content ?? '未记录'}</pre>
+    <h3>模型输出</h3>
+    {response == null ? <p>未记录模型输出。</p> : <MarkdownRenderer content={record.status === 'failed' ? displayModel(response) : response} />}
     <AgentToolSteps steps={[...(record.model_steps ?? []), ...(record.tool_steps ?? [])]}
-      prompt={record.content} requestContext={context}
-      response={response && record.status === 'failed' ? displayModel(response) : response} />
-    <RecordJson title={contextTitle} value={Object.keys(metadata).length ? metadata : null} empty="未保存其他请求上下文。" />
+      prompt={record.content} requestContext={record.request_context} />
+    <RecordJson title={contextTitle} value={record.request_context} empty="未保存请求上下文。" />
   </>;
 }
 
@@ -209,12 +208,14 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
       <p>来源：{detail.source} · 原始 ID：{detail.source_id}</p>
       {failureCode(detail.data) && <Alert type="error" message={`原调用失败：${failureCode(detail.data)}`} />}
       <h3>Token 用量</h3><CallTokenUsage usage={detail.usage} />
-      {detail.type === 'agent' ? <><h3>执行轨迹</h3><AgentCallTrace record={detail} contextTitle="请求上下文" /></> : <>
+      {detail.type === 'agent' ? <AgentCallTrace record={detail} contextTitle="请求上下文" /> : <>
         <h3>用户输入</h3><pre>{detail.content ?? '未记录'}</pre><h3>模型回复</h3><MarkdownRenderer content={detail.status === 'failed' ? displayModel(detail.replay_context || '没有回复正文。') : detail.replay_context || '没有回复正文。'} />
         <RecordJson key={`context-${detail.id}`} title="请求上下文" value={detail.request_context} empty="历史记录未保存请求上下文。" />
       </>}
       <RecordJson key={`data-${detail.id}`} title="响应数据" value={detail.data} empty="未记录" />
-      {detail.type === 'agent' && detail.execution_id && <Button onClick={() => setSteps(detail)}>查看执行步骤与附件</Button>}
+      {detail.type === 'agent' && detail.execution_id && <div className="call-record-attachments">
+        <Button onClick={() => setSteps(detail)}>查看附件</Button>
+      </div>}
       {Boolean(detail.related_records?.length) && <section aria-label="原调用与失败记录">
         <h3>原调用与失败记录</h3>
         <p>各次调用独立保留输入、输出、错误与用量。失败说明生成成功不表示原任务成功。</p>
@@ -230,13 +231,14 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
             <RecordJson title="关联请求上下文" value={record.request_context} empty="未记录" />
           </>}
           <RecordJson title="关联响应数据" value={record.data} empty="未记录" />
-          {record.execution_id && record.type === 'agent' && <Button onClick={() => setSteps(record)}>查看关联执行步骤与附件</Button>}
+          {record.execution_id && record.type === 'agent' && <div className="call-record-attachments">
+            <Button onClick={() => setSteps(record)}>查看关联附件</Button>
+          </div>}
         </article>)}
       </section>}
       </>}
     </DetailDialog>}
     {steps?.execution_id && <AgentRunDetail api={agent} id={steps.execution_id}
-      recordSteps={[...(steps.model_steps ?? []), ...(steps.tool_steps ?? [])]}
-      recordContext={steps.request_context} onClose={() => setSteps(undefined)} />}
+      attachmentsOnly onClose={() => setSteps(undefined)} />}
   </div>;
 }

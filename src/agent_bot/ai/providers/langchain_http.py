@@ -114,15 +114,20 @@ class WireState:
         except AiError:
             self.reject("invalid_tool_arguments")
 
+    def collect_thinking(self, value: object) -> None:
+        """仅保留供应商返回的可见文本，不记录私有延续或加密数据。"""
+        if isinstance(value, str):
+            self.thinking += value
+            if len(self.thinking.encode()) > 1048576:
+                raise AiError("AI_RESPONSE_TOO_LARGE")
+
     def inspect(self, value: dict, *, streaming: bool) -> None:
-        """仅校验协议终态，消息和工具内容解析仍由 LangChain 完成。"""
+        """校验协议终态并保留可见思考，正文和工具内容仍由 LangChain 解析。"""
         self.last = value
         if self.protocol == "ollama":
             if "error" in value:
                 raise AiError("AI_UPSTREAM_REJECTED")
-            self.thinking += value.get("message", {}).get("thinking") or ""
-            if len(self.thinking.encode()) > 1048576:
-                raise AiError("AI_RESPONSE_TOO_LARGE")
+            self.collect_thinking(value.get("message", {}).get("thinking"))
             if value.get("done") is True:
                 self.terminal = True
                 self.finish_reason = value.get("done_reason") or "stop"
@@ -150,6 +155,7 @@ class WireState:
                 if reason:
                     self.finish_reason = reason
                 message = choices[0].get("delta" if streaming else "message", {})
+                self.collect_thinking(message.get("reasoning_content"))
                 for item in message.get("tool_calls") or []:
                     arguments = item.get("function", {}).get("arguments", "")
                     if streaming:

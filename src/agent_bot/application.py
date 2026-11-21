@@ -66,5 +66,20 @@ def create_application(
     )
     from agent_bot.static import install_static
 
-    install_static(app)
+    # DSH API 与页面入口都使用独立环境开关，独立运行的业务插件不加载集成。
+    admin_token = admin.token.get_secret_value()
+    dsh_review_enabled = False
+    if standalone_plugin is None:
+        from agent_bot.dsh.proposal_client import DshProposalTool
+        from agent_bot.dsh.routes import install_dsh_api
+
+        state_path = Path.cwd() / "runtime" / "dsh" / "proposals.json"
+        inbox = install_dsh_api(app, admin_token=admin_token, state_path=state_path)
+        if inbox is not None and admin_token:
+            runtime.dsh_tools = DshProposalTool(inbox)
+            dsh_review_enabled = True
+    install_static(
+        app, dsh_embed_password_required=standalone_plugin is None and bool(admin_token),
+        dsh_review_enabled=dsh_review_enabled,
+    )
     return app

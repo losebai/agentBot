@@ -41,7 +41,7 @@ def body(protocol, tool=True):
     text = "先查一下" if tool else "已查询到结果"
     fn = {"name": "web_search", "arguments": json.dumps(args)}
     if protocol == "openai-chat":
-        msg = {"role": "assistant", "content": text}
+        msg = {"role": "assistant", "content": text, "reasoning_content": "private-thought"}
         if tool:
             msg["tool_calls"] = [{"id": "c1", "type": "function", "function": fn}]
         return {
@@ -58,6 +58,10 @@ def body(protocol, tool=True):
         ]
         if tool:
             output.append({"type": "function_call", "call_id": "c1", **fn})
+        output.append({
+            "type": "reasoning", "id": "rs_1", "encrypted_content": "encrypted-reasoning",
+            "summary": [{"type": "summary_text", "text": "private-thought"}],
+        })
         return {"model": "Qwen/X", "status": "completed", "output": output}
     msg = {"role": "assistant", "content": text, "thinking": "private-thought"}
     if tool:
@@ -91,7 +95,8 @@ def streamed(protocol, value):
             {
                 "model": "Qwen/X",
                 "choices": [
-                    {"index": 0, "delta": {"content": message["content"]}, "finish_reason": None}
+                    {"index": 0, "delta": {"content": message["content"],
+                                           "reasoning_content": "private-"}, "finish_reason": None}
                 ],
             }
         ]
@@ -112,7 +117,8 @@ def streamed(protocol, value):
         events.append(
             {
                 "choices": [
-                    {"index": 0, "delta": {}, "finish_reason": value["choices"][0]["finish_reason"]}
+                    {"index": 0, "delta": {"reasoning_content": "thought"},
+                     "finish_reason": value["choices"][0]["finish_reason"]}
                 ]
             }
         )
@@ -155,6 +161,7 @@ async def test_model_tool_roundtrip(protocol):
         final = await provider.complete_turn(followup)
         assert final.content == "已查询到结果" and len(sent) == 2
         assert "sunny" in json.dumps(sent[1])
+        assert turn.thinking == "private-thought"
         assert "private-thought" not in turn.model_dump_json()
         if protocol == "ollama":
             assert sent[1]["messages"][1]["thinking"] == "private-thought"
@@ -172,6 +179,7 @@ async def test_fragmented_arguments_and_stream_close(protocol):
         async with aclosing(provider.stream_turn(model_call(protocol))) as stream:
             events = [e async for e in stream]
         assert events[-1].turn.calls[0].arguments == {"query": "天气"}
+        assert events[-1].turn.thinking == "private-thought"
         assert all(e.turn is None for e in events[:-1])
         assert raw.closed
     finally:

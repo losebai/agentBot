@@ -44,6 +44,7 @@ from agent_bot.settings import (
 )
 
 if TYPE_CHECKING:
+    from agent_bot.dsh.proposal_client import DshProposalTool
     from agent_bot.integrations.comfy import ComfyClient
     from agent_bot.plugins.comfy.plugin import ComfyPlugin, ComfyResources
     from agent_bot.plugins.gpt_sovits.plugin import GptSoVitsPlugin, GptSoVitsResources
@@ -85,6 +86,7 @@ def build_core_state(
     gpt_sovits_resources: GptSoVitsResources | None = None,
     gpt_sovits_owner: GptSoVitsPlugin | None = None,
     tts_client: object | None = None,
+    dsh_tools: DshProposalTool | None = None,
 ) -> CoreRuntimeState:
     """装配公共服务；Responses 全局指令随本代配置固定，热更新重建后生效。"""
     chat_tool_bridge = chat_bridge
@@ -145,6 +147,7 @@ def build_core_state(
             chat_tool_bridge,
             bilibili_tools=bilibili_tools,
             sticker_tools=sticker_tools,
+            dsh_tools=dsh_tools,
             # 配置热刷新会排空旧请求再发布新核心，调用始终复核本代主人集合。
             host_tools=HostTools(lambda: config.superusers),
             knowledge_store=(knowledge_store if knowledge_store is not None else

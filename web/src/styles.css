@@ -284,9 +284,51 @@ h1 { font-size: 26px; line-height: 1.4; letter-spacing: -.4px; margin: 0 0 7px; 
 .agent-management > .ant-tabs-nav { margin: 0; padding: 16px 32px 0; }
 .agent-steps { padding: 16px; background: #f8fafd; border: 1px solid var(--border); font-size: 13px; color: var(--text-secondary); }
 .agent-steps li, .agent-step-list li { padding: 8px 0; overflow-wrap: anywhere; }
-.tool-call-records details { margin: 8px 0; }
-.tool-call-records summary { cursor: pointer; font-weight: 600; }
-.tool-call-records pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 轮次和事件共用紧凑轨迹行，长正文只在节点展开时占用空间。 */
+.agent-trace, .agent-trace-lane { list-style: none; margin: 0; padding-left: 18px; }
+.agent-trace { padding-right: 6px; background: var(--trace-surface); color: var(--trace-text); }
+/* 当前输入与执行步骤来源不同，单独保留完整提示词，避免混入轨迹标题。 */
+.agent-current-input { margin-bottom: 8px; padding: 10px; border: 1px solid var(--trace-border); border-radius: 6px; background: var(--trace-surface); color: var(--trace-text); }
+.agent-current-input pre { max-height: 240px; margin: 6px 0 0; overflow: auto; overflow-wrap: anywhere; background: var(--trace-fill); }
+.agent-trace-root { border: 1px solid var(--trace-border); border-radius: 6px; overflow: hidden; background: var(--trace-surface); color: var(--trace-text); }
+.agent-trace-root-summary { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 10px; cursor: pointer; list-style: none; }
+.agent-trace-root-summary::-webkit-details-marker { display: none; }
+.agent-trace-root-summary::after { margin-left: auto; color: var(--trace-secondary); content: '▸'; }
+.agent-trace-root[open] > .agent-trace-root-summary::after { content: '▾'; }
+.agent-trace-root-summary:hover { background: var(--trace-fill); }
+.agent-trace-root-summary:focus-visible { outline: 2px solid var(--trace-primary); outline-offset: -2px; }
+.agent-trace-lane { margin-left: 10px; }
+.agent-trace-node, .agent-trace-round { position: relative; border-left: 1px solid var(--trace-border); padding-left: 9px; --trace-color: var(--trace-secondary); --trace-tint: var(--trace-fill); }
+.agent-trace-round { --trace-color: var(--trace-primary); }
+.agent-trace-node-user { --trace-color: var(--trace-user); --trace-tint: var(--trace-user-bg); }
+.agent-trace-node-assistant { --trace-color: var(--trace-assistant); --trace-tint: var(--trace-assistant-bg); }
+.agent-trace-node-model { --trace-color: var(--trace-model); --trace-tint: var(--trace-model-bg); }
+.agent-trace-node-tool { --trace-color: var(--trace-tool); --trace-tint: var(--trace-tool-bg); }
+.agent-trace-node::before, .agent-trace-round::before { position: absolute; top: 15px; left: -4px; width: 7px; height: 7px; border-radius: 50%; background: var(--trace-color); content: ''; }
+.agent-trace-row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px; border-bottom: 1px solid var(--trace-border); list-style: none; }
+summary.agent-trace-row { cursor: pointer; }
+.agent-trace-row::-webkit-details-marker { display: none; }
+summary.agent-trace-row:hover { background: var(--trace-fill); }
+summary.agent-trace-row:focus-visible { outline: 2px solid var(--trace-primary); outline-offset: -2px; }
+summary.agent-trace-row::after { margin-left: auto; color: var(--trace-secondary); content: '▸'; }
+details[open] > summary.agent-trace-row::after { content: '▾'; }
+.agent-trace-round > details > summary { background: var(--trace-primary-bg); }
+.agent-trace-role { flex: 0 0 auto; padding: 1px 6px; border-radius: 4px; background: var(--trace-tint); color: var(--trace-color); font-size: 12px; font-weight: 600; }
+.agent-trace-row > strong { flex: 0 1 auto; min-width: 0; max-width: 48%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-trace-preview { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--trace-secondary); }
+[open] > .agent-trace-row .agent-trace-preview { visibility: hidden; }
+.agent-trace-round [open] > .agent-trace-row .agent-trace-preview { visibility: visible; }
+.agent-trace-node-meta { flex: 0 0 auto; color: var(--trace-secondary); font-size: 12px; }
+.agent-trace-body { padding: 9px 8px; border-bottom: 1px solid var(--trace-border); }
+.agent-trace-body pre { max-height: 360px; margin: 4px 0 8px; overflow: auto; overflow-wrap: anywhere; background: var(--trace-fill); }
+.agent-trace-call-id, .agent-trace-summary, .agent-trace-validation { margin: 0 0 8px; overflow-wrap: anywhere; }
+.agent-trace-call-id { color: var(--trace-secondary); font-size: 12px; }
+.agent-trace-tool-payload { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.agent-trace-tool-payload > div { min-width: 0; padding: 8px 10px; border: 1px solid var(--trace-border); border-radius: 6px; background: var(--trace-fill); }
+.agent-trace-tool-payload pre { margin-bottom: 0; padding: 8px; background: var(--trace-surface); }
+.agent-trace-validation { padding: 8px 10px; border: 1px solid var(--trace-error-border); border-radius: 6px; background: var(--trace-error-bg); color: var(--trace-error); }
+.agent-trace-validation p { margin: 4px 0 0; overflow-wrap: anywhere; }
+@media (max-width: 620px) { .agent-trace-tool-payload { grid-template-columns: 1fr; } }
 
 /* 媒体内容仍受容器约束，保留预览和文件选择的可用宽度。 */
 .media-attachment { margin: 16px 0; padding: 14px; border: 1px solid var(--border); border-radius: 8px; max-width: 100%; overflow-wrap: anywhere; }

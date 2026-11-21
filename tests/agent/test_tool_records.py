@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 import pytest
@@ -66,6 +67,41 @@ async def test_queued_image_archives_success_without_another_model_call(
     end = next(step for step in steps if step.kind == "tool_result")
     assert end.status == "completed" and json.loads(end.result["content"])["status"] == "queued"
     assert tools.active == service.active_requests == 0
+
+
+async def test_model_thinking_is_saved_with_its_model_round(
+    agent_database, agent_params, seeded_model,
+):
+    """模型返回的可读思考过程和对应轮次一起保存，实时事件仍不公开思考正文。"""
+    class ThinkingProvider(Provider):
+        """给受控模型结果附加可验证的思考文本。"""
+
+        async def stream_turn(self, call):
+            """为工具轮和收尾轮保留不同内容，验证轮次不会串联。"""
+            async for event in super().stream_turn(call):
+                if event.kind == "turn_end" and event.turn is not None:
+                    event = event.model_copy(update={
+                        "turn": event.turn.model_copy(update={
+                            "thinking": "先查询。" if event.turn.calls else "根据结果回答。",
+                        }),
+                    })
+                yield event
+
+    service = service_for(agent_database, agent_params, tools=Tools())
+    service.providers["openai-chat"] = ThinkingProvider()
+    async with aclosing(service.stream(
+        request(), ExecutionAuthority(entry="admin", allowed_tools=("lookup",)),
+    )) as stream:
+        events = [event async for event in stream]
+    assert events[-1].kind == "done" and events[-1].metadata.record_saved
+    assert all(event.kind != "model_end" for event in events)
+    unified = CallRecordStore(agent_params, connect=agent_database.connect)
+    detail = await unified.get_call((await unified.list_calls(type="agent")).items[0].id)
+    assert [(s.turn, s.result) for s in detail.model_steps if s.kind == "model_end"] == [
+        (1, {"thinking": "先查询。", "content": "中间草稿"}),
+        (2, {"thinking": "根据结果回答。"}),
+    ]
+    assert {step.turn for step in detail.tool_steps} == {1}
 
 
 class ArgumentProvider(Provider):

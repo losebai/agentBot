@@ -234,7 +234,7 @@ class AgentService:
         return result
 
     async def stream(self, request, authority):
-        """活动计数包含图片准备；退出前先归还所有输入租约。"""
+        """归档每轮模型和工具步骤，实时流不转发思考，退出前归还输入租约。"""
         if self.active >= 8:
             raise AgentError("AGENT_BUSY", status_code=429)
         self.active += 1
@@ -375,6 +375,7 @@ class AgentService:
                                 pending_tools.pop(item.call_id, None)
                             if begun and item.kind in {
                                 "model_start",
+                                "model_end",
                                 "tool_start",
                                 "tool_result",
                                 "warning",
@@ -392,7 +393,7 @@ class AgentService:
                                         status="failed"
                                         if item.code
                                         else "completed"
-                                        if item.kind == "tool_result"
+                                        if item.kind in {"tool_result", "model_end"}
                                         else "started",
                                         summary=item.message
                                         if item.code == "AGENT_MODEL_FORWARDED"
@@ -401,6 +402,8 @@ class AgentService:
                                         result=item.result,
                                     ),
                                 )
+                            if item.kind == "model_end":
+                                continue
                             yield item
                     if final is None:
                         raise AgentError("AGENT_MODEL_RESPONSE_INVALID")

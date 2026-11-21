@@ -17,6 +17,8 @@ export interface CallDetail extends CallSummary {
   content: string | null; replay_context: string | null; user_certificate: string | null;
   data: unknown; request_context: unknown;
   tool_steps?: RunStep[];
+  /** 仅在详情中返回模型步骤，按轮次与工具步骤对应。 */
+  model_steps?: RunStep[];
   /** 同会话原调用与失败说明分别归档，详情合并展示且不递归展开关联。 */
   related_records?: CallDetail[];
 }

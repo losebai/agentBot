@@ -9,7 +9,7 @@ from agent_bot.database import initialize_database
 from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
 from agent_bot.knowledge.contracts import MemoryCreate
 from agent_bot.knowledge.errors import KnowledgeError
-from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity
+from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity, MemorySession
 from agent_bot.settings import DatabaseParams
 
 
@@ -50,6 +50,31 @@ def test_admin_added_memory_is_visible_only_to_matching_identity(managed_memory,
     assert store.admin_get(created.id).content == "使用中文"
     assert store.admin_list(tag="语言").items[0].id == created.id
     assert store.admin_tags()[0].count == 1
+
+
+async def test_context_memory_can_be_saved_recalled_and_filtered(managed_memory):
+    """有真人来源的对话背景能跨会话召回，且不会出现在事实分类中。"""
+    store, _ = managed_memory
+    text = "上次聊的网关排查是在测试环境，不是生产环境。"
+    identity = MemoryIdentity(
+        bot_id="10001", user_id="10002", session_id="source-session",
+        source_text=text, source_event_id="qq:10001:30001",
+    )
+    saved = await MemorySession(store, identity).execute(MemoryArguments(
+        action="save", scope="user", key="网关排查背景", kind="context",
+        content=text, tags=["网关"], source_excerpt=text, retention_reason="reusable_fact",
+    ))
+    assert saved.status == "saved"
+
+    new_session = MemoryIdentity(bot_id="10001", user_id="10002", session_id="other-session")
+    recalled = await MemorySession(store, new_session).execute(MemoryArguments(
+        action="recall", scope="user", tags=["网关"],
+    ))
+    assert [(record.id, record.kind) for record in recalled.records] == [
+        (saved.records[0].id, "context"),
+    ]
+    assert [item.id for item in store.admin_list(kind="context").items] == [saved.records[0].id]
+    assert not store.admin_list(kind="fact").items
 
 
 async def test_concurrent_same_key_reuses_one_fact_and_revision(managed_memory):

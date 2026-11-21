@@ -26,6 +26,7 @@ class AgentProbeRequest(ApiModel):
     max_steps: int | None = Field(default=None, ge=1, deprecated=True,
                                   description="已弃用且执行时忽略，工具调用预算统一使用全局配置")
     timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
+    allow_dsh_proposal: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def history(self):
@@ -77,8 +78,8 @@ class AgentChatProbe:
             raise AgentError("AGENT_NOT_INITIALIZED", status_code=503)
         return service
 
-    def authority(self):
-        """仅授予运行时已装配的管理媒体、平台及宿主工具。"""
+    def authority(self, *, allow_dsh_proposal: bool = False):
+        """普通管理对话不开放 DSH，显式启用的请求仍须经过角色白名单。"""
         names = ("read_url",)
         if getattr(self.service().tool_runtime, "knowledge_store", None) is not None:
             names += ("knowledge_search",)
@@ -96,13 +97,18 @@ class AgentChatProbe:
         host = getattr(self.service().tool_runtime, 'host_tools', None)
         if host is not None:
             names += tuple(sorted(host.allowed_tools))
+        proposals = getattr(self.service().tool_runtime, "dsh_tools", None)
+        if allow_dsh_proposal and proposals is not None:
+            names += tuple(tool.definition.name for tool in proposals.tools)
         return ExecutionAuthority(entry="admin", allowed_tools=names)
 
     async def complete(self, body, request_id):
         """同步执行到完成或取消收尾后才归还配置租约。"""
         async with self.runtime.lease():
             request = self.request(body, request_id)
-            return await self.service().complete(request, self.authority())
+            return await self.service().complete(
+                request, self.authority(allow_dsh_proposal=body.allow_dsh_proposal),
+            )
 
     async def stream(self, body, request_id):
         """流式和同步共用请求构造与管理工具授权。"""
@@ -111,7 +117,7 @@ class AgentChatProbe:
             async with aclosing(
                 self.service().stream(
                     request,
-                    self.authority(),
+                    self.authority(allow_dsh_proposal=body.allow_dsh_proposal),
                 )
             ) as events:
                 async for event in events:

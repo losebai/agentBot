@@ -17,6 +17,7 @@ from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.local_media import project_local_schema, validate_local_call
 from agent_bot.media.contracts import MediaOwner, MediaScope
 from agent_bot.plugins.bilibili.contracts import BILIBILI_TOOLS, TOOL_MODELS, WRITE_TOOLS
+from agent_bot.plugins.bilibili.prompts import USAGE_PROMPT
 
 if TYPE_CHECKING:
     from agent_bot.agent.tools.chat import ChatToolBridge
@@ -47,7 +48,6 @@ DESCRIPTIONS = {
                                 '不接受路径或远程URL。'
                                 '仅管理员或QQ超级用户可用，返回已提交不保证立即公开。',
 }
-
 
 class BilibiliTools:
     """提供者跨公共配置热刷新复用，不缓存旧客户端与超级用户列表。"""
@@ -87,6 +87,7 @@ class BilibiliToolSession:
         self.material_store = material_store
         self.definitions = tuple(ToolDefinition(
             name=name, source='builtin', description=DESCRIPTIONS[name],
+            usage_prompt=USAGE_PROMPT,
             input_schema=project_local_schema(name, model.model_json_schema()),
         ) for name, model in TOOL_MODELS.items() if name in tools.allowed_tools)
 

@@ -2,7 +2,8 @@ import { Tag } from 'antd';
 import type { MemoryEntry, MemoryKind, MemoryScope, MemoryStatus } from '../knowledge-types';
 
 export const memoryScopeNames: Record<MemoryScope, string> = {global: '全局', session: '会话', user: '用户', group: '群聊'};
-export const memoryKindNames: Record<MemoryKind, string> = {relationship: '人物关系', preference: '偏好', agreement: '约定', task: '任务', fact: '事实', correction: '更正'};
+/** 详情、编辑和筛选使用相同的记忆类型名称。 */
+export const memoryKindNames: Record<MemoryKind, string> = {relationship: '人物关系', preference: '偏好', agreement: '约定', task: '任务', fact: '事实', correction: '更正', context: '对话背景'};
 export const memoryStatusNames: Record<MemoryStatus | 'future', string> = {active: '有效', pending: '待确认', disputed: '有冲突', expired: '已失效', merged: '已合并', deleted: '已遗忘', future: '尚未生效'};
 export const memorySourceNames: Record<string, string> = {self_report: '本人自述', user_correction: '用户更正', admin_confirmation: '管理员确认', tool_result: '工具结果', third_party: '第三方转述', legacy_unknown: '来源未知'};
 const subjectNames: Record<string, string> = {user: '用户', group: '群聊', shared: '共享事实', unknown: '未知'};

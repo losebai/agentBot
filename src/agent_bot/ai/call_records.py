@@ -289,6 +289,7 @@ class CallDetail(CallSummary):
     data: Any = None
     request_context: Any = None
     tool_steps: list[StepView] = Field(default_factory=list)
+    model_steps: list[StepView] = Field(default_factory=list)
     related_records: list["CallDetail"] = Field(default_factory=list)
 
 
@@ -575,9 +576,10 @@ class CallRecordStore(AiDatabase):
         await self.run(write, write=True)
 
     async def get_call(self, id: int, *, include_related: bool = True):
-        """单次事务批量读取详情、关联调用与工具步骤，仅按同会话请求身份关联。"""
+        """单次事务批量读取详情、关联调用与轮次步骤，仅按同会话请求身份关联。"""
         columns = sql_columns(set(CallDetail.model_fields) - {
-            "tool_steps", "system_kind", "usage", "provider_name", "related_records",
+            "tool_steps", "model_steps", "system_kind", "usage", "provider_name",
+            "related_records",
         })
 
         def read(connection):
@@ -608,17 +610,18 @@ class CallRecordStore(AiDatabase):
                 item["execution_id"] for item in rows
                 if item["source"] == "python:agent_bot_agent_run" and item["execution_id"]
             }
-            tool_steps: dict[str, list[StepView]] = {key: [] for key in executions}
+            round_steps: dict[str, list[StepView]] = {key: [] for key in executions}
             if executions:
                 steps = query(
                     connection,
                     "SELECT * FROM agent_bot_agent_step WHERE execution_id IN ("
                     + ",".join("%s" for _ in executions)
-                    + ") AND kind IN ('tool_start','tool_result') ORDER BY execution_id,sequence",
+                    + ") AND kind IN ('model_start','model_end','tool_start','tool_result') "
+                    "ORDER BY execution_id,sequence",
                     tuple(executions),
                 )
                 for step in steps:
-                    tool_steps[step["execution_id"]].append(StepView.model_validate({
+                    round_steps[step["execution_id"]].append(StepView.model_validate({
                         key: sanitize_context(json_value(value))
                         if key in {"arguments", "result"} else value
                         for key, value in step.items()
@@ -628,10 +631,12 @@ class CallRecordStore(AiDatabase):
                 for key in ("data", "request_context"):
                     item[key] = json_value(item[key])
                 # 执行 ID 可能来自历史导入，只有 Agent 来源才能附带其工具步骤。
-                item["tool_steps"] = (
-                    tool_steps.get(item["execution_id"], [])
+                steps = (
+                    round_steps.get(item["execution_id"], [])
                     if item["source"] == "python:agent_bot_agent_run" else []
                 )
+                item["model_steps"] = [step for step in steps if step.kind.startswith("model_")]
+                item["tool_steps"] = [step for step in steps if step.kind.startswith("tool_")]
             row["related_records"] = peers
             return CallDetail.model_validate(row)
 

@@ -82,3 +82,20 @@ def test_prompt_size_boundaries():
     assert prompt.endswith(FINAL_INSTRUCTION)
     with pytest.raises(AgentError):
         AgentPromptBuilder.build("x" * 32001, (), ())
+
+
+def test_plugin_usage_prompt_is_system_rule_and_not_tool_protocol():
+    tool = definition().model_copy(update={"usage_prompt": "需要查证时先调用记忆工具。"})
+    prompt = AgentPromptBuilder.build(
+        "角色", (), (tool,), usage_prompts=(tool.usage_prompt,)
+    )
+    assert "当前已授权插件的使用规则：" in prompt
+    assert "需要查证时先调用记忆工具。" in prompt
+    assert "usage_prompt" not in tool.model_dump()
+
+
+def test_plugin_usage_prompt_is_omitted_in_final_turn():
+    prompt = AgentPromptBuilder.build(
+        "角色", (), (), final_only=True, usage_prompts=("不得再调用工具。",)
+    )
+    assert "当前已授权插件的使用规则：" not in prompt

@@ -156,6 +156,7 @@ def build_agent_graph(
         final_only=not definitions,
         habits=prepared.evolution_prompt,
         system_context=system_context,
+        usage_prompts=tools.bound.usage_prompts,
     )
     initial = _trim_initial_history(
         initial,
@@ -223,6 +224,7 @@ def build_agent_graph(
         prompt = AgentPromptBuilder.build(
             role, prepared.snapshot.skills, definitions, final_only=final_only,
             habits=prepared.evolution_prompt, system_context=system_context,
+            usage_prompts=tools.bound.usage_prompts,
         )
         active_definitions = () if final_only else definitions
         base = _trim_initial_history(
@@ -393,6 +395,14 @@ def build_agent_graph(
                 await emit("warning", turn, code="AGENT_MODEL_FORWARDED", message=message)
                 continue
             break
+        # 只归档已通过校验的模型输出；工具前说明与思考文本是不同字段。
+        trace = {}
+        if completed.thinking.strip():
+            trace["thinking"] = completed.thinking
+        if completed.calls and completed.content.strip():
+            trace["content"] = completed.content
+        if trace:
+            await emit("model_end", turn, result=trace)
         previous = state.get("usage")
         usage = (
             completed.usage

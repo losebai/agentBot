@@ -392,6 +392,7 @@ MEMORY_TOOL_DESCRIPTION = (
     "只能使用接收上下文或 material_search 返回的真实素材 ID，不保存临时 URL 或 Base64。"
     "保存前判断跨会话价值；传 kind/topic/source_excerpt/retention_reason，"
     "source_excerpt 必须逐字摘取当前用户原话，保留 Markdown、空格和标点，不改写或拼接。"
+    "kind=context 用于有跨会话价值的对话背景，不把会话摘要或助手推断当作来源。"
     "用户明确要求保存本次引用资料时，可保存为 kind=fact、retention_reason=explicit_request，"
     "source_excerpt 从引用资料逐字摘取最多300字符，正文 content 可总结；来源保留为引用作者。"
     "用户偏好仅能来自本人明确自述，群友观点、引用、助手推断不能变成本人偏好。"

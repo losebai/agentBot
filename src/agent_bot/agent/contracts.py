@@ -251,10 +251,11 @@ class AgentSnapshot(AiModel):
 
 
 class ToolDefinition(AiModel):
-    """来源决定参数校验，并发标记仅供宿主调度，不进入模型协议或调用参数。"""
+    """来源决定参数校验，使用规则仅供宿主拼入系统提示词。"""
 
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=16000)
+    usage_prompt: str = Field(default="", max_length=16000, exclude=True)
     input_schema: dict[str, object]
     source: Literal["chat", "builtin", "mcp", "media"]
     parallel_safe: bool = Field(default=False, exclude=True)
@@ -324,9 +325,10 @@ class AgentModelCall(AiModel):
 
 
 class ModelTurn(AiModel):
-    """模型单轮结果；调用数量由运行配置控制，不在协议层写死。"""
+    """模型单轮结果；可见思考仅供历史归档，私有延续仅用于后续模型请求。"""
 
     content: str = ""
+    thinking: str = Field(default="", exclude=True, repr=False)
     calls: tuple[ToolCall, ...] = ()
     model: str = Field(min_length=1, max_length=255)
     usage: TokenUsage = Field(default_factory=TokenUsage)
@@ -362,6 +364,7 @@ class AgentEvent(AiModel):
     kind: Literal[
         "start",
         "model_start",
+        "model_end",
         "tool_start",
         "tool_result",
         "warning",
@@ -449,7 +452,7 @@ class RunFinish(AiModel):
 
 
 class StepWrite(AiModel):
-    """保存工具调用的脱敏负载；旧步骤空值明确表示未记录。"""
+    """保存模型轮次和脱敏工具负载；旧步骤空值明确表示未记录。"""
 
     execution_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     sequence: int = Field(ge=1)

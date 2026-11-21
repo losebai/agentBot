@@ -100,6 +100,20 @@ const CallTokenUsage = memo(function CallTokenUsage({ usage, compact = false }: 
   </div>;
 });
 
+/** Agent 的请求消息交给轨迹展示；诊断区只保留其余字段，不重复展开系统提示词。 */
+function AgentCallTrace({ record, contextTitle }: { record: CallDetail; contextTitle: string }) {
+  const context = record.request_context;
+  const { messages: _messages, ...metadata } = context != null && typeof context === 'object' && !Array.isArray(context)
+    ? context as Record<string, unknown> : {};
+  const response = record.replay_context;
+  return <>
+    <AgentToolSteps steps={[...(record.model_steps ?? []), ...(record.tool_steps ?? [])]}
+      prompt={record.content} requestContext={context}
+      response={response && record.status === 'failed' ? displayModel(response) : response} />
+    <RecordJson title={contextTitle} value={Object.keys(metadata).length ? metadata : null} empty="未保存其他请求上下文。" />
+  </>;
+}
+
 /** 普通和系统调用复用列表、用量与详情，分组筛选在后端分页前完成。 */
 export function CallRecords({token, category = 'conversation'}: {token: string; category?: CallCategory}) {
   const system = category === 'system';
@@ -110,7 +124,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
   const [page, setPage] = useState<Page<CallSummary>>({items: [], next_cursor: null});
   const [pageNumber, setPageNumber] = useState(1), [pageSize, setPageSize] = useState(10);
   const [total, setTotal] = useState<number | null>(null), [countError, setCountError] = useState('');
-  const [detail, setDetail] = useState<CallDetail>(), [steps, setSteps] = useState<string>();
+  const [detail, setDetail] = useState<CallDetail>(), [steps, setSteps] = useState<CallDetail>();
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
   const detailRequest = useRef<AbortController>();
   const [selected, setSelected] = useState<number>();
@@ -195,11 +209,12 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
       <p>来源：{detail.source} · 原始 ID：{detail.source_id}</p>
       {failureCode(detail.data) && <Alert type="error" message={`原调用失败：${failureCode(detail.data)}`} />}
       <h3>Token 用量</h3><CallTokenUsage usage={detail.usage} />
-      <h3>用户输入</h3><pre>{detail.content ?? '未记录'}</pre><h3>模型回复</h3><MarkdownRenderer content={detail.status === 'failed' ? displayModel(detail.replay_context || '没有回复正文。') : detail.replay_context || '没有回复正文。'} />
-      <RecordJson key={`context-${detail.id}`} title="请求上下文" value={detail.request_context} empty="历史记录未保存请求上下文。" />
+      {detail.type === 'agent' ? <><h3>执行轨迹</h3><AgentCallTrace record={detail} contextTitle="请求上下文" /></> : <>
+        <h3>用户输入</h3><pre>{detail.content ?? '未记录'}</pre><h3>模型回复</h3><MarkdownRenderer content={detail.status === 'failed' ? displayModel(detail.replay_context || '没有回复正文。') : detail.replay_context || '没有回复正文。'} />
+        <RecordJson key={`context-${detail.id}`} title="请求上下文" value={detail.request_context} empty="历史记录未保存请求上下文。" />
+      </>}
       <RecordJson key={`data-${detail.id}`} title="响应数据" value={detail.data} empty="未记录" />
-      {detail.type === 'agent' && <><h3>工具调用</h3><AgentToolSteps steps={detail.tool_steps ?? []} /></>}
-      {detail.type === 'agent' && detail.execution_id && <Button onClick={() => setSteps(detail.execution_id!)}>查看执行步骤与附件</Button>}
+      {detail.type === 'agent' && detail.execution_id && <Button onClick={() => setSteps(detail)}>查看执行步骤与附件</Button>}
       {Boolean(detail.related_records?.length) && <section aria-label="原调用与失败记录">
         <h3>原调用与失败记录</h3>
         <p>各次调用独立保留输入、输出、错误与用量。失败说明生成成功不表示原任务成功。</p>
@@ -209,16 +224,19 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
           <p>请求 ID：{record.request_id ?? '—'}</p>
           {failureCode(record.data) && <Alert type="error" message={`失败原因：${failureCode(record.data)}`} />}
           <CallTokenUsage usage={record.usage} />
-          <h4>输入</h4><pre>{record.content ?? '未记录'}</pre>
-          <h4>输出</h4><MarkdownRenderer content={record.status === 'failed' ? displayModel(record.replay_context || '没有回复正文。') : record.replay_context || '没有回复正文。'} />
-          <RecordJson title="关联请求上下文" value={record.request_context} empty="未记录" />
+          {record.type === 'agent' ? <AgentCallTrace record={record} contextTitle="关联请求上下文" /> : <>
+            <h4>输入</h4><pre>{record.content ?? '未记录'}</pre>
+            <h4>输出</h4><MarkdownRenderer content={record.status === 'failed' ? displayModel(record.replay_context || '没有回复正文。') : record.replay_context || '没有回复正文。'} />
+            <RecordJson title="关联请求上下文" value={record.request_context} empty="未记录" />
+          </>}
           <RecordJson title="关联响应数据" value={record.data} empty="未记录" />
-          {record.type === 'agent' && <AgentToolSteps steps={record.tool_steps ?? []} />}
-          {record.execution_id && record.type === 'agent' && <Button onClick={() => setSteps(record.execution_id!)}>查看关联执行步骤与附件</Button>}
+          {record.execution_id && record.type === 'agent' && <Button onClick={() => setSteps(record)}>查看关联执行步骤与附件</Button>}
         </article>)}
       </section>}
       </>}
     </DetailDialog>}
-    {steps && <AgentRunDetail api={agent} id={steps} onClose={() => setSteps(undefined)} />}
+    {steps?.execution_id && <AgentRunDetail api={agent} id={steps.execution_id}
+      recordSteps={[...(steps.model_steps ?? []), ...(steps.tool_steps ?? [])]}
+      recordContext={steps.request_context} onClose={() => setSteps(undefined)} />}
   </div>;
 }

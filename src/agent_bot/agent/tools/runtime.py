@@ -21,10 +21,13 @@ class BoundTools:
 
     def __init__(
         self, definitions, handlers, warnings=(), *, context_messages: tuple[TurnMessage, ...] = (),
+        local_validators=None, usage_prompts: tuple[str, ...] = (),
     ):
         """定义与处理器共用授权快照，变化的主题资料单独放到本轮上下文尾部。"""
         self.definitions, self.handlers, self.warnings = definitions, handlers, warnings
         self.context_messages = context_messages
+        self.local_validators = local_validators or {}
+        self.usage_prompts = usage_prompts
 
     def validate(self, call):
         """同步验证授权、通用 schema 和本地原参数，不触发网络或工具。"""
@@ -37,6 +40,8 @@ class BoundTools:
             validate_local_call(call)
         if definition.source == "builtin" and definition.name == "knowledge_search":
             KnowledgeSearchTool.validate(call.arguments)
+        if validator := self.local_validators.get(call.name):
+            validator(call.arguments)
         if definition.source in {"chat", "media"}:
             validate_local_call(call)
 
@@ -54,7 +59,7 @@ class ToolRuntime:
 
     def __init__(self, connector, chat_bridge=None, reader=None, *, admin_media_tools=None,
                  job_tools=None, knowledge_store=None, material_store=None, media_store=None,
-                 bilibili_tools=None, host_tools=None, sticker_tools=None):
+                 bilibili_tools=None, host_tools=None, sticker_tools=None, dsh_tools=None):
         """本地适配器引用当前运行时的客户端与任务存储。"""
         self.connector, self.chat_bridge = connector, chat_bridge
         self.reader = reader or PublicPageReader()
@@ -66,6 +71,7 @@ class ToolRuntime:
         self.bilibili_tools = bilibili_tools
         self.sticker_tools = sticker_tools
         self.host_tools = host_tools
+        self.dsh_tools = dsh_tools
 
     @asynccontextmanager
     async def open(self, snapshot, request, authority, *, media_scope=None, images=()):
@@ -89,6 +95,15 @@ class ToolRuntime:
                 }
             )
             builtin_tools = [ReadUrlTool(self.reader)]
+            local_validators = {}
+            if authority.entry == "admin" and self.dsh_tools is not None and snapshot.agent:
+                # 远程工具的发现不能替管理入口或命名角色授予本地 DSH 能力。
+                for tool in self.dsh_tools.tools:
+                    name = tool.definition.name
+                    if name in authority.allowed_tools and name in snapshot.agent.tools:
+                        builtin_tools.append(tool)
+                        if hasattr(tool, "validate"):
+                            local_validators[name] = tool.validate
             if self.knowledge_store is not None:
                 builtin_tools.append(KnowledgeSearchTool(self.knowledge_store))
             if self.material_store is not None and media_scope is not None:
@@ -243,6 +258,12 @@ class ToolRuntime:
             context_messages = ()
             if authority.entry == "qq" and any(tool.name == "memory" for tool in selected):
                 context_messages = await self.chat_bridge.memory_context(authority)
+            usage_prompts = tuple(dict.fromkeys(
+                tool.usage_prompt.strip()
+                for tool in selected
+                if tool.usage_prompt.strip()
+            ))
             yield BoundTools(
                 selected, handlers, remote.warnings, context_messages=context_messages,
+                local_validators=local_validators, usage_prompts=usage_prompts,
             )

@@ -7,6 +7,7 @@ import json
 from agent_bot.agent.contracts import ToolDefinition, ToolResult
 from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.local_media import project_local_schema, validate_local_call
+from agent_bot.plugins.stickers.prompts import USAGE_PROMPTS
 from agent_bot.plugins.stickers.tool_contracts import (
     STICKER_TOOLS,
     StickerSearchArguments,
@@ -29,7 +30,6 @@ _DESCRIPTIONS = {
         "成功只表示图片已持久排队，不能声称对方已收到，也不需要等待或轮询。"
     ),
 }
-
 
 class StickerTools:
     """插件实时服务决定可用性，保存的Agent工具配置不能复活停用插件。"""
@@ -60,6 +60,7 @@ class StickerToolSession:
         models = {"sticker_search": StickerSearchArguments, "sticker_send": StickerSendArguments}
         self.definitions = tuple(ToolDefinition(
             name=name, source="builtin", description=_DESCRIPTIONS[name],
+            usage_prompt=USAGE_PROMPTS[name],
             input_schema=project_local_schema(name, model.model_json_schema()),
         ) for name, model in models.items() if name in tools.allowed_tools)
 

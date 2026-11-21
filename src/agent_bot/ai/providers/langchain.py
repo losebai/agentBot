@@ -219,7 +219,7 @@ class LangChainProvider:
     def checked_message(
         self, message: AIMessage, call: AgentModelCall, state: WireState
     ) -> ModelTurn:
-        """独立验证 SDK 消息及协议终态，诊断只保留本地定义的拒绝类别。"""
+        """验证 SDK 消息和终态，仅将可见思考文本传给归档，不公开模型延续。"""
         if not state.terminal:
             state.reject("missing_terminal")
         if state.finish_reason not in {"stop", "tool_calls"}:
@@ -243,7 +243,7 @@ class LangChainProvider:
             output = (state.last or {}).get("output")
             if not isinstance(output, list):
                 state.reject("invalid_response_output")
-            texts, calls = [], []
+            texts, calls, summaries = [], [], []
             for item in output:
                 if item.get("type") == "message" and item.get("role") == "assistant":
                     for part in item.get("content", []):
@@ -252,13 +252,20 @@ class LangChainProvider:
                         texts.append(part["text"])
                 elif item.get("type") == "function_call":
                     calls.append((item["call_id"], item["name"], strict_object(item["arguments"])))
-                elif item.get("type") != "reasoning":
+                elif item.get("type") == "reasoning":
+                    summaries.extend(
+                        part["text"] for part in item.get("summary", [])
+                        if isinstance(part, dict) and part.get("type") == "summary_text"
+                        and isinstance(part.get("text"), str)
+                    )
+                else:
                     state.reject("unsupported_output_item")
             if "".join(texts) != turn.content or calls != [
                 (item.call_id, item.name, item.arguments) for item in turn.calls
             ]:
                 state.reject("final_output_mismatch")
-        return turn
+            state.collect_thinking("\n\n".join(summaries))
+        return turn.model_copy(update={"thinking": state.thinking})
 
     async def stream_turn(self, call: AgentModelCall) -> AsyncIterator[ModelEvent]:
         """聚合 LangChain 消息块，文本逐块输出，工具参数完整后才能执行。"""

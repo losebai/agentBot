@@ -52,7 +52,11 @@ it.each([
   failed = false;
   fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
   const reopened = await screen.findByRole('dialog', { name: title });
-  await waitFor(() => expect(within(reopened).getByText('保存的正文')).toBeVisible());
+  if (Page === CallRecords) {
+    await waitFor(() => expect(within(reopened).getByText('保存的正文', {selector: 'pre'})).toBeVisible());
+  } else {
+    await waitFor(() => expect(within(reopened).getByText('保存的正文')).toBeVisible());
+  }
   expect(screen.queryByText('记录读取失败')).not.toBeInTheDocument();
 });
 
@@ -69,17 +73,28 @@ it('调用详情中的执行步骤打开独立弹窗，关闭后保留调用正�
   fireEvent.click(trigger);
   // Ant Design 测试环境使用固定标题 ID；通过标题定位所属弹窗，避免多弹窗同名误判。
   const steps = (await screen.findByText('Agent 执行详情')).closest('[role="dialog"]') as HTMLElement;
-  await waitFor(() => expect(within(steps).getByText('工具步骤')).toBeVisible());
+  await waitFor(() => expect(within(steps).getByText('执行轨迹', {selector: 'h3'})).toBeVisible());
   fireEvent.click(within(steps).getByRole('button', { name: '关闭详情' }));
   expect(trigger).toHaveFocus();
   expect(screen.queryByText('Agent 执行详情')).not.toBeInTheDocument();
-  expect(within(screen.getByRole('dialog', { name: '调用详情 #1' })).getByText('保存的回复')).toBeVisible();
+  const callDialog = within(screen.getByRole('dialog', { name: '调用详情 #1' }));
+  fireEvent.click(callDialog.getByText('执行轨迹', {selector: 'strong'}));
+  expect(callDialog.getByText('保存的回复')).toBeVisible();
 });
 
-it('调用详情直接显示工具入参和返回值，无需重新执行或打开另一个弹窗', async () => {
+it('调用详情按轨迹展开系统提示词、思考与工具详情', async () => {
   vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
     ? { total: 1 } : String(url).includes('?') ? { items: [record], next_cursor: null }
-    : { ...record, tool_steps: [
+    : { ...record, request_context: {model: 'test-model', messages: [
+      {role: 'system', content: '仅供模型使用的系统提示词正文'},
+      {role: 'user', content: '上一次的用户问题'},
+      {role: 'assistant', content: '上一次的模型回复'},
+      {role: 'user', content: record.content},
+    ]}, model_steps: [
+      { execution_id: record.execution_id, sequence: 1, turn: 1, kind: 'model_end', tool: null,
+        call_id: null, status: 'completed', duration_ms: 0, summary: '', arguments: null,
+        result: { thinking: '先核对工具返回。' } },
+    ], tool_steps: [
       { execution_id: record.execution_id, sequence: 2, turn: 1, kind: 'tool_start', tool: 'lookup',
         call_id: 'weather-1', status: 'started', duration_ms: 0, summary: '', arguments: { city: '上海' }, result: null },
       { execution_id: record.execution_id, sequence: 3, turn: 1, kind: 'tool_result', tool: 'lookup',
@@ -88,8 +103,35 @@ it('调用详情直接显示工具入参和返回值，无需重新执行或打�
     ] })));
   render(<CallRecords token="offline" />);
   fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const round = await screen.findByText(/^第 1 轮/);
+  const trace = within(screen.getByRole('region', {name: '按轮执行详情'}));
+  const traceDetails = trace.getByText('执行轨迹', {selector: 'strong'}).closest('details')!;
+  expect(traceDetails).not.toHaveAttribute('open');
+  fireEvent.click(trace.getByText('执行轨迹'));
+  await waitFor(() => expect(round).toBeVisible());
+  const rows = trace.getAllByRole('list')[0].children;
+  const roleLabel = ':scope > details > summary > .agent-trace-role, :scope > .agent-trace-row > .agent-trace-role';
+  expect(Array.from(rows, row => row.querySelector(roleLabel)?.textContent)).toEqual([
+    '系统', '用户', '助手', undefined, '模型',
+  ]);
+  expect(trace.getByText('当前输入提示词')).toBeVisible();
+  expect(within(traceDetails).queryByText('用户输入', {selector: 'pre'})).not.toBeInTheDocument();
+  expect(trace.queryByText('上下文')).not.toBeInTheDocument();
+  expect(trace.getByText('仅供模型使用的系统提示词正文')).not.toBeVisible();
+  fireEvent.click(trace.getByText('系统提示词'));
+  expect(trace.getByText('仅供模型使用的系统提示词正文')).toBeVisible();
+  fireEvent.click(trace.getByText('系统提示词'));
+  expect(trace.getByText('仅供模型使用的系统提示词正文')).not.toBeVisible();
+  expect(trace.getByText('上一次的模型回复', {selector: 'span'})).toBeVisible();
+  expect(trace.getByText('保存的回复')).toBeVisible();
+  fireEvent.click(round);
+  fireEvent.click(trace.getByText('模型输出'));
+  fireEvent.click(trace.getByText('lookup'));
   await waitFor(() => expect(screen.getByText(/"city": "上海"/)).toBeVisible());
   expect(screen.getByText(/"temperature": 23/)).toBeVisible();
+  expect(screen.getByText('先核对工具返回。')).toBeVisible();
+  fireEvent.click(screen.getByText('请求上下文'));
+  expect(screen.getByText(/test-model/)).toBeVisible();
   expect(screen.getAllByRole('dialog')).toHaveLength(1);
 });
 

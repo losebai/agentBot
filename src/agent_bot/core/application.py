@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from nonebot.drivers import Driver
 
     from agent_bot.agent.tools.chat import ChatToolBridge
+    from agent_bot.dsh.proposal_client import DshProposalTool
     from agent_bot.plugins.comfy.plugin import ComfyResources
     from agent_bot.plugins.gpt_sovits.plugin import GptSoVitsResources
     from agent_bot.plugins.manager import PluginManager
@@ -139,6 +140,8 @@ class ApplicationRuntime:
         )
         self._state: CoreRuntimeState | None = None
         self._bridge: ChatToolBridge | None = None
+        self.dsh_tools: DshProposalTool | None = None
+
         # 插件独立持有此服务，工具提供者在每次调用读取当前值。
         self.bilibili_service = None
         self.sticker_service = None
@@ -227,6 +230,7 @@ class ApplicationRuntime:
                 lambda: self.bilibili_service, lambda: self.config.superusers,
             ),
             sticker_tools=StickerTools(lambda: self.sticker_service),
+            dsh_tools=self.dsh_tools,
         )
 
     def _publish_plugin_resources(self, state: CoreRuntimeState | None) -> None:

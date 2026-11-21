@@ -5,7 +5,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-MemoryKind = Literal["relationship", "preference", "agreement", "task", "fact", "correction"]
+MemoryKind = Literal[
+    "relationship", "preference", "agreement", "task", "fact", "correction", "context",
+]
 MemoryStatus = Literal["active", "pending", "disputed", "expired", "merged", "deleted"]
 
 

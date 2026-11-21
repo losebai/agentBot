@@ -1,7 +1,8 @@
 import type { Page } from './ai-types';
 
 export type MemoryScope = 'global' | 'session' | 'user' | 'group';
-export type MemoryKind = 'relationship' | 'preference' | 'agreement' | 'task' | 'fact' | 'correction';
+/** 长期记忆的分类；对话背景不是用户偏好或已确认约定。 */
+export type MemoryKind = 'relationship' | 'preference' | 'agreement' | 'task' | 'fact' | 'correction' | 'context';
 export type MemoryStatus = 'active' | 'pending' | 'disputed' | 'expired' | 'merged' | 'deleted';
 export interface KnowledgeDraft { title: string; content: string; tags: string[] }
 export interface KnowledgeEntry extends KnowledgeDraft { id: number; created_at: string }

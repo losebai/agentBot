@@ -13,6 +13,7 @@ IMPORTANCE = {
     "task": 0.9,
     "fact": 0.5,
     "correction": 1.0,
+    "context": 0.5,
 }
 
 

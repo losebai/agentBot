@@ -13,6 +13,7 @@ from agent_bot.agent.tools.policy import ADMIN_MEDIA_TOOLS, CHAT_TOOLS, ToolPoli
 from agent_bot.agent.tools.public_http import PublicPageReader
 from agent_bot.agent.tools.read_url import ReadUrlTool
 from agent_bot.agent.tools.schema import ToolSchema
+from agent_bot.plugins.catalog import BUILTIN_PLUGINS
 from agent_bot.services.request_deadline import remaining_timeout
 
 
@@ -258,10 +259,15 @@ class ToolRuntime:
             context_messages = ()
             if authority.entry == "qq" and any(tool.name == "memory" for tool in selected):
                 context_messages = await self.chat_bridge.memory_context(authority)
+            plugin_metadata = {plugin.metadata.id: plugin.metadata for plugin in BUILTIN_PLUGINS}
             usage_prompts = tuple(dict.fromkeys(
-                tool.usage_prompt.strip()
+                prompt.strip()
                 for tool in selected
-                if tool.usage_prompt.strip()
+                for prompt in (
+                    plugin_metadata[tool.plugin_id].usage_prompt if tool.plugin_id else "",
+                    tool.usage_prompt,
+                )
+                if prompt.strip()
             ))
             yield BoundTools(
                 selected, handlers, remote.warnings, context_messages=context_messages,

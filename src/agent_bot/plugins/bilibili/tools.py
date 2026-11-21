@@ -17,7 +17,7 @@ from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.local_media import project_local_schema, validate_local_call
 from agent_bot.media.contracts import MediaOwner, MediaScope
 from agent_bot.plugins.bilibili.contracts import BILIBILI_TOOLS, TOOL_MODELS, WRITE_TOOLS
-from agent_bot.plugins.bilibili.prompts import USAGE_PROMPT
+from agent_bot.plugins.bilibili.prompts import USAGE_PROMPTS
 
 if TYPE_CHECKING:
     from agent_bot.agent.tools.chat import ChatToolBridge
@@ -87,7 +87,7 @@ class BilibiliToolSession:
         self.material_store = material_store
         self.definitions = tuple(ToolDefinition(
             name=name, source='builtin', description=DESCRIPTIONS[name],
-            usage_prompt=USAGE_PROMPT,
+            plugin_id='bilibili', usage_prompt=USAGE_PROMPTS[name],
             input_schema=project_local_schema(name, model.model_json_schema()),
         ) for name, model in TOOL_MODELS.items() if name in tools.allowed_tools)
 

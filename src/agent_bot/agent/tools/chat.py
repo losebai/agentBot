@@ -12,6 +12,12 @@ from agent_bot.agent.mcp.discovery import convert_result
 from agent_bot.agent.tools.local_media import project_local_schema, validate_local_call
 from agent_bot.agent.tools.policy import BUILTIN_TOOLS, CHAT_TOOLS
 from agent_bot.agent.tools.schema import ToolSchema
+from agent_bot.plugins.comfy.prompts import USAGE_PROMPTS as COMFY_USAGE_PROMPTS
+from agent_bot.plugins.comfy.tools import COMFY_TOOLS
+from agent_bot.plugins.gpt_sovits.prompts import USAGE_PROMPTS as GPT_SOVITS_USAGE_PROMPTS
+from agent_bot.plugins.gpt_sovits.tools import GPT_SOVITS_TOOLS
+from agent_bot.plugins.qqbot.prompts import USAGE_PROMPTS as QQBOT_USAGE_PROMPTS
+from agent_bot.plugins.qqbot.tools import QQBOT_TOOLS
 from agent_bot.services.bot_config_tools import BOT_CONFIG_TOOLS, CONFIG_TOOL_ERROR_MESSAGES
 from agent_bot.services.tagged_memory import MEMORY_SOURCE_ERROR_MESSAGE
 from agent_bot.services.tool_sessions import ToolSessionExpiredError
@@ -52,6 +58,16 @@ class ChatToolBridge:
             ToolDefinition(
                 name=item.name,
                 description=item.description or "",
+                usage_prompt=(
+                    COMFY_USAGE_PROMPTS[item.name] if item.name in COMFY_TOOLS else
+                    GPT_SOVITS_USAGE_PROMPTS[item.name] if item.name in GPT_SOVITS_TOOLS else
+                    QQBOT_USAGE_PROMPTS[item.name] if item.name in QQBOT_TOOLS else ""
+                ),
+                plugin_id=(
+                    "comfy" if item.name in COMFY_TOOLS else
+                    "gpt_sovits" if item.name in GPT_SOVITS_TOOLS else
+                    "qqbot" if item.name in QQBOT_TOOLS else ""
+                ),
                 input_schema=project_local_schema(item.name, item.input_schema),
                 # 记忆、绘图和其他本地能力由 Python 服务实现，QQ 这里只承载
                 # 当前会话令牌；平台专属工具仍保留 chat 来源用于入口隔离。

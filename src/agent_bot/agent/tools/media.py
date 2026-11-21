@@ -17,6 +17,10 @@ from agent_bot.media.inputs import ImagePreparer
 from agent_bot.media.store import finish_cleanup
 from agent_bot.models import ChatMediaRequest
 from agent_bot.multimodal import DownloadedImage
+from agent_bot.plugins.comfy.prompts import USAGE_PROMPTS as COMFY_USAGE_PROMPTS
+from agent_bot.plugins.comfy.tools import ADMIN_DESCRIPTIONS as COMFY_DESCRIPTIONS
+from agent_bot.plugins.gpt_sovits.prompts import USAGE_PROMPTS as GPT_SOVITS_USAGE_PROMPTS
+from agent_bot.plugins.gpt_sovits.tools import ADMIN_DESCRIPTION as TTS_DESCRIPTION
 from agent_bot.services.chat_tools import build_chat_tool_registry
 from agent_bot.services.image_task_context import active_image_task
 from agent_bot.services.request_deadline import clear_request_deadline
@@ -126,29 +130,21 @@ class AdminMediaToolSession:
                 "prompt 写完整画面要求，start_reply 写开画文案；结果保存为当前会话附件。"
                 "只支持文生图，不能把当前附图作为编辑输入。与工作流生图共享一次额度。"
             ),
-            "local_workflow_list": (
-                "列出已配置且可执行的本地工作流，绘图前必须先选择工作流。"
-                "画你自己时优先选当前角色的专属参考；角色卡和三视图选择支持所需画幅与版式的版本。"
-                "用户明确指定时遵从其选择，所需流程不可用时说明限制，不自行换成通用文生图。"
-            ),
-            "local_workflow_generate_image": (
-                "使用所选工作流生成一张图片并保存为本次会话附件。每次请求最多一次。"
-                "画当前角色自身形象时优先使用专属参考工作流，实际画幅由工作流配置决定。"
-                "角色卡需要的同一人物多表情、三视图和文字不得写入负向排除项。"
-            ),
-            "local_workflow_generate_video": (
-                "使用图生视频工作流将当前唯一原图生成视频并保存附件；"
-                "duration_seconds 控制 5—15 秒时长，默认 8 秒。"
-            ),
-            "tts_generate": (
-                "使用固定 GPT-SoVITS 音色合成回复正文并保存语音附件，每次请求最多一次。"
-            ),
+            **COMFY_DESCRIPTIONS,
+            "tts_generate": TTS_DESCRIPTION,
         }
         self.definitions = tuple(
             ToolDefinition(
                 name=tool.name,
                 source="media",
                 description=descriptions[tool.name],
+                usage_prompt=(
+                    COMFY_USAGE_PROMPTS[tool.name] if tool.name in COMFY_USAGE_PROMPTS
+                    else GPT_SOVITS_USAGE_PROMPTS[tool.name]
+                    if tool.name in GPT_SOVITS_USAGE_PROMPTS else ""
+                ),
+                plugin_id=("comfy" if tool.name in COMFY_USAGE_PROMPTS else
+                           "gpt_sovits" if tool.name == "tts_generate" else ""),
                 input_schema=project_local_schema(tool.name, tool.input_schema),
             )
             for tool in build_chat_tool_registry().list_tools(

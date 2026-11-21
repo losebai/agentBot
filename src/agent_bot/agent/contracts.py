@@ -251,11 +251,12 @@ class AgentSnapshot(AiModel):
 
 
 class ToolDefinition(AiModel):
-    """来源决定参数校验，使用规则仅供宿主拼入系统提示词。"""
+    """来源决定参数校验，插件归属与使用规则仅供宿主拼入系统提示词。"""
 
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=16000)
     usage_prompt: str = Field(default="", max_length=16000, exclude=True)
+    plugin_id: str = Field(default="", exclude=True)
     input_schema: dict[str, object]
     source: Literal["chat", "builtin", "mcp", "media"]
     parallel_safe: bool = Field(default=False, exclude=True)

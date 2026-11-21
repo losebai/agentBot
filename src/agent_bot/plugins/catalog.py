@@ -1,13 +1,19 @@
 """显式登记内置插件，配置校验不会执行工厂或加载消息入口。"""
 
 from agent_bot import __version__
+from agent_bot.plugins.bilibili.prompts import PLUGIN_USAGE_PROMPT as BILIBILI_USAGE_PROMPT
+from agent_bot.plugins.comfy.prompts import PLUGIN_USAGE_PROMPT as COMFY_USAGE_PROMPT
 from agent_bot.plugins.contracts import ApplicationPlugin, BuiltinPlugin, PluginMetadata
+from agent_bot.plugins.gpt_sovits.prompts import PLUGIN_USAGE_PROMPT as GPT_SOVITS_USAGE_PROMPT
+from agent_bot.plugins.qqbot.prompts import PLUGIN_USAGE_PROMPT as QQBOT_USAGE_PROMPT
+from agent_bot.plugins.stickers.prompts import PLUGIN_USAGE_PROMPT as STICKERS_USAGE_PROMPT
 
 QQBOT_METADATA = PluginMetadata(
     "qqbot",
     "QQBot",
     __version__,
     "通过 NapCatQQ / OneBot V11 提供 QQ 消息与工具能力",
+    QQBOT_USAGE_PROMPT,
 )
 
 
@@ -20,6 +26,7 @@ def _qqbot_factory() -> ApplicationPlugin:
 
 BILIBILI_METADATA = PluginMetadata(
     'bilibili', 'B站', __version__, '扫码登录、视频投稿、按需回复评论和登录检测',
+    BILIBILI_USAGE_PROMPT,
 )
 
 
@@ -32,6 +39,7 @@ def _bilibili_factory() -> ApplicationPlugin:
 
 COMFY_METADATA = PluginMetadata(
     "comfy", "ComfyUI", __version__, "本地 ComfyUI 连接、工作流管理与图片视频生成",
+    COMFY_USAGE_PROMPT,
 )
 
 
@@ -44,6 +52,7 @@ def _comfy_factory() -> ApplicationPlugin:
 
 STICKERS_METADATA = PluginMetadata(
     "stickers", "表情包", __version__, "上传表情包、自定义标签、独立视觉识别和聊天语境检索发送",
+    STICKERS_USAGE_PROMPT,
 )
 
 
@@ -56,6 +65,7 @@ def _stickers_factory() -> ApplicationPlugin:
 
 GPT_SOVITS_METADATA = PluginMetadata(
     "gpt_sovits", "GPT-SoVITS", __version__, "固定音色语音合成与对话音频工具",
+    GPT_SOVITS_USAGE_PROMPT,
 )
 
 

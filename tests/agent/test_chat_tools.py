@@ -1,15 +1,139 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 from pydantic import SecretStr
 
-from agent_bot.agent.contracts import ExecutionAuthority, ToolCall
+from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority, ToolCall
 from agent_bot.agent.errors import AgentError
+from agent_bot.agent.mcp.client import McpConnector
+from agent_bot.agent.mcp.credentials import McpCredentials
+from agent_bot.agent.prompting import AgentPromptBuilder
 from agent_bot.agent.tools.chat import ChatToolBridge
+from agent_bot.agent.tools.media import AdminMediaTools
+from agent_bot.agent.tools.runtime import ToolRuntime
 from agent_bot.integrations.mcp import ChatMcpServer
-from agent_bot.services.chat_tools import ChatToolContext, ChatToolDefinition, ChatToolRegistry
+from agent_bot.media.contracts import MediaOwner, MediaScope
+from agent_bot.plugins.bilibili.contracts import BILIBILI_TOOLS
+from agent_bot.plugins.bilibili.prompts import USAGE_PROMPTS as BILIBILI_USAGE_PROMPTS
+from agent_bot.plugins.bilibili.tools import BilibiliTools
+from agent_bot.plugins.catalog import COMFY_METADATA, GPT_SOVITS_METADATA
+from agent_bot.plugins.gpt_sovits.prompts import USAGE_PROMPTS as GPT_SOVITS_USAGE_PROMPTS
+from agent_bot.services.chat_tools import (
+    ChatToolContext,
+    ChatToolDefinition,
+    ChatToolRegistry,
+    build_chat_tool_registry,
+)
 from agent_bot.services.tagged_memory import MemoryArguments
 from agent_bot.services.tool_sessions import ToolSessionStore
+
+
+@pytest.mark.parametrize("tool_name,rule", [
+    ("local_workflow_list", "按人物身份、输入来源、用途和实际画幅选择"),
+    ("tts_generate", "每次请求最多生成一条语音"),
+    ("mention_member", "无法唯一确定目标时先追问"),
+])
+async def test_plugin_rules_follow_authorized_qq_tools(tool_name, rule):
+    """QQ 会话仅向模型传递已签发插件工具的系统级规则。"""
+    store = ToolSessionStore(ttl_seconds=30, max_sessions=1)
+    token = await store.create(ChatToolContext(
+        session_id="group:1", user_id="1", allowed_tools=frozenset({tool_name}),
+    ))
+    bridge = ChatToolBridge(ChatMcpServer(
+        store=store, registry=build_chat_tool_registry(), allowed_hosts=["localhost:*"],
+    ))
+    tools = await bridge.list_tools(ExecutionAuthority(
+        entry="qq", allowed_tools=(tool_name,), chat_token=SecretStr(token),
+    ))
+    assert [tool.name for tool in tools] == [tool_name]
+    prompt = AgentPromptBuilder.build(
+        "角色", (), tools, usage_prompts=tuple(tool.usage_prompt for tool in tools),
+    )
+    assert rule in prompt
+    assert "usage_prompt" not in tools[0].model_dump()
+
+
+def test_admin_media_definitions_carry_plugin_rules():
+    """管理端工作流与语音使用同一插件规则，不借用 QQ 会话令牌。"""
+    config = SimpleNamespace(
+        chat_image_generation_enabled=False,
+        app_enabled_plugins=("comfy", "gpt_sovits"),
+        chat_local_workflow_enabled=True,
+        chat_tts_enabled=True,
+    )
+    tools = AdminMediaTools(config, object(), SimpleNamespace(available=True), object())
+    scope = MediaScope(
+        owner=MediaOwner(entry="admin", session_id="admin:1"),
+        execution_id="a" * 32, execution_kind="agent",
+    )
+    definitions = {tool.name: tool for tool in tools.bind(scope, (), model="model:1").definitions}
+    assert "按人物身份、输入来源、用途和实际画幅选择" in (
+        definitions["local_workflow_list"].usage_prompt
+    )
+    assert definitions["tts_generate"].plugin_id == "gpt_sovits"
+    assert "用户明确要求文字或拒绝语音时不要调用" in GPT_SOVITS_METADATA.usage_prompt
+    assert "每次请求最多生成一条语音" in definitions["tts_generate"].usage_prompt
+    assert definitions["local_workflow_list"].plugin_id == "comfy"
+    assert "主动考虑使用本轮已授权的 ComfyUI 工具" in COMFY_METADATA.usage_prompt
+
+
+@pytest.mark.parametrize("tool_name,plugin_rule", [
+    ("local_workflow_list", "主动考虑使用本轮已授权的 ComfyUI 工具"),
+    ("tts_generate", "可以根据对话内容、语气和表达效果选择文字"),
+    ("mention_member", "主动使用本轮已授权的 QQBot 工具"),
+    ("memory", None),
+    ("image_generate", None),
+])
+async def test_plugin_level_rules_follow_selected_qq_tools(tool_name, plugin_rule):
+    """插件级规则只对最终绑定的插件工具注入一次，不因 QQ 令牌承载普通工具而注入。"""
+    store = ToolSessionStore(ttl_seconds=30, max_sessions=1)
+    token = await store.create(ChatToolContext(
+        session_id="group:1", user_id="1", allowed_tools=frozenset({tool_name}),
+    ))
+    bridge = ChatToolBridge(ChatMcpServer(
+        store=store, registry=build_chat_tool_registry(), allowed_hosts=["localhost:*"],
+    ))
+    runtime = ToolRuntime(McpConnector(McpCredentials()), chat_bridge=bridge)
+    snapshot = SimpleNamespace(agent=None, mcps=())
+    request = AgentRequest(prompt="当前请求", session_id="group:1", request_id="r")
+    authority = ExecutionAuthority(
+        entry="qq", allowed_tools=(tool_name,), chat_token=SecretStr(token),
+    )
+    async with runtime.open(snapshot, request, authority) as bound:
+        prompt = AgentPromptBuilder.build(
+            "角色", (), bound.definitions, usage_prompts=bound.usage_prompts,
+        )
+        if plugin_rule is None:
+            assert "当前已授权插件的使用规则" not in prompt
+        else:
+            assert plugin_rule in prompt
+            assert prompt.count(plugin_rule) == 1
+        assert "plugin_id" not in bound.definitions[0].model_dump()
+
+
+async def test_bilibili_plugin_and_tool_rules_follow_selected_read_tool():
+    """B 站只在最终授权工具绑定后注入插件规则及该工具规则，不泄漏发布约束。"""
+    assert set(BILIBILI_USAGE_PROMPTS) == BILIBILI_TOOLS
+    assert set(GPT_SOVITS_USAGE_PROMPTS) == {"tts_generate"}
+    runtime = ToolRuntime(
+        McpConnector(McpCredentials()),
+        bilibili_tools=BilibiliTools(lambda: object(), lambda: set()),
+    )
+    snapshot = SimpleNamespace(agent=None, mcps=())
+    request = AgentRequest(prompt="查询投稿", session_id="admin:1", request_id="r")
+    authority = ExecutionAuthority(
+        entry="admin", allowed_tools=("bilibili_get_my_videos",),
+    )
+    async with runtime.open(snapshot, request, authority) as bound:
+        assert [tool.name for tool in bound.definitions] == ["bilibili_get_my_videos"]
+        prompt = AgentPromptBuilder.build(
+            "角色", (), bound.definitions, usage_prompts=bound.usage_prompts,
+        )
+        assert "用户明确要求查询、发布或回复 B 站内容" in prompt
+        assert "不把它当作收藏或历史记录" in prompt
+        assert "回复评论前读取并确认" not in prompt
+        assert "plugin_id" not in bound.definitions[0].model_dump()
 
 
 async def test_revoked_token_prevents_second_call():

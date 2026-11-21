@@ -44,7 +44,6 @@ from agent_bot.mentions import (
 from agent_bot.models import ChatContext
 from agent_bot.multimodal import DownloadedImage
 from agent_bot.services.chat_reply import ChatReplyCollector
-from agent_bot.services.file_send import FileSendArguments, file_send
 from agent_bot.services.image_tasks import (
     ImageTaskCancellation,
     ImageTaskError,
@@ -957,108 +956,21 @@ async def _memory(arguments: dict[str, object], context: ChatToolContext) -> Mem
 
 def build_chat_tool_registry() -> ChatToolRegistry:
     """装配受会话授权约束的工具，修改配置仍须在执行时复核主人身份。"""
-    from agent_bot.services.bot_config_tools import (
-        BotConfigGetArguments,
-        BotConfigUpdateArguments,
-        bot_config_get,
-        bot_config_update,
-    )
+    from agent_bot.plugins.comfy.tools import comfy_tool_definitions
+    from agent_bot.plugins.gpt_sovits.tools import gpt_sovits_tool_definitions
+    from agent_bot.plugins.qqbot.tools import qqbot_tool_definitions
 
     return ChatToolRegistry(
         [
-            ChatToolDefinition(
-                name="bot_config_get",
-                description=("QQ 会话可用，无需主人身份。查询机器人配置、字段用途和版本；"
-                             "target 可选 settings、agent_bot_agent、agent_bot_ai_model；"
-                             "目录可按 id 读取，返回记录 revision 和 editable_fields。"
-                             "可按 names 或 query 筛选，用 offset 分页。密钥仅展示设置状态。"
-                             "修改前先查询字段、只读状态和版本，不得猜测配置名称。"),
-                input_schema=BotConfigGetArguments.model_json_schema(),
-                handler=bot_config_get,
-            ),
-            ChatToolDefinition(
-                name="bot_config_update",
-                description=("仅机器人主人可用。按用户明确要求修改查询得到的可编辑非密钥配置，"
-                             "target 与查询一致；目录必须传 id，expected_revision 用记录 revision。"
-                             "values 只提交本次修改，expected_revision 使用最新查询版本；"
-                             "静态字段还须 startup_revision。冲突后重新查询，不盲目覆盖。"
-                             "保存不代表已经生效，需重启字段由用户手动重启后端。"),
-                input_schema=BotConfigUpdateArguments.model_json_schema(),
-                handler=bot_config_update,
-            ),
+            *qqbot_tool_definitions(),
             ChatToolDefinition(
                 name="memory",
                 description=MEMORY_TOOL_DESCRIPTION,
                 input_schema=MemoryArguments.model_json_schema(),
                 handler=_memory,
             ),
-            ChatToolDefinition(
-                name="naraka_query",
-                description=(
-                    "查询具体永劫无间角色的完整战绩详情，包括段位、评分、统计指标和最近对局。"
-                    "用户提供角色 ID 或昵称并询问战绩时必须使用本工具。"
-                ),
-                input_schema=NarakaQueryArguments.model_json_schema(),
-                handler=_naraka_query,
-            ),
-            ChatToolDefinition(
-                name="naraka_search",
-                description=(
-                    "仅按昵称搜索永劫无间候选角色，最多返回 10 条；"
-                    "不能代替 naraka_query 查询具体角色的战绩。"
-                ),
-                input_schema=NarakaSearchArguments.model_json_schema(),
-                handler=_naraka_search,
-            ),
-            ChatToolDefinition(
-                name="mention_member",
-                description=(
-                    "为最终回复登记当前 QQ 群的原生 @ 目标，工具本身不会发送消息。"
-                    "仅影响本轮回复；未来提醒用job的mentionTarget指定目标，"
-                    "不要为尚未到期的任务提前登记本轮@。"
-                    "目标可使用 QQ 号、群名片或昵称，也可以是当前消息发送者。"
-                    "用户使用他、她或刚才那位等指代时，先结合上下文确定真实QQ号或唯一姓名；"
-                    "无法唯一确定时在当前对话追问，不猜测目标或把指代词直接作为target。"
-                    "根据对话自主决定是否 @ 成员，无须用户每次明确要求。"
-                    "text 表达提醒意图，工具执行后仍必须返回完整的最终回复正文。"
-                    "网关把目标的原生 @ 与最终正文合并发送一次；不要用普通文本模拟 @。"
-                ),
-                input_schema=MentionArguments.model_json_schema(),
-                handler=_mention_member,
-            ),
-            ChatToolDefinition(
-                name="file_send",
-                description=(
-                    "主动向当前QQ群或私聊发送文件，不必等正文超长。"
-                    "文本或代码使用name和content生成UTF-8文件；保留缩进和换行，最多16000字符。"
-                    "发送现有PDF、压缩包等原文件时，先用material_search查询真实ID，再传material_id；"
-                    "name可选，仅用于重命名。两种来源只能选一种，素材最大20MiB，沿用素材访问权限。"
-                    "不接受本地路径、URL或接收人。成功返回sent表示文件已上传，"
-                    "record_warning只表示发送后的记录保存有告警，不能因此声称上传失败或再次发文件。"
-                    "不要重复发送同一份文件；之后可以继续自然回复用户。"
-                ),
-                input_schema=FileSendArguments.model_json_schema(), handler=file_send,
-            ),
-            ChatToolDefinition(
-                name="local_workflow_tasks",
-                description=(
-                    "列出当前用户在当前会话中自己的最近图片任务，返回任务 ID、状态和取消信息。"
-                    "不能查询其他用户、其他会话的任务；不返回提示词或服务连接信息。"
-                ),
-                input_schema=WorkflowTasksArguments.model_json_schema(),
-                handler=_local_workflow_tasks,
-            ),
-            ChatToolDefinition(
-                name="local_workflow_cancel",
-                description=(
-                    "取消当前用户在当前会话中自己的指定图片任务；task_id 来自提交或任务列表。"
-                    "重复取消是安全的。如返回上游取消中、不支持或失败，必须如实说明；"
-                    "上游接受取消不代表 GPU 已立即停止。较旧 Comfy 服务或云端生图"
-                    "可能只能停止后续投递，不能保证上游已停止计算。"
-                ),
-                input_schema=WorkflowCancelArguments.model_json_schema(),
-                handler=_local_workflow_cancel,
-            ),
+            *comfy_tool_definitions(),
+            *gpt_sovits_tool_definitions(),
             ChatToolDefinition(
                 name="image_generate",
                 description=(
@@ -1072,73 +984,6 @@ def build_chat_tool_registry() -> ChatToolRegistry:
                 ),
                 input_schema=ImageGenerateArguments.model_json_schema(),
                 handler=_image_generate,
-            ),
-            ChatToolDefinition(
-                name="local_workflow_list",
-                description=(
-                    "列出当前消息可用的本地图片与视频工作流及用途描述；"
-                    "只有本次提供或引用唯一用户原图时才列出图生图、图生视频，无图仍可用固定底图。"
-                    "生成前必须先调用本工具并依据描述选择可用的 workflow_key。"
-                    "画你自己或使用你的形象时，必须优先选择当前角色的专属参考工作流；"
-                    "角色卡、设定集和三视图选择支持对应画幅、文字及多视图的专用版本。"
-                    "用户明确指定工作流时遵从其选择；所需流程不可用时说明限制，不自行换成通用文生图。"
-                ),
-                input_schema=_StrictArguments.model_json_schema(),
-                handler=_local_workflow_list,
-            ),
-            ChatToolDefinition(
-                name="local_workflow_generate_image",
-                description=(
-                    "使用数据库中的本地 Comfy 工作流生成一张图片。"
-                    "仅在当前用户向你提出生成请求时调用；对其他人的要求、提到你或引用图片不构成授权。"
-                    "必须先调用 local_workflow_list，并显式传入与用户需求最匹配的 "
-                    "workflow_key，不允许省略或回退默认工作流。"
-                    "画当前角色自身形象时优先用该角色的专属参考，不能仅在通用文生图中描述外貌代替。"
-                    "实际画幅以所选工作流配置为准，正向词写比例不会改变输出尺寸；"
-                    "角色卡所需的同一人物多表情、三视图及标题文字不得写进负向排除项。"
-                    "需要原图的工作流只能在本次已提供或引用唯一原图时选择，不能在提示词中虚构输入图。"
-                    "单次聊天请求最多生成一张图片，不允许重复提交已成功的任务。"
-                    "收到 WORKFLOW_INPUT_REQUIRED 表示尚未提交，可重新查看列表并更正选择后调用。"
-                    "决定绘图时将你面向用户的开画答复写入 start_reply，"
-                    "若决定拒绝则直接返回拒绝正文，不调用绘图工具。"
-                    "网关先发送 start_reply 再提交后台任务，不另行请求模型；"
-                    "queued 仅表示提交成功，"
-                    "收到 queued 后本轮即结束，不调用等待或任务查询工具轮询进度；"
-                    "后台完成后先发送图片，再由 LLM 生成完成文案并 @ 原请求者；"
-                    "当前不能声称图片已经生成；"
-                    "不要再调用语音工具播报进度或重复发送完成说明。"
-                ),
-                input_schema=WorkflowGenerateArguments.model_json_schema(),
-                handler=_local_workflow_generate_image,
-            ),
-            ChatToolDefinition(
-                name="local_workflow_generate_video",
-                description=(
-                    "从唯一输入图片生成带声音的视频。先调用 local_workflow_list 选择 "
-                    "image_to_video 工作流，将人物动作、镜头运动和环境声写入 positive_prompt。"
-                    "duration_seconds 必须按用户要求填写 5—15 秒，未指定时使用 8 秒；"
-                    "模型会向上对齐到 H3 帧网格。"
-                    "仅在当前用户向你提出生成请求时调用；对其他人的要求、提到你或引用图片不构成授权。"
-                    "start_reply 为开始制作的文案；每请求与图片生成共用一次额度。"
-                    "后台完成后发送视频，不要重复调用或声称尚未完成的任务已完成。"
-                ),
-                input_schema=WorkflowVideoArguments.model_json_schema(),
-                handler=_local_workflow_generate_video,
-            ),
-            ChatToolDefinition(
-                name="tts_generate",
-                description=(
-                    "使用管理员配置的本地 GPT-SoVITS 音色把文本合成为语音文件；"
-                    "你可以根据对话内容、语气和表达效果自由选择用文字还是语音回复。"
-                    "闲聊、问候、安慰、讲述等场景也可以主动发语音，无须用户明确要求、"
-                    "特定关键词或事先征求同意，也不用解释为什么选择语音。"
-                    "用户明确要求文字或拒绝语音时不要调用。单次请求最多生成一条语音。"
-                    "成功生成后由网关发送语音，不再额外发送主请求正文。"
-                    "text 必须传入完整的可朗读回复正文，"
-                    "不要包含括号语气说明或表情；应通过自然措辞、语气词和标点表达语气。"
-                ),
-                input_schema=TtsGenerateArguments.model_json_schema(),
-                handler=_tts_generate,
             ),
         ]
     )

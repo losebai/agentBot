@@ -60,6 +60,7 @@ class StickerToolSession:
         models = {"sticker_search": StickerSearchArguments, "sticker_send": StickerSendArguments}
         self.definitions = tuple(ToolDefinition(
             name=name, source="builtin", description=_DESCRIPTIONS[name],
+            plugin_id="stickers",
             usage_prompt=USAGE_PROMPTS[name],
             input_schema=project_local_schema(name, model.model_json_schema()),
         ) for name, model in models.items() if name in tools.allowed_tools)

@@ -18,12 +18,13 @@ PluginStatus = Literal["disabled", "prepared", "running", "stopped", "failed"]
 
 @dataclass(frozen=True, slots=True)
 class PluginMetadata:
-    """供配置校验和管理界面读取的不可变插件身份。"""
+    """不可变插件身份及仅供 Agent 系统消息使用的插件级规则。"""
 
     id: str
     name: str
     version: str
     description: str
+    usage_prompt: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -199,19 +199,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/release_windows.ps1
 ```
 
 脚本读取项目版本，完成测试、安装器与 SQL 包构建、上传校验及公网验证。
-也可加 `-Version 0.6.6` 自动同步项目版本及固定版本断言；先准备 `sql/UPGRADE-0.6.6.md`。
+也可加 `-Version 0.6.7` 自动同步项目版本及固定版本断言；先准备 `sql/UPGRADE-0.6.7.md`。
 参数与环境要求见 [发布说明](deploy/README.md#一键构建并发布)。
 
-当前 Windows 发布版本：**0.6.6**。后续安装与更新以下载站的
+当前 Windows 发布版本：**0.6.7**。后续安装与更新以下载站的
 [`latest.json`](https://public.loserbai.cn/agentbot/latest.json) 为准。
 
-0.6.6 延续定时 Agent、周期任务、持续互动 Agent、角色模型目录解析和 MCP 并行工具调用，
-并优化调用链路性能与桌面更新能力。[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.6-sql.zip)
+0.6.7 更新 QQ 连接器、插件工具使用规则与 Agent 执行轨迹展示。
+[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.7-sql.zip)
 同时提供 MySQL、SQLite 完整初始化与适用增量。
 
 本版不新增业务表、字段或索引；从 0.6.3 升级时仍会按登记清单补齐
 `knowledge-review-index-v1`。更新后首次启动必须迁移、核验成功才会提供服务，失败返回非零并停止启动；
-安装器完成文件替换不代表数据库已升级。详见 [0.6.6 升级说明](sql/UPGRADE-0.6.6.md)。
+安装器完成文件替换不代表数据库已升级。详见 [0.6.7 升级说明](sql/UPGRADE-0.6.7.md)。
 
 适用于 Windows 10/11 x64，无需安装 Python、uv 或 Node.js。
 
@@ -745,7 +745,7 @@ Windows 独立桌面版可执行 `powershell -ExecutionPolicy Bypass -File tools
 ```powershell
 npm --prefix web run build
 uv build
-uv run python tools/check_package.py dist/taobot-0.6.6-py3-none-any.whl
+uv run python tools/check_package.py dist/taobot-0.6.7-py3-none-any.whl
 ```
 
 wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行模块、静态界面和 SQL 资源，并排除凭据、缓存、日志及媒体文件。
@@ -754,7 +754,7 @@ wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行�
 
 ```powershell
 uv venv --python 3.12
-uv pip install "D:\packages\taobot-0.6.6-py3-none-any.whl"
+uv pip install "D:\packages\taobot-0.6.7-py3-none-any.whl"
 .venv\Scripts\taobot.exe --help
 ```
 

@@ -156,8 +156,14 @@ def build_agent_graph(
         final_only=not definitions,
         habits=prepared.evolution_prompt,
         system_context=system_context,
-        usage_prompts=tools.bound.usage_prompts,
     )
+    usage_context_messages = tuple(
+        TurnMessage(
+            role="system", text=AgentPromptBuilder.normalize(text), context_label=label,
+        )
+        for label, text in tools.bound.usage_contexts
+    )
+    initial[0:0] = usage_context_messages
     initial = _trim_initial_history(
         initial,
         tools.bound.context_messages,
@@ -224,9 +230,10 @@ def build_agent_graph(
         prompt = AgentPromptBuilder.build(
             role, prepared.snapshot.skills, definitions, final_only=final_only,
             habits=prepared.evolution_prompt, system_context=system_context,
-            usage_prompts=tools.bound.usage_prompts,
         )
         active_definitions = () if final_only else definitions
+        if final_only:
+            base = [message for message in base if message.context_label is None]
         base = _trim_initial_history(
             base,
             (),

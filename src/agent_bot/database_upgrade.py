@@ -97,6 +97,8 @@ MIGRATIONS = (
               'sqlite/v0.6.3.sql#job-recurring', True),
     Migration('0.6.4', 'knowledge-review-index-v1', 'mysql/v0.6.4.sql#knowledge-review-index',
               'sqlite/v0.6.4.sql#knowledge-review-index', True),
+    Migration('0.6.5', 'mcp-usage-prompt-v1', 'mysql/v0.6.5.sql#mcp-usage-prompt',
+              'sqlite/v0.6.5.sql#mcp-usage-prompt', True),
 )
 
 
@@ -466,6 +468,58 @@ def _upgrade_personality(connection: Any, backend: str, script: str) -> None:
     _validate_personality(connection, backend)
 
 
+def _mcp_usage_prompt_column(connection: Any, backend: str) -> tuple[str, bool, Any] | None:
+    """读取 MCP 使用规则列，区分尚未新增与 MySQL 隐式提交的中间状态。"""
+    with connection.cursor() as cursor:
+        if backend == "mysql":
+            cursor.execute(
+                "SELECT DATA_TYPE AS data_type,IS_NULLABLE AS is_nullable,"
+                "COLUMN_DEFAULT AS column_default FROM information_schema.columns "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='agent_bot_mcp' "
+                "AND COLUMN_NAME='usage_prompt'"
+            )
+            row = cursor.fetchone()
+            if row:
+                return row["data_type"], row["is_nullable"] == "NO", row["column_default"]
+            return None
+        cursor.execute("PRAGMA table_info(agent_bot_mcp)")
+        for row in cursor.fetchall():
+            if row["name"] == "usage_prompt":
+                return row["type"].lower(), bool(row["notnull"]), row["dflt_value"]
+    return None
+
+
+def _validate_mcp_usage_prompt(connection: Any, backend: str) -> None:
+    """校验 MCP 使用规则列与完整初始化结构一致。"""
+    expected = ("mediumtext", True, None) if backend == "mysql" else ("text", True, "''")
+    if _mcp_usage_prompt_column(connection, backend) != expected:
+        raise UpgradeError("MCP 使用规则字段结构不匹配，停止启动；请核对 MCP 增量。")
+
+
+def _upgrade_mcp_usage_prompt(connection: Any, backend: str, script: str) -> None:
+    """恢复 MySQL 非空文本列迁移，避免旧数据阻止新增列。"""
+    if backend == "sqlite":
+        if _mcp_usage_prompt_column(connection, backend) is None:
+            _execute(connection, script)
+        _validate_mcp_usage_prompt(connection, backend)
+        return
+    column = _mcp_usage_prompt_column(connection, backend)
+    with connection.cursor() as cursor:
+        if column is None:
+            cursor.execute(
+                "ALTER TABLE agent_bot_mcp ADD COLUMN usage_prompt MEDIUMTEXT NULL"
+            )
+            column = _mcp_usage_prompt_column(connection, backend)
+        if column == ("mediumtext", False, None):
+            cursor.execute(
+                "UPDATE agent_bot_mcp SET usage_prompt='' WHERE usage_prompt IS NULL"
+            )
+            cursor.execute(
+                "ALTER TABLE agent_bot_mcp MODIFY COLUMN usage_prompt MEDIUMTEXT NOT NULL"
+            )
+    _validate_mcp_usage_prompt(connection, backend)
+
+
 def _upgrade_call_classification(connection: Any, backend: str, script: str) -> None:
     """按已提交的生成列和索引恢复中断，拒绝普通列或错误索引冒充分类结构。"""
     statements = split_sql(script)
@@ -730,9 +784,14 @@ def upgrade_database(
                     if old and (
                         old["checksum"] != checksum or old["target_version"] != item.version
                     ):
-                        raise UpgradeError(
-                            f"已登记迁移校验和或版本变化：{item.name}；请恢复匹配发布资源。"
-                        )
+                        if not (
+                            item.name == "mcp-usage-prompt-v1"
+                            and old["target_version"] == item.version
+                            and old["status"] in {"applied", "failed"}
+                        ):
+                            raise UpgradeError(
+                                f"已登记迁移校验和或版本变化：{item.name}；请恢复匹配发布资源。"
+                            )
                     if old and old["status"] == "applied":
                         continue
                     if old and not item.reentrant:
@@ -758,6 +817,8 @@ def upgrade_database(
                         connection.commit()
                     if item.name == "agent-personality-v1":
                         _upgrade_personality(connection, params.backend, script)
+                    elif item.name == "mcp-usage-prompt-v1":
+                        _upgrade_mcp_usage_prompt(connection, params.backend, script)
                     elif item.name == "call-record-classification-v1":
                         _upgrade_call_classification(connection, params.backend, script)
                     elif item.name == "call-record-read-indexes-v1":

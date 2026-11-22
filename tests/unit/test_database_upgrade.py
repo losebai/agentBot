@@ -152,6 +152,7 @@ def test_unversioned_database_upgrades_and_second_start_has_no_ddl(legacy_databa
         "provider-user-agent-v1", "job-recovery-v1", "call-record-classification-v1",
         "persistent-agent-v1", "agent-portrait-v1", "job-agent-execution-v1",
         "call-record-read-indexes-v1", "job-recurring-v1", "knowledge-review-index-v1",
+        "mcp-usage-prompt-v1",
     )
     assert query(legacy_database, "SELECT value FROM private_business") == [("must-preserve",)]
     assert query(legacy_database, "SELECT version FROM agent_bot_schema_version") == [
@@ -159,7 +160,7 @@ def test_unversioned_database_upgrades_and_second_start_has_no_ddl(legacy_databa
     ]
     second = upgrade_database(legacy_database, read_resource=resource)
     assert second.applied == () and second.previous_version == __version__
-    assert query(legacy_database, "SELECT count(*) FROM agent_bot_schema_migration") == [(16,)]
+    assert query(legacy_database, "SELECT count(*) FROM agent_bot_schema_migration") == [(17,)]
     assert query(
         legacy_database,
         "SELECT count(*) FROM pragma_table_info('agent_bot_ai_provider') "
@@ -257,7 +258,7 @@ def test_two_startups_serialize_and_only_one_applies_migration(legacy_database):
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda _: start(), range(2)))
-    assert sorted(len(result.applied) for result in results) == [0, 16]
+    assert sorted(len(result.applied) for result in results) == [0, 17]
 
 
 def test_missing_existing_sqlite_file_is_not_created(tmp_path):
@@ -288,7 +289,7 @@ def test_recorded_old_version_can_add_structure_required_by_new_version(legacy_d
         migrations=(*MIGRATIONS, next_step),
         read_resource=lambda name: creation if name == "workflow.sql" else resource(name),
     )
-    assert result.applied == ("new-workflow-table",)
+    assert result.applied == ("mcp-usage-prompt-v1", "new-workflow-table")
     assert result.current_version == "0.6.6"
 
 
@@ -422,7 +423,8 @@ def test_autonomy_upgrade_from_released_version_matches_fresh_schema(legacy_data
     assert result.previous_version == '0.6.2'
     assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1',
                               'job-agent-execution-v1', 'call-record-read-indexes-v1',
-                              'job-recurring-v1', 'knowledge-review-index-v1')
+                              'job-recurring-v1', 'knowledge-review-index-v1',
+                              'mcp-usage-prompt-v1')
     with sqlite3.connect(legacy_database.sqlite_path) as upgraded, sqlite3.connect(
         tmp_path / 'fresh-autonomy.db'
     ) as fresh:
@@ -484,7 +486,7 @@ def test_portrait_supplement_upgrades_existing_063_and_matches_fresh(legacy_data
     result = upgrade_database(legacy_database, read_resource=resource)
     assert result.previous_version == "0.6.3"
     assert result.applied == ("agent-portrait-v1", "job-agent-execution-v1",
-                              "knowledge-review-index-v1")
+                              "knowledge-review-index-v1", "mcp-usage-prompt-v1")
     with sqlite3.connect(legacy_database.sqlite_path) as upgraded, sqlite3.connect(
         tmp_path / "fresh-portrait.db"
     ) as fresh:
@@ -536,7 +538,8 @@ def test_job_execution_upgrades_existing_063_without_rewriting_old_task(legacy_d
     job_legacy_063(legacy_database)
     result = upgrade_database(legacy_database, read_resource=resource)
     assert result.previous_version == "0.6.3"
-    assert result.applied == ("job-agent-execution-v1", "knowledge-review-index-v1")
+    assert result.applied == ("job-agent-execution-v1", "knowledge-review-index-v1",
+                              "mcp-usage-prompt-v1")
     assert query(legacy_database, "SELECT value FROM private_business") == [("must-preserve",)]
     assert upgrade_database(legacy_database, read_resource=resource).applied == ()
 

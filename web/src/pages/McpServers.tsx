@@ -6,7 +6,7 @@ import { CredentialInput } from '../components/CredentialInput';
 import { DirectoryEditor, ToolNamesInput } from '../components/DirectoryEditor';
 import { McpTools } from '../components/McpTools';
 
-const empty:McpDraft={name:'',code:'',description:'',enabled:false,category:'general',transport:'streamable',endpoint:'',allowed_tools:['*'],search_tool:null,timeout_seconds:10,required:false};
+const empty:McpDraft={name:'',code:'',description:'',enabled:false,category:'general',transport:'streamable',endpoint:'',usage_prompt:'',allowed_tools:['*'],search_tool:null,timeout_seconds:10,required:false};
 /** 远程服务使用 MCP 协议，独立连接配置保存在数据库，令牌只通过表单提交。 */
 export function McpServers({token}:{token:string}) {
   const api=useMemo(()=>new AgentApi(token),[token]);
@@ -16,6 +16,7 @@ export function McpServers({token}:{token:string}) {
     <label>分类<ChoiceSelect aria-label="分类" value={draft.category} onChange={e=>set({...draft,category:e as McpDraft['category']})}><option value="general">通用工具</option><option value="search">网页搜索</option></ChoiceSelect></label>
     <label>连接协议<ChoiceSelect aria-label="连接协议" value={draft.transport} onChange={e=>set({...draft,transport:e as McpDraft['transport']})}><option value="streamable">Streamable HTTP</option><option value="sse">SSE</option></ChoiceSelect></label>
     <label>服务地址<input required type="url" maxLength={512} value={draft.endpoint} onChange={e=>set({...draft,endpoint:e.target.value})}/></label>
+    <label>服务使用提示词<textarea maxLength={16000} placeholder="使用 Markdown 描述何时调用、工具组合和失败处理规则" value={draft.usage_prompt} onChange={e=>set({...draft,usage_prompt:e.target.value})}/></label>
     <CredentialInput label="访问令牌" value={draft.credential} onChange={credential=>set({...draft,credential})} editing={Boolean(item)} configured={item?.credential_set||false} available={item?.credential_available??true}/>
     <McpTools api={api} server={item} allowedTools={draft.allowed_tools}
       connectionChanged={Boolean(item&&(draft.endpoint!==item.endpoint||draft.transport!==item.transport||draft.timeout_seconds!==item.timeout_seconds||draft.credential!==undefined))}

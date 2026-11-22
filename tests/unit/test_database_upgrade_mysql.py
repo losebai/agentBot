@@ -70,6 +70,10 @@ def mysql_factory(
         split_sql(resource('mysql/v0.6.4.sql#knowledge-review-index')),
         split_sql(resource('sqlite/v0.6.4.sql#knowledge-review-index')), strict=True,
     ))
+    mcp_usage_translations = dict(zip(
+        split_sql(resource('mysql/v0.6.5.sql#mcp-usage-prompt')),
+        split_sql(resource('sqlite/v0.6.5.sql#mcp-usage-prompt')), strict=True,
+    ))
     with sqlite3.connect(":memory:") as parser:
         parser.executescript(resource("sqlite/v0.5.7.sql#startup-versioning"))
         parser.executescript(resource("sqlite/v0.5.7.sql#bilibili-init"))
@@ -153,6 +157,7 @@ def mysql_factory(
             sql = classification_translations.get(sql, sql)
             sql = read_index_translations.get(sql, sql)
             sql = review_index_translations.get(sql, sql)
+            sql = mcp_usage_translations.get(sql, sql)
             sql = job_translations.get(sql, sql)
             sql = recurring_translations.get(sql, sql)
             if "GET_LOCK" in sql:
@@ -202,6 +207,14 @@ def mysql_factory(
                         {"data_type": row[2].lower(), "is_nullable": "NO" if row[3] else "YES",
                          "column_default": row[4]}
                         for row in columns if row[1] == 'personality_prompt'
+                    ]
+                    return
+                if "TABLE_NAME='agent_bot_mcp'" in sql:
+                    columns = self.owner.inner._db.execute('PRAGMA table_info(agent_bot_mcp)')
+                    self.rows = [
+                        {"data_type": "mediumtext", "is_nullable": "NO",
+                         "column_default": None}
+                        for row in columns if row[1] == 'usage_prompt'
                     ]
                     return
                 if "COLUMN_NAME='knowledge_review_status'" in sql:
@@ -326,6 +339,26 @@ def mysql_factory(
                         state.fail_personality = None
                         raise pymysql.OperationalError(1205, 'offline interrupted after MODIFY')
                     return
+            if sql.startswith('ALTER TABLE agent_bot_mcp ADD COLUMN usage_prompt'):
+                self.inner.execute(sql)
+                self.owner.commit()
+                return
+            if sql.startswith('ALTER TABLE agent_bot_mcp MODIFY COLUMN usage_prompt'):
+                self.owner.commit()
+                schema = self.owner.inner._db.execute(
+                    "SELECT sql FROM sqlite_master WHERE name='agent_bot_mcp'",
+                ).fetchone()[0]
+                changed = schema.replace('usage_prompt MEDIUMTEXT',
+                                         'usage_prompt MEDIUMTEXT NOT NULL')
+                self.owner.inner._db.execute('PRAGMA writable_schema=ON')
+                self.owner.inner._db.execute(
+                    "UPDATE sqlite_master SET sql=? WHERE name='agent_bot_mcp'", (changed,),
+                )
+                version = self.owner.inner._db.execute('PRAGMA schema_version').fetchone()[0]
+                self.owner.inner._db.execute(f'PRAGMA schema_version={version + 1}')
+                self.owner.inner._db.execute('PRAGMA writable_schema=OFF')
+                self.owner.commit()
+                return
             if sql.startswith("ALTER TABLE agent_bot_job ADD COLUMN"):
                 self.inner.execute(sql, values)
                 self.owner.commit()
@@ -441,6 +474,7 @@ def test_mysql_known_idempotent_step_resumes_after_partial_ddl(legacy_database):
         "provider-user-agent-v1", "job-recovery-v1", "call-record-classification-v1",
         "persistent-agent-v1", "agent-portrait-v1", "job-agent-execution-v1",
         "call-record-read-indexes-v1", "job-recurring-v1", "knowledge-review-index-v1",
+        "mcp-usage-prompt-v1",
     )
     assert state.closed == 2
     assert sum("GET_LOCK" in event for event in state.events) == 2
@@ -482,7 +516,7 @@ def test_mysql_personality_resumes_partial_ddl_without_touching_roles(
                               'job-recovery-v1', 'call-record-classification-v1',
                               'persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1',
                               'call-record-read-indexes-v1', 'job-recurring-v1',
-                              'knowledge-review-index-v1')
+                              'knowledge-review-index-v1', 'mcp-usage-prompt-v1')
     assert query(legacy_database, 'SELECT * FROM agent_bot_agent ORDER BY id') == [
         (*before[0], '保留人格'), (*before[1], ''),
     ]
@@ -524,7 +558,7 @@ def test_mysql_classification_resumes_after_column_commit(legacy_database):  # n
     assert result.applied == ("call-record-classification-v1", "persistent-agent-v1",
                               "agent-portrait-v1", "job-agent-execution-v1",
                               "call-record-read-indexes-v1", "job-recurring-v1",
-                              "knowledge-review-index-v1")
+                              "knowledge-review-index-v1", "mcp-usage-prompt-v1")
     indexes = query(legacy_database, "PRAGMA index_info(idx_call_system_time)")
     assert [row[2] for row in indexes] == ["system_kind", "create_time", "id"]
     assert sum("ADD COLUMN system_kind" in event for event in state.events) == 1
@@ -545,7 +579,7 @@ def test_mysql_autonomy_partial_ddl_resumes_before_version_advance(legacy_databa
     result = upgrade_database(params, connect=connect, read_resource=resource)
     assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1', 'job-agent-execution-v1',
                               'call-record-read-indexes-v1', 'job-recurring-v1',
-                              'knowledge-review-index-v1')
+                              'knowledge-review-index-v1', 'mcp-usage-prompt-v1')
     assert result.current_version == __version__
     assert upgrade_database(params, connect=connect, read_resource=resource).applied == ()
 
@@ -574,6 +608,7 @@ def test_mysql_job_columns_resume_after_first_committed_add(legacy_database):  #
     assert query(legacy_database, "SELECT count(*) FROM pragma_table_info('agent_bot_job') "
                  "WHERE name='execution_context'") == [(0,)]
     result = upgrade_database(params, connect=connect, read_resource=resource)
-    assert result.applied == ("job-agent-execution-v1", "knowledge-review-index-v1")
+    assert result.applied == ("job-agent-execution-v1", "knowledge-review-index-v1",
+                              "mcp-usage-prompt-v1")
     assert sum("ADD COLUMN agent_code" in event for event in state.events) == 1
     assert query(legacy_database, "SELECT value FROM private_business") == [("must-preserve",)]

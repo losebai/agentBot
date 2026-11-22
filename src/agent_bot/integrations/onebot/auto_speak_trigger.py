@@ -68,7 +68,7 @@ class GroupAutoSpeakTrigger:
         self._group_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     async def handle(self, bot: Bot, event: GroupMessageEvent) -> None:
-        """非目标记录未回复状态；目标在群锁内保存快照再判断，禁止冒充机器人发送。"""
+        """非目标只记录群消息；目标在群锁内保存快照再判断，禁止冒充机器人发送。"""
 
         bot_id = str(bot.self_id)
         group_id = str(event.group_id)
@@ -77,8 +77,6 @@ class GroupAutoSpeakTrigger:
         service = self._service_provider()
         if service is None or not service.accepts_message(bot_id, group_id):
             await self._record_recent_group_text(bot, event)
-            if self._no_reply_recorder is not None:
-                await self._no_reply_recorder(bot, event, "普通群消息未触发回复")
             return
 
         lock = self._group_locks.setdefault((bot_id, group_id), asyncio.Lock())

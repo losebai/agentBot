@@ -16,7 +16,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from agent_bot.agent.contracts import MAX_MCP_TOOLS, ServiceWarning
 from agent_bot.agent.errors import AgentError
-from agent_bot.agent.mcp.discovery import convert_result, discover
+from agent_bot.agent.mcp.discovery import convert_result, discover, discover_prompts
 from agent_bot.agent.mcp.http import MAX_MCP_RESPONSE_BYTES, client_factory
 from agent_bot.agent.tools.schema import ToolSchema
 from agent_bot.services.llm_timing import record_timing
@@ -71,6 +71,7 @@ class McpWorker:
         # 长连接只持有服务配置；不能继承上一请求的截止时间、身份或模型上下文。
         self.task = asyncio.create_task(self._serve(), context=contextvars.Context())
         self.tools = ()
+        self.prompt_context = ""
         self.write_stream = None
         self.http_client = None
         self.failure = None
@@ -124,11 +125,17 @@ class McpWorker:
                     ClientSession(*streams[:2], read_timeout_seconds=self.server.timeout_seconds)
                 )
                 stage = "initialize"
-                await asyncio.wait_for(session.initialize(), min(10, self.remaining()))
+                initialize = await asyncio.wait_for(
+                    session.initialize(), min(10, self.remaining()),
+                )
                 stage = "discover"
                 self.tools = await discover(
                     session, self.server, self.remaining, catalog=self.catalog,
                 )
+                if not self.catalog and initialize.capabilities.prompts is not None:
+                    self.prompt_context = await discover_prompts(
+                        session, self.server, self.remaining,
+                    )
                 self.ready.set_result(None)
 
                 async def invoke(call, future):
@@ -278,6 +285,10 @@ class McpConnection:
     def __init__(self, workers, warnings):
         self.workers, self.warnings = tuple(workers), tuple(warnings)
         self.tools = tuple(t for w in workers for t in w.tools)
+        self.prompt_contexts = tuple(
+            (worker.server.code, worker.prompt_context)
+            for worker in workers if worker.prompt_context
+        )
 
     async def call(self, call):
         for worker in self.workers:

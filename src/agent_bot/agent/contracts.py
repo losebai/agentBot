@@ -105,6 +105,7 @@ class McpFields(CodedItem):
     category: Literal["general", "search"] = "general"
     transport: Literal["streamable", "sse"] = "streamable"
     endpoint: str = Field(min_length=1, max_length=512)
+    usage_prompt: str = Field(default="", max_length=16000)
     # 空集合显式关闭全部工具；星号表示允许发现结果中的全部工具。
     allowed_tools: tuple[str, ...] = Field(max_length=MAX_MCP_TOOLS)
     # 仅兼容旧数据库列，执行时不再读取该字段或改写 MCP 原生工具参数。
@@ -257,6 +258,7 @@ class ToolDefinition(AiModel):
     description: str = Field(default="", max_length=16000)
     usage_prompt: str = Field(default="", max_length=16000, exclude=True)
     plugin_id: str = Field(default="", exclude=True)
+    usage_group: str = Field(default="", exclude=True)
     input_schema: dict[str, object]
     source: Literal["chat", "builtin", "mcp", "media"]
     parallel_safe: bool = Field(default=False, exclude=True)
@@ -297,6 +299,12 @@ class TurnMessage(AiModel):
     history_request_id: str | None = Field(default=None, exclude=True, repr=False)
     # 保留本轮宿主状态的位置标记，不改变 system 角色的信任级别或工具授权。
     current_context: bool = Field(default=False, exclude_if=lambda value: not value)
+    # 系统上下文的协议标签，区分插件、内置工具与 MCP 规则消息。
+    context_label: Literal[
+        "plugins-context", "builtin-tools-context", "mcp-context"
+    ] | None = Field(
+        default=None, exclude=True,
+    )
     text: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
     tool_result: ToolResult | None = None

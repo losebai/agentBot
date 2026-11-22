@@ -23,12 +23,14 @@ class BoundTools:
     def __init__(
         self, definitions, handlers, warnings=(), *, context_messages: tuple[TurnMessage, ...] = (),
         local_validators=None, usage_prompts: tuple[str, ...] = (),
+        usage_contexts: tuple[tuple[str, str], ...] = (),
     ):
         """定义与处理器共用授权快照，变化的主题资料单独放到本轮上下文尾部。"""
         self.definitions, self.handlers, self.warnings = definitions, handlers, warnings
         self.context_messages = context_messages
         self.local_validators = local_validators or {}
         self.usage_prompts = usage_prompts
+        self.usage_contexts = usage_contexts
 
     def validate(self, call):
         """同步验证授权、通用 schema 和本地原参数，不触发网络或工具。"""
@@ -261,24 +263,65 @@ class ToolRuntime:
                 context_messages = await self.chat_bridge.memory_context(authority)
             plugin_metadata = {plugin.metadata.id: plugin.metadata for plugin in BUILTIN_PLUGINS}
             plugin_tools = {}
-            other_prompts = []
+            mcp_tools = {}
+            builtin_tool_prompts = []
             for tool in selected:
                 if tool.plugin_id:
                     plugin_tools.setdefault(tool.plugin_id, []).append(tool)
+                elif tool.usage_group:
+                    mcp_tools.setdefault(tool.usage_group, []).append(tool)
                 elif tool.usage_prompt.strip():
-                    other_prompts.append(tool.usage_prompt.strip())
-            usage_prompts = tuple(
-                f"插件：{plugin_metadata[plugin_id].name}（{plugin_id}）\n"
-                f"已授权工具：{', '.join(tool.name for tool in tools)}\n"
-                f"插件使用规则：{plugin_metadata[plugin_id].usage_prompt.strip()}\n"
-                "工具专属规则：\n"
+                    builtin_tool_prompts.append((tool.name, tool.usage_prompt.strip()))
+            plugin_sections = tuple(
+                f"## 插件：{plugin_metadata[plugin_id].name} ({plugin_id})\n\n"
+                f"### 已授权工具\n\n"
+                + "\n".join(f"- `{tool.name}`" for tool in tools)
+                + f"\n\n### 插件使用规则\n\n"
+                f"{plugin_metadata[plugin_id].usage_prompt.strip()}\n\n"
+                "### 工具专属规则\n\n"
                 + "\n".join(
-                    f"- {tool.name}：{tool.usage_prompt.strip()}"
+                    f"- `{tool.name}`：{tool.usage_prompt.strip()}"
                     for tool in tools if tool.usage_prompt.strip()
                 )
                 for plugin_id, tools in plugin_tools.items()
-            ) + tuple(dict.fromkeys(other_prompts))
+            )
+            plugin_usage_contexts = (
+                (("plugins-context", "\n\n".join(plugin_sections)),)
+                if plugin_sections else ()
+            )
+            mcp_metadata = {f"mcp:{server.code}": server for server in servers}
+            mcp_prompt_contexts = dict(remote.prompt_contexts)
+            mcp_sections = tuple(
+                f"## MCP 服务：{mcp_metadata[group].name} ({mcp_metadata[group].code})\n\n"
+                "### 已授权工具\n\n"
+                + "\n".join(f"- `{tool.name}`" for tool in tools)
+                + (
+                    f"\n\n### MCP 原生 Prompt\n\n{mcp_prompt_contexts[group[4:]]}"
+                    if group[4:] in mcp_prompt_contexts else ""
+                )
+                + (
+                    f"\n\n### 宿主补充规则\n\n{mcp_metadata[group].usage_prompt.strip()}"
+                    if mcp_metadata[group].usage_prompt.strip() else ""
+                )
+                for group, tools in mcp_tools.items()
+                if group in mcp_metadata
+            )
+            mcp_usage_contexts = (
+                (("mcp-context", "\n\n".join(mcp_sections)),)
+                if mcp_sections else ()
+            )
+            builtin_usage_contexts = (
+                (("builtin-tools-context", "## 内置工具使用规则\n\n" + "\n".join(
+                    f"- `{name}`：{prompt}"
+                    for name, prompt in dict.fromkeys(builtin_tool_prompts)
+                )),)
+                if builtin_tool_prompts else ()
+            )
+            usage_contexts = plugin_usage_contexts + builtin_usage_contexts + mcp_usage_contexts
+            usage_prompts = tuple(context[1] for context in usage_contexts)
+            usage_prompts += tuple(prompt for _, prompt in dict.fromkeys(builtin_tool_prompts))
             yield BoundTools(
                 selected, handlers, remote.warnings, context_messages=context_messages,
                 local_validators=local_validators, usage_prompts=usage_prompts,
+                usage_contexts=usage_contexts,
             )

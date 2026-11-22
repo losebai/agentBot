@@ -90,6 +90,12 @@ def test_unified_initialization_preserves_owned_schema_and_orders_dependencies()
                     "credential_ref VARCHAR(128)NULL",
                     "credential TEXT NULL,credential_required TINYINT NOT NULL DEFAULT 0",
                 )
+                if name == "agent_bot_mcp":
+                    expected = expected.replace(
+                        "description VARCHAR(2000)NOT NULL,",
+                        "description VARCHAR(2000)NOT NULL,"
+                        "usage_prompt MEDIUMTEXT NOT NULL,",
+                    )
                 if name == "agent_bot_ai_provider":
                     # 自定义请求标识位于连接地址后，旧基线由供应商增量补齐。
                     expected = expected.replace(

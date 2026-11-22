@@ -29,7 +29,7 @@ class EmptyConnector:
     @asynccontextmanager
     async def open(self, servers, **kwargs):
         """提供空远端快照，不访问网络。"""
-        yield SimpleNamespace(tools=self.tools, call=None, warnings=())
+        yield SimpleNamespace(tools=self.tools, call=None, warnings=(), prompt_contexts=())
 
 
 class HostFixture:

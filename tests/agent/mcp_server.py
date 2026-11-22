@@ -15,7 +15,7 @@ from starlette.routing import Route
 async def peer(*, foreign=False, repeating=False, status=200, call_wait=None,
                tool_name="lookup", tool_schema=None, tool_result=None, tool_names=None,
                response_sse=False, initialize_wait=None, session_id=False, delete_wait=None,
-               tool_annotations=None, sse_async_calls=False):
+               tool_annotations=None, sse_async_calls=False, prompts=None):
     """支持真实 SSE、调用屏障和只读标记，验证并发与取消而不连接公网。"""
     queue = asyncio.Queue()
     responses = set()
@@ -61,7 +61,7 @@ async def peer(*, foreign=False, repeating=False, status=200, call_wait=None,
                 await initialize_wait.wait()
             result = {
                 "protocolVersion": "2025-03-26",
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, **({"prompts": {}} if prompts is not None else {})},
                 "serverInfo": {"name": "offline", "version": "1"},
             }
         elif method == "tools/list":
@@ -95,6 +95,16 @@ async def peer(*, foreign=False, repeating=False, status=200, call_wait=None,
             if call_wait is not None:
                 await call_wait.wait()
             result = tool_payload(data["params"])
+        elif method == "prompts/list":
+            result = {"prompts": prompts or []}
+        elif method == "prompts/get":
+            prompt = next(
+                item for item in prompts or [] if item["name"] == data["params"]["name"]
+            )
+            result = {
+                "description": prompt.get("description", ""),
+                "messages": prompt.get("messages", []),
+            }
         else:
             result = {}
         message = {"jsonrpc": "2.0", "id": data["id"], "result": result}

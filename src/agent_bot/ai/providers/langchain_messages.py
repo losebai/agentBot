@@ -20,7 +20,7 @@ def to_langchain_messages(messages: tuple[TurnMessage, ...]) -> list[BaseMessage
             result.extend(observations)
             observations.clear()
         if message.role == "system":
-            result.append(SystemMessage(content=message.text))
+            result.append(SystemMessage(content=message.text, name=message.context_label))
         elif message.role == "user":
             content = message.text
             if message.images:

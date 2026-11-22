@@ -20,7 +20,7 @@ async function openEditor(name: string) {
 }
 
 it('数据库令牌不回填，其他字段更新保留凭据，空集合表示关闭全部工具',async()=>{
-  const item={id:1,revision:1,name:'资料库',code:'library',description:'',enabled:true,category:'general',transport:'sse',endpoint:'http://localhost:9000/sse',credential_set:true,credential_available:true,allowed_tools:['lookup'],search_tool:null,timeout_seconds:10,required:false};
+  const item={id:1,revision:1,name:'资料库',code:'library',description:'',enabled:true,category:'general',transport:'sse',endpoint:'http://localhost:9000/sse',usage_prompt:'',credential_set:true,credential_available:true,allowed_tools:['lookup'],search_tool:null,timeout_seconds:10,required:false};
   const fetcher=vi.fn(async (_url,init)=>Response.json(init?.method==='PATCH'?{...item,required:true}:{items:[item],next_cursor:null}));
   vi.stubGlobal('fetch',fetcher);render(<McpServers token="offline"/>);
   await openEditor('编辑资料库');
@@ -35,7 +35,7 @@ it('数据库令牌不回填，其他字段更新保留凭据，空集合表示�
 });
 
 it('获取全部工具后可单独关闭工具并保存集合，不执行服务端工具', async () => {
-  const item = {id:2,revision:3,name:'Windows',code:'windows',description:'',enabled:true,category:'general',transport:'streamable',endpoint:'http://localhost:8000/mcp',credential_set:false,credential_available:true,allowed_tools:['*'],search_tool:null,timeout_seconds:10,required:false};
+  const item = {id:2,revision:3,name:'Windows',code:'windows',description:'',enabled:true,category:'general',transport:'streamable',endpoint:'http://localhost:8000/mcp',usage_prompt:'',credential_set:false,credential_available:true,allowed_tools:['*'],search_tool:null,timeout_seconds:10,required:false};
   const fetcher = vi.fn(async (url, init) => String(url).endsWith('/2/tools')
     ? Response.json([
       {name:'Snapshot',description:'读取桌面状态',input_schema:{type:'object'},source:'mcp'},
@@ -57,7 +57,7 @@ it('获取全部工具后可单独关闭工具并保存集合，不执行服务�
 });
 
 it('工具列表获取失败可重试，关闭全部与启用全部更新草稿', async () => {
-  const item = {id:2,revision:1,name:'Windows',code:'windows',description:'',enabled:true,category:'general',transport:'streamable',endpoint:'http://localhost:8000/mcp',allowed_tools:['*'],search_tool:null,timeout_seconds:10,required:false};
+  const item = {id:2,revision:1,name:'Windows',code:'windows',description:'',enabled:true,category:'general',transport:'streamable',endpoint:'http://localhost:8000/mcp',usage_prompt:'',allowed_tools:['*'],search_tool:null,timeout_seconds:10,required:false};
   let failed = true;
   vi.stubGlobal('fetch', vi.fn(async url => String(url).endsWith('/2/tools')
     ? failed ? Response.json({message:'连接暂时不可用'}, {status:503}) : Response.json([{name:'Snapshot',description:'桌面',input_schema:{type:'object'},source:'mcp'}])
@@ -77,7 +77,7 @@ it('工具列表获取失败可重试，关闭全部与启用全部更新草稿'
 });
 
 it('关闭弹窗取消工具发现，修改连接配置后先保存再获取', async () => {
-  const item = {id:2,revision:1,name:'Windows',code:'windows',description:'',enabled:true,category:'general',transport:'streamable',endpoint:'http://localhost:8000/mcp',allowed_tools:['*'],search_tool:null,timeout_seconds:10,required:false};
+  const item = {id:2,revision:1,name:'Windows',code:'windows',description:'',enabled:true,category:'general',transport:'streamable',endpoint:'http://localhost:8000/mcp',usage_prompt:'',allowed_tools:['*'],search_tool:null,timeout_seconds:10,required:false};
   let signal: AbortSignal | undefined;
   vi.stubGlobal('fetch', vi.fn(async (url, init) => {
     if (String(url).endsWith('/2/tools')) {
@@ -98,7 +98,7 @@ it('关闭弹窗取消工具发现，修改连接配置后先保存再获取', a
 });
 
 it('替换令牌直接写入数据库，清除必须明确勾选',async()=>{
-  const item={id:1,revision:1,name:'资料库',code:'library',description:'',enabled:true,category:'general',transport:'streamable',endpoint:'http://localhost:9000/mcp',credential_set:true,credential_available:true,allowed_tools:['lookup'],search_tool:null,timeout_seconds:10,required:false};
+  const item={id:1,revision:1,name:'资料库',code:'library',description:'',enabled:true,category:'general',transport:'streamable',endpoint:'http://localhost:9000/mcp',usage_prompt:'',credential_set:true,credential_available:true,allowed_tools:['lookup'],search_tool:null,timeout_seconds:10,required:false};
   const fetcher=vi.fn(async (_url,init)=>Response.json(init?.method==='PATCH'?{...item,revision:2}:{items:[item],next_cursor:null}));
   vi.stubGlobal('fetch',fetcher);render(<McpServers token="offline"/>);
   await openEditor('编辑资料库');

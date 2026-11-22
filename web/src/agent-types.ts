@@ -11,7 +11,7 @@ export interface AgentDraft extends DirectoryDraft { code: string; model_id: num
 export interface Agent extends AgentDraft, Versioned { is_current?: boolean; portrait_sha256?: string | null }
 export interface SkillDraft extends DirectoryDraft { category: string; system_prompt: string; sample_prompt: string; tools: string[] }
 export interface Skill extends SkillDraft, Versioned {}
-export interface McpDraft extends DirectoryDraft { code: string; category: 'general'|'search'; transport: 'streamable'|'sse'; endpoint: string; credential?: string|null; allowed_tools: string[]; search_tool: string|null; timeout_seconds: number; required: boolean }
+export interface McpDraft extends DirectoryDraft { code: string; category: 'general'|'search'; transport: 'streamable'|'sse'; endpoint: string; usage_prompt: string; credential?: string|null; allowed_tools: string[]; search_tool: string|null; timeout_seconds: number; required: boolean }
 export interface McpServer extends Omit<McpDraft, 'credential'>, Versioned { credential_set: boolean; credential_available: boolean }
 /** 只读发现返回工具定义，开关状态来自服务的 allowed_tools 集合。 */
 export interface McpTool { name: string; description: string; input_schema: Record<string, JsonValue>; source: 'mcp' }

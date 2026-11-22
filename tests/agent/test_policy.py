@@ -89,8 +89,8 @@ def test_plugin_usage_prompt_is_system_rule_and_not_tool_protocol():
     prompt = AgentPromptBuilder.build(
         "角色", (), (tool,), usage_prompts=(tool.usage_prompt,)
     )
-    assert "当前已授权插件的使用规则：" in prompt
-    assert "需要查证时先调用记忆工具。" in prompt
+    assert "当前已授权插件的使用规则：" not in prompt
+    assert "需要查证时先调用记忆工具。" not in prompt
     assert "usage_prompt" not in tool.model_dump()
 
 

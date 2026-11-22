@@ -8,7 +8,7 @@ from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority, ToolCall
 from agent_bot.agent.errors import AgentError
 from agent_bot.agent.mcp.client import McpConnector
 from agent_bot.agent.mcp.credentials import McpCredentials
-from agent_bot.agent.prompting import AgentPromptBuilder
+from agent_bot.agent.prompting import GUARDRAIL, AgentPromptBuilder
 from agent_bot.agent.tools.chat import ChatToolBridge
 from agent_bot.agent.tools.media import AdminMediaTools
 from agent_bot.agent.tools.runtime import ToolRuntime
@@ -47,10 +47,9 @@ async def test_plugin_rules_follow_authorized_qq_tools(tool_name, rule):
         entry="qq", allowed_tools=(tool_name,), chat_token=SecretStr(token),
     ))
     assert [tool.name for tool in tools] == [tool_name]
-    prompt = AgentPromptBuilder.build(
-        "角色", (), tools, usage_prompts=tuple(tool.usage_prompt for tool in tools),
-    )
-    assert rule in prompt
+    prompt = AgentPromptBuilder.build("角色", (), tools)
+    assert rule in tools[0].usage_prompt
+    assert rule not in prompt
     assert "usage_prompt" not in tools[0].model_dump()
 
 
@@ -101,17 +100,36 @@ async def test_plugin_level_rules_follow_selected_qq_tools(tool_name, plugin_rul
         entry="qq", allowed_tools=(tool_name,), chat_token=SecretStr(token),
     )
     async with runtime.open(snapshot, request, authority) as bound:
-        prompt = AgentPromptBuilder.build(
-            "角色", (), bound.definitions, usage_prompts=bound.usage_prompts,
-        )
+        prompt = AgentPromptBuilder.build("角色", (), bound.definitions)
+        context = "\n".join(text for label, text in bound.usage_contexts)
         if plugin_rule is None:
             assert "当前已授权插件的使用规则" not in prompt
         else:
-            assert plugin_rule in prompt
-            assert prompt.count(plugin_rule) == 1
-            assert f"已授权工具：{tool_name}" in prompt
-            assert f"- {tool_name}：" in prompt
+            assert plugin_rule in context
+            assert context.count(plugin_rule) == 1
+            assert f"`{tool_name}`" in context
+            assert bound.usage_contexts[0][0] == "plugins-context"
         assert "plugin_id" not in bound.definitions[0].model_dump()
+
+
+async def test_qq_delivery_rules_are_not_global_guardrails():
+    """QQ @ 投递规则只在 QQBot 插件上下文出现，不污染通用全局规则。"""
+    store = ToolSessionStore(ttl_seconds=30, max_sessions=1)
+    token = await store.create(ChatToolContext(
+        session_id="group:1", user_id="1", allowed_tools=frozenset({"mention_member"}),
+    ))
+    bridge = ChatToolBridge(ChatMcpServer(
+        store=store, registry=build_chat_tool_registry(), allowed_hosts=["localhost:*"],
+    ))
+    runtime = ToolRuntime(McpConnector(McpCredentials()), chat_bridge=bridge)
+    request = AgentRequest(prompt="提醒小明", session_id="group:1", request_id="r")
+    authority = ExecutionAuthority(
+        entry="qq", allowed_tools=("mention_member",), chat_token=SecretStr(token),
+    )
+    async with runtime.open(SimpleNamespace(agent=None, mcps=()), request, authority) as bound:
+        context = "\n".join(text for label, text in bound.usage_contexts)
+        assert "mention_member 只登记最终回复的原生" not in GUARDRAIL
+        assert "`mention_member` 只登记最终回复的原生" in context
 
 
 async def test_bilibili_plugin_and_tool_rules_follow_selected_read_tool():
@@ -129,15 +147,14 @@ async def test_bilibili_plugin_and_tool_rules_follow_selected_read_tool():
     )
     async with runtime.open(snapshot, request, authority) as bound:
         assert [tool.name for tool in bound.definitions] == ["bilibili_get_my_videos"]
-        prompt = AgentPromptBuilder.build(
-            "角色", (), bound.definitions, usage_prompts=bound.usage_prompts,
-        )
-        assert "用户明确要求查询、发布或回复 B 站内容" in prompt
-        assert "插件：B站（bilibili）" in prompt
-        assert "已授权工具：bilibili_get_my_videos" in prompt
-        assert "- bilibili_get_my_videos：" in prompt
-        assert "不把它当作收藏或历史记录" in prompt
-        assert "回复评论前读取并确认" not in prompt
+        prompt = AgentPromptBuilder.build("角色", (), bound.definitions)
+        context = "\n".join(text for label, text in bound.usage_contexts)
+        assert "用户明确要求查询、发布或回复 B 站内容" in context
+        assert "插件：B站 (bilibili)" in context
+        assert "`bilibili_get_my_videos`" in context
+        assert "不把它当作收藏或历史记录" in context
+        assert "回复评论前读取并确认" not in context
+        assert "用户明确要求查询、发布或回复 B 站内容" not in prompt
         assert "plugin_id" not in bound.definitions[0].model_dump()
 
 
@@ -155,13 +172,11 @@ async def test_qq_plugin_rules_group_multiple_authorized_tools_once():
     request = AgentRequest(prompt="查询配置", session_id="group:1", request_id="r")
     authority = ExecutionAuthority(entry="qq", allowed_tools=names, chat_token=SecretStr(token))
     async with runtime.open(SimpleNamespace(agent=None, mcps=()), request, authority) as bound:
-        prompt = AgentPromptBuilder.build(
-            "角色", (), bound.definitions, usage_prompts=bound.usage_prompts,
-        )
-        assert prompt.count("插件：QQBot（qqbot）") == 1
-        assert "已授权工具：bot_config_get, mention_member" in prompt
-        assert "- bot_config_get：" in prompt and "- mention_member：" in prompt
-        assert "- bot_config_update：" not in prompt
+        context = "\n".join(text for label, text in bound.usage_contexts)
+        assert sum(label == "plugins-context" for label, _ in bound.usage_contexts) == 1
+        assert context.count("插件：QQBot (qqbot)") == 1
+        assert "`bot_config_get`" in context and "`mention_member`" in context
+        assert "`bot_config_update`" not in context
 
 
 async def test_revoked_token_prevents_second_call():

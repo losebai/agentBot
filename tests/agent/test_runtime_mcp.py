@@ -34,6 +34,14 @@ async def test_linked_mcp_tools_are_available_without_individual_agent_selection
         runtime = ToolRuntime(McpConnector(McpCredentials()))
         async with runtime.open(snapshot, request, authority) as bound:
             assert {tool.name for tool in bound.definitions} == {*names, "read_url"}
+            builtin_contexts = [
+                text for label, text in bound.usage_contexts
+                if label == "builtin-tools-context"
+            ]
+            assert len(builtin_contexts) == 1
+            assert "## 内置工具使用规则" in builtin_contexts[0]
+            assert "`read_url`" in builtin_contexts[0]
+            assert all(label != "plugins-context" for label, _ in bound.usage_contexts)
             tools = LangChainTools(bound)
             assert set(tools.by_name) == {*names, "read_url"}
             result = await tools.call(ToolCall(call_id="snapshot-1", name="Snapshot", arguments={}))

@@ -434,6 +434,7 @@ async def test_mcp_memory_catalog_and_recall_use_the_token_identity(memory_store
     notes = await ChatToolBridge(server).memory_context(authority)
     assert len(notes) == 1 and notes[0].role == "user"
     assert "饮食" in notes[0].text and "爱吃甜点" not in notes[0].text
+    assert "需要事实时必须调用 `memory` 的 `recall`" in notes[0].text
     recalled = await server.call_tool(
         token,
         "memory",

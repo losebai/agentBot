@@ -86,12 +86,10 @@ async def test_character_identity_guidance_requires_authorized_workflow_selectio
     tools = await bridge.list_tools(ExecutionAuthority(
         entry="qq", allowed_tools=names, chat_token=SecretStr(token),
     ))
-    usage_prompts = tuple(dict.fromkeys(tool.usage_prompt for tool in tools if tool.usage_prompt))
-    prompt = AgentPromptBuilder.build(
-        "当前角色为小白", (), tools, final_only=final_only, usage_prompts=usage_prompts,
-    )
+    prompt = AgentPromptBuilder.build("当前角色为小白", (), tools, final_only=final_only)
     if expected_rule:
-        assert expected_rule in prompt
+        assert any(expected_rule in tool.usage_prompt for tool in tools)
+        assert expected_rule not in prompt
         assert "桃桃" not in prompt
     else:
         assert "当前已授权插件的使用规则" not in prompt

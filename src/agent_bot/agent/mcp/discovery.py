@@ -16,6 +16,8 @@ from agent_bot.media.inputs import ImagePreparer
 
 # 管理目录允许先展示较大的工具集合，执行期仍按 32 项预算收紧。
 MAX_MCP_CATALOG_TOOLS = 256
+MAX_MCP_PROMPTS = 64
+MAX_MCP_PROMPT_TEXT = 16000
 
 
 async def discover(session, server, remaining, *, catalog=False):
@@ -37,6 +39,8 @@ async def discover(session, server, remaining, *, catalog=False):
             tool = ToolDefinition(
                 name=item.name,
                 description=item.description or "",
+                usage_prompt=server.usage_prompt,
+                usage_group=f"mcp:{server.code}",
                 input_schema=item.input_schema,
                 source="mcp",
                 parallel_safe=(
@@ -66,6 +70,62 @@ async def discover(session, server, remaining, *, catalog=False):
             raise AgentError("AGENT_MCP_DISCOVERY_LIMIT", status_code=422)
         seen.add(cursor)
     raise AgentError("AGENT_MCP_DISCOVERY_LIMIT", status_code=422)
+
+
+async def discover_prompts(session, server, remaining):
+    """发现远程 MCP Prompt，并将可直接获取的消息整理为 Markdown 上下文。"""
+    cursor, seen, prompts = None, set(), []
+    for _ in range(10):
+        result = await asyncio.wait_for(
+            session.list_prompts(
+                params=types.PaginatedRequestParams(cursor=cursor) if cursor else None
+            ),
+            min(server.timeout_seconds, remaining()),
+        )
+        prompts.extend(result.prompts)
+        if len(prompts) > MAX_MCP_PROMPTS:
+            raise AgentError("AGENT_MCP_DISCOVERY_LIMIT", status_code=422)
+        cursor = result.next_cursor
+        if not cursor:
+            break
+        if cursor in seen:
+            raise AgentError("AGENT_MCP_DISCOVERY_LIMIT", status_code=422)
+        seen.add(cursor)
+    else:
+        raise AgentError("AGENT_MCP_DISCOVERY_LIMIT", status_code=422)
+
+    sections = []
+    for prompt in prompts:
+        result = await asyncio.wait_for(
+            session.get_prompt(prompt.name, arguments={}, allow_input_required=True),
+            min(server.timeout_seconds, remaining()),
+        )
+        lines = [f"### 原生 Prompt：`{prompt.name}`"]
+        if prompt.title:
+            lines.append(f"标题：{prompt.title}")
+        if prompt.description:
+            lines.append(f"描述：{prompt.description}")
+        arguments = prompt.arguments or ()
+        if arguments:
+            lines.append("参数：")
+            lines.extend(
+                f"- `{argument.name}`：{argument.description or ''}"
+                f"{'[必填]' if argument.required else ''}"
+                for argument in arguments
+            )
+        if getattr(result, "messages", None):
+            lines.append("消息：")
+            for message in result.messages:
+                if not isinstance(message.content, types.TextContent):
+                    raise AgentError("AGENT_MCP_PROTOCOL_ERROR", status_code=502)
+                text = message.content.text
+                if len(text) > MAX_MCP_PROMPT_TEXT:
+                    raise AgentError("AGENT_TOOL_SCHEMA_INVALID", status_code=422)
+                lines.append(f"- **{message.role}**：{text}")
+        elif getattr(result, "result_type", "complete") == "input_required":
+            lines.append("消息：需要调用方提供参数后才能获取。")
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections)
 
 
 def convert_result(call, result):

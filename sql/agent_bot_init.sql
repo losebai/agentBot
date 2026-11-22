@@ -257,6 +257,7 @@ CREATE TABLE IF NOT EXISTS agent_bot_mcp (
   code VARCHAR(64) COLLATE utf8mb4_bin NOT NULL UNIQUE COMMENT '区分大小写的唯一代码',
   name VARCHAR(200) NOT NULL COMMENT '显示名称',
   description VARCHAR(2000) NOT NULL COMMENT '中文用途说明',
+  usage_prompt MEDIUMTEXT NOT NULL COMMENT 'MCP 服务使用规则，注入模型系统提示词',
   category VARCHAR(16) NOT NULL COMMENT '功能分类',
   transport VARCHAR(16) NOT NULL COMMENT '远程工具传输方式',
   endpoint VARCHAR(512) NOT NULL COMMENT '远程工具服务端点',

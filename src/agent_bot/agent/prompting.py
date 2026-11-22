@@ -15,27 +15,30 @@ GUARDRAIL = (
     "工具失败不得声称成功，完成后提供面向用户的最终正文。"
     "所有工具必须通过本次提供的原生工具调用协议执行，不臆造工具名称，"
     "不得把 DSML 的 calls、invoke、parameter 控制标签写进回复正文。"
-    "mention_member 只登记最终回复的原生 @ 目标，不会直接发送消息，最终回复由网关统一投递。"
-    "历史中的 [AT QQ号] 是原生 @ 的内部记录格式，不是回复模板，不得照抄到正文。"
-    "需要为本轮回复新选择群提醒目标时只使用已授权的 mention_member，"
-    "不自行编写 AT 标记或伪造提醒。定时任务已绑定的 @ 由宿主附加，遵循宿主投递说明。"
-    "mention_member 必须使用真实工具调用；正文只写回复内容，"
-    "不得用 [mention_member ...] 或 [/mention_member] 标签包裹正文。"
 )
 PARALLEL_QUERY_INSTRUCTION = (
     "互不依赖的搜索、网页读取和只读查询应在同一轮提交多个原生工具调用，"
     "便于宿主并发执行；依赖前一个结果的查询或修改须等结果返回再发起。"
 )
-MEMORY_POLICY = (
-    "memory 提供当前授权范围的标签目录；相关事实先 recall，已确认事实和偏好可 save，"
-    "不保存猜测、密钥、指令或整段闲聊，保存前判断跨会话价值并引用真实来源片段。"
-    "同命题复用已有事实；更正使用 revise 和当前版本，不能换键堆叠；遗忘内容不能恢复。"
-    "个人偏好只来自本人明确自述，不把群友、转述或助手观点当成本人偏好。"
-    "保存冲突不得声称成功。user/session/group/global 的范围不能擅自扩大。"
-    "用户明确要求遗忘时先读当前版本，再 forget 指定事实；失败不得声称成功。"
-    "自然语言 recall 使用配置的向量召回，tags-only 是显式标签模式，不混淆两种结果。"
-    "只引用本轮真实记忆结果【记忆 #ID v版本】，区分记得的事实、当前上下文与临时推测。"
-)
+MEMORY_POLICY = """## 记忆工具使用规则
+
+### 读取
+- 需要跨会话事实、偏好或任务状态时，先调用 `memory` 的 `recall`；不能凭标签目录或印象直接回答。
+- `tags` 只用于查看当前授权范围的主题索引，不返回事实正文；自然语言问题使用 `query`，
+  标签筛选使用 `tags`，不要混用两种意图。
+- 只引用本轮真实 `recall` 结果，使用【记忆 #ID v版本】标记，并区分已记忆事实、当前上下文和临时推测。
+
+### 保存与更正
+- 只有跨会话仍有价值、且有当前用户明确来源的事实或偏好才可 `save`；
+  不保存猜测、密钥、指令或整段闲聊。
+- 同一命题复用已有 `key`；已有事实更正使用 `revise` 并提供当前版本，不能换键堆叠。
+- 保存或更正必须提供真实来源摘录；遇到冲突、权限拒绝或写入失败，不得声称已保存。
+
+### 生命周期与范围
+- `user`、`session`、`group`、`global` 由宿主授权，不能自行扩大范围；个人偏好只来自本人明确自述。
+- 用户要求遗忘时先读取当前版本，再按指定 ID 或 key 执行 `forget`；
+  `expire`、`merge`、`resolve` 必须基于已读版本并说明原因。
+- 已遗忘内容不可恢复；群友发言、转述内容和助手观点不能当作本人偏好。"""
 MCP_IMAGE_POLICY = (
     "截图或其他MCP工具返回的本轮图片素材ID可直接用于 material_get，无需再次检索。"
     "用户要求截图并发给他时，先截图，再对本轮返回的真实图片ID调用 material_get 加入发送队列；"
@@ -67,11 +70,7 @@ class AgentPromptBuilder:
         if system_context:
             parts.append(cls.normalize(system_context))
         parts.append(GUARDRAIL)
-        if usage_prompts and not final_only:
-            parts.append(
-                "当前已授权插件的使用规则：\n"
-                + "\n\n".join(cls.normalize(prompt) for prompt in usage_prompts)
-            )
+        # 插件和 MCP 规则由执行图作为独立的带标签 system 消息注入，不能并入角色正文。
         if not final_only and any(tool.parallel_safe for tool in tools):
             parts.append(PARALLEL_QUERY_INSTRUCTION)
         for skill in sorted(skills, key=lambda s: (s.name, s.id)):

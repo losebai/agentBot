@@ -53,7 +53,7 @@ class EmptyConnector:
     @asynccontextmanager
     async def open(self, *_args, **_kwargs):
         """不连接网络，仅表示此次没有关联远程工具。"""
-        yield SimpleNamespace(tools=(), warnings=())
+        yield SimpleNamespace(tools=(), warnings=(), prompt_contexts=())
 
 
 async def test_knowledge_tool_requires_agent_and_entry_authorization(tool_store):

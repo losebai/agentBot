@@ -392,6 +392,8 @@ CREATE TABLE IF NOT EXISTS agent_bot_mcp (
     name TEXT COLLATE NOCASE NOT NULL,
     -- 中文用途说明
     description TEXT COLLATE NOCASE NOT NULL,
+    -- MCP 服务使用规则，注入模型系统提示词
+    usage_prompt TEXT NOT NULL DEFAULT '',
     -- 功能分类
     category TEXT COLLATE NOCASE NOT NULL,
     -- 远程工具传输方式

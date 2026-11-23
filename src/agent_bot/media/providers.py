@@ -1,14 +1,18 @@
-"""直接图片与对话音频协议，不自动改用 TTS、URL 下载或其他后端。"""
+"""按显式供应商协议执行直接生图、对话音频或 MOSS 单人语音。"""
 
 import base64
 import binascii
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from agent_bot.agent.tools.public_http import PublicTransport
 from agent_bot.ai.providers.transport import ProviderTransport
 from agent_bot.media.errors import MediaError
 from agent_bot.media.validation import AUDIO_MIME, IMAGE_MIME
 from agent_bot.models import ChatMediaItem, ChatMediaResponse
+from agent_bot.multimodal import InvalidImageAttachmentError, validate_public_image_url
+from agent_bot.services.request_deadline import remaining_timeout
 
 
 def validate_generation_request(request, resolved):
@@ -18,9 +22,23 @@ def validate_generation_request(request, resolved):
         raise MediaError("MEDIA_NOT_INITIALIZED", status_code=503)
     if protocol == "ollama":
         raise MediaError("MEDIA_PROTOCOL_UNSUPPORTED", status_code=422)
+    if protocol == "mossapi":
+        if request.output_type == "IMAGE":
+            if model.media.image_api_profile != "moss-url":
+                raise MediaError("MEDIA_IMAGE_UNSUPPORTED", status_code=422)
+            # MOSS 文生图当前固定返回 PNG，不能把其他格式参数伪装成上游能力。
+            if request.image_format != "png":
+                raise MediaError("MEDIA_FORMAT_UNSUPPORTED", status_code=422)
+        elif not model.media.audio_chat_enabled:
+            raise MediaError("MEDIA_AUDIO_UNSUPPORTED", status_code=422)
+        elif not request.voice or request.voice == "alloy":
+            raise MediaError("MEDIA_VOICE_ID_REQUIRED", status_code=422)
+        return
     if request.output_type == "IMAGE":
         if model.media.image_api_profile == "none":
             raise MediaError("MEDIA_IMAGE_UNSUPPORTED", status_code=422)
+        if model.media.image_api_profile == "moss-url":
+            raise MediaError("MEDIA_PROTOCOL_UNSUPPORTED", status_code=422)
         if model.media.image_api_profile == "legacy-b64" and request.image_format != "png":
             raise MediaError("MEDIA_FORMAT_UNSUPPORTED", status_code=422)
     elif not model.media.audio_chat_enabled:
@@ -30,13 +48,20 @@ def validate_generation_request(request, resolved):
 class MediaProvider:
     """拥有独立的有界 HTTP 客户端，任何生成副作用只调用一次。"""
 
-    def __init__(self, transport=None):
+    def __init__(self, transport=None, *, image_transport=None):
         """允许测试注入网络替身，不包含供应商选择或后备路由。"""
         self.transport = transport or ProviderTransport()
+        self.image_transport = image_transport
 
     async def generate(self, request, resolved, credential):
         """编码固定端点请求并校验唯一媒体项，真实图片解码由用例线程完成。"""
         validate_generation_request(request, resolved)
+        if request.output_type == "AUDIO" and (
+            resolved.provider.protocol == "mossapi" or request.audio_mode == "speech"
+        ):
+            return await self._generate_speech(request, resolved, credential)
+        if resolved.provider.protocol == "mossapi":
+            return await self._generate_moss(request, resolved, credential)
         model = resolved.model
         if request.output_type == "IMAGE":
             path = "/images/generations"
@@ -104,6 +129,82 @@ class MediaProvider:
             IndexError,
         ) as error:
             raise MediaError("MEDIA_INVALID_RESPONSE") from error
+
+    async def _generate_speech(self, request, resolved, credential):
+        """同一朗读路径按供应商编码 voice 或 voice_id，响应统一为二进制音频。"""
+        moss = resolved.provider.protocol == "mossapi"
+        headers = {"Accept": "audio/*"}
+        if resolved.provider.user_agent:
+            headers["User-Agent"] = resolved.provider.user_agent
+        if credential is not None:
+            headers["Authorization"] = "Bearer " + credential.get_secret_value()
+        payload = {
+            "model": resolved.model.upstream_model,
+            "input": request.messages[-1].content.strip(),
+            "voice_id" if moss else "voice": request.voice,
+            "response_format": request.audio_format,
+        }
+        if moss:
+            payload["delivery_method"] = "audio"
+        raw = await self.transport.read_bytes(
+            resolved.provider.base_url + "/audio/speech", payload=payload, headers=headers,
+            timeout_seconds=remaining_timeout(request.timeout_seconds),
+            maximum_bytes=request.max_bytes, method="POST",
+        )
+        return ChatMediaResponse(items=(ChatMediaItem(
+            type="AUDIO", mime_type=AUDIO_MIME[request.audio_format],
+            data=base64.b64encode(raw).decode("ascii"),
+        ),))
+
+    async def _generate_moss(self, request, resolved, credential):
+        """调用 MOSS URL 文生图接口，下载经过公网地址校验的唯一图片。"""
+        model = resolved.model
+        headers = {"Accept": "application/json"}
+        if resolved.provider.user_agent:
+            headers["User-Agent"] = resolved.provider.user_agent
+        if credential is not None:
+            headers["Authorization"] = "Bearer " + credential.get_secret_value()
+        payload = {
+            "model": model.upstream_model,
+            "prompt": request.prompt,
+            "n": 1,
+            "response_format": "url",
+        }
+        value = await self.transport.read_json(
+            resolved.provider.base_url + "/images/generations",
+            payload=payload,
+            headers=headers,
+            timeout_seconds=remaining_timeout(request.timeout_seconds),
+            maximum_bytes=65536,
+        )
+        try:
+            data = value["data"]
+            if not isinstance(data, list) or len(data) != 1:
+                raise ValueError("invalid image result")
+            url = data[0]["url"]
+            current = validate_public_image_url(url)
+            if urlsplit(current).scheme != "https":
+                raise ValueError("insecure image URL")
+        except (KeyError, TypeError, ValueError, InvalidImageAttachmentError) as error:
+            raise MediaError("MEDIA_INVALID_RESPONSE") from error
+        # URL 来自上游响应，下载连接必须在 DNS 与实际连接时同时校验公网地址。
+        downloader = self.image_transport or ProviderTransport(PublicTransport())
+        try:
+            raw = await downloader.read_bytes(
+                current,
+                headers={"Accept": "image/png"},
+                timeout_seconds=remaining_timeout(request.timeout_seconds),
+                maximum_bytes=request.max_bytes,
+            )
+        finally:
+            if self.image_transport is None:
+                await downloader.aclose()
+        return ChatMediaResponse(
+            items=(ChatMediaItem(
+                type="IMAGE", mime_type=IMAGE_MIME[request.image_format],
+                data=base64.b64encode(raw).decode("ascii"),
+            ),)
+        )
 
     async def aclose(self):
         """仅关闭本对象拥有的 HTTP 传输。"""

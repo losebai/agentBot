@@ -10,6 +10,7 @@ import fakeredis.aioredis
 import pytest
 
 from agent_bot.agent.contracts import (
+    AgentCreate,
     AgentRequest,
     ExecutionAuthority,
     ModelEvent,
@@ -18,6 +19,7 @@ from agent_bot.agent.contracts import (
 )
 from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.media import AdminMediaTools
+from agent_bot.ai.contracts import ModelCreate
 from agent_bot.config import RuntimeConfig
 from agent_bot.integrations.onebot.queue_processor import ConversationQueueProcessor
 from agent_bot.integrations.onebot.tooling import ChatToolSessionManager
@@ -57,6 +59,7 @@ async def test_qq_direct_image_tool_queues_once_and_restores_receipt():
     context = ChatToolContext(
         session_id="qq-s", user_id="12345", allowed_tools=frozenset({"image_generate"}),
         workflow_collector=collector, operation_store=operations, job_id="parent",
+        image_model="model:21", media_validator=AsyncMock(),
     )
     registry = build_chat_tool_registry()
     call = image_call()
@@ -92,8 +95,9 @@ class DirectImageProvider:
     """聊天模型只请求直接生图工具，不访问真实供应商。"""
 
     def __init__(self):
-        """记录轮次，生成后只返回完成文字。"""
+        """记录轮次和聊天模型身份，验证生图不会改变后续对话模型。"""
         self.calls = 0
+        self.model_ids = []
 
     def validate_options(self, options):
         """本地替身接受默认模型参数。"""
@@ -101,6 +105,7 @@ class DirectImageProvider:
     async def stream_turn(self, call):
         """首轮调用生图，第二轮保留原聊天模型收尾。"""
         self.calls += 1
+        self.model_ids.append(call.resolved.model.id)
         if self.calls == 1:
             assert "image_generate" in {tool.name for tool in call.tools}
             yield ModelEvent(kind="turn_end", turn=ModelTurn(model="chat", calls=(image_call(),)))
@@ -136,6 +141,40 @@ async def test_admin_agent_direct_image_uses_configured_model_and_binds_attachme
         assert request.model == media_model[2].reference and request.prompt == "一只猫"
         detail = await service.records.get_run(result.execution_id)
         assert detail.attachments == result.attachments
+    finally:
+        await resources.aclose()
+
+
+async def test_named_agent_direct_image_uses_dedicated_model(
+    media_model, media_database, agent_params, tmp_path,
+):
+    """聊天模型仅负责工具调用；管理 Agent 生图使用专门绑定的图片模型。"""
+    generation, resources, provider, _ = await build(
+        media_model, media_database, agent_params, tmp_path,
+    )
+    text = await media_model[0].create_model(ModelCreate(
+        provider_id=media_model[1].id, upstream_model="text-only", enabled=True,
+    ))
+    adapter = AdminMediaTools(
+        runtime_config(chat_image_generation_enabled=True), None, None, resources.store,
+        resources=resources, image_service=generation,
+    )
+    chat_provider = DirectImageProvider()
+    service = build_agent(media_database, agent_params, resources.store, adapter,
+                          chat_provider)
+    try:
+        await service.catalog.create_agent(AgentCreate(
+            code="image-agent", name="生图角色", model_id=text.id,
+            image_model_id=media_model[2].id, tools=("image_generate",), enabled=True,
+        ))
+        result = await service.complete(
+            AgentRequest(agent_code="image-agent", session_id="s", prompt="画猫",
+                         request_id="named-agent-image"),
+            ExecutionAuthority(entry="admin", allowed_tools=("image_generate",)),
+        )
+        assert result.attachments[0].status == "ready"
+        assert provider.generate.await_args.args[0].model == f"model:{media_model[2].id}"
+        assert chat_provider.model_ids == [text.id, text.id]
     finally:
         await resources.aclose()
 
@@ -183,8 +222,9 @@ async def test_admin_image_tools_share_quota_and_cannot_override_model(
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "redis"])
-async def test_direct_image_receipt_is_persistent_and_rejects_wrong_effect(backend, tmp_path):
-    """两种队列均保存直接生图回执，类型错误不能污染后续恢复。"""
+@pytest.mark.parametrize("tool", ["image_generate", "audio_generate"])
+async def test_direct_image_receipt_is_persistent_and_rejects_wrong_effect(backend, tmp_path, tool):
+    """两种队列均保存图片与语音回执，类型错误不能污染后续恢复。"""
     from agent_bot.services.tool_operations import ReplyEffect
 
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
@@ -199,12 +239,12 @@ async def test_direct_image_receipt_is_persistent_and_rejects_wrong_effect(backe
         return RedisToolOperationStore(redis, key_prefix="test:image", ttl_seconds=60)
     try:
         store = factory()
-        assert await store.begin("job", "image_generate", "a" * 64) is None
+        assert await store.begin("job", tool, "a" * 64) is None
         with pytest.raises(ValueError, match="result type"):
-            await store.complete("job", "image_generate", "a" * 64, ReplyEffect(text="不是回执"))
+            await store.complete("job", tool, "a" * 64, ReplyEffect(text="不是回执"))
         effect = ImageTaskEffect(task_id="image-task")
-        await store.complete("job", "image_generate", "a" * 64, effect)
-        assert await factory().completed("job", "image_generate") == effect
+        await store.complete("job", tool, "a" * 64, effect)
+        assert await factory().completed("job", tool) == effect
     finally:
         await redis.aclose()
 
@@ -218,12 +258,14 @@ async def test_qq_agent_direct_tool_submits_prompt_after_notice(delivery_fails):
     context = ChatToolContext(
         session_id="s", user_id="12345", allowed_tools=frozenset({"image_generate"}),
         workflow_collector=collector, operation_store=operations, job_id="parent",
+        image_model="model:21", media_validator=AsyncMock(),
     )
 
     @asynccontextmanager
     async def lease(*args):
         """只替换进程租约，不改变提交器、工具和任务校验。"""
-        yield SimpleNamespace(tools=("image_generate",), token="offline", collector=collector)
+        yield SimpleNamespace(tools=("image_generate",), token="offline", collector=collector,
+                              context=context)
 
     async def generate(*args, **kwargs):
         """模拟模型要求直接生图，执行生产工具后再返回文本。"""
@@ -241,6 +283,7 @@ async def test_qq_agent_direct_tool_submits_prompt_after_notice(delivery_fails):
         reply_composer=None, reply_gateway=gateway, operation_store_provider=lambda: operations,
         image_submitter=submit, workflow_service_provider=lambda: None,
     )
+    processor._validate_media = AsyncMock()
     parent = ConversationJob(
         job_id="parent", request_id="qq-parent", session_id="s", created_at=time.time(),
         bot_id="90001", scene="private", user_id="12345", prompt="请帮我画猫",
@@ -258,6 +301,7 @@ async def test_qq_agent_direct_tool_submits_prompt_after_notice(delivery_fails):
         assert result.kind == "IMAGE_QUEUED"
         child = submit.await_args.args[0]
         assert child.prompt == "一只猫" and child.media_output == "IMAGE"
+        assert child.media_model == "model:21"
         assert child.background_image and child.workflow_request is None
         assert child.chat_tools == child.image_material_ids == ()
         gateway.send_bot_exact_part.assert_awaited_once()

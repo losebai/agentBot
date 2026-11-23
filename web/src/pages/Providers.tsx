@@ -156,7 +156,7 @@ export function Providers({ token }: { token: string }) {
       <form className="catalog-form" onSubmit={event => { event.preventDefault(); if (!busy) void save(); }}>
         <label htmlFor="provider-name">供应商名称</label><input id="provider-name" required maxLength={100} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} />
         <label htmlFor="provider-protocol">协议</label><ChoiceSelect id="provider-protocol" value={draft.protocol} onChange={event => setDraft({ ...draft, protocol: event as ProviderProtocol })}>
-          <option value="openai-responses">OpenAI Responses</option><option value="openai-chat">兼容 Chat Completions</option><option value="ollama">Ollama</option>
+          <option value="openai-responses">OpenAI Responses</option><option value="openai-chat">兼容 Chat Completions</option><option value="ollama">Ollama</option><option value="mossapi">MOSS API（语音与文生图）</option>
         </ChoiceSelect>
         <label htmlFor="provider-url">API 根地址</label><input id="provider-url" required type="url" maxLength={2048} placeholder={draft.protocol === 'ollama' ? 'http://127.0.0.1:11434' : 'https://api.example.com/v1'} value={draft.base_url} onChange={event => setDraft({ ...draft, base_url: event.target.value })} />
         <label htmlFor="provider-user-agent">User-Agent</label><input id="provider-user-agent" maxLength={512} placeholder="留空则使用客户端默认值" value={draft.user_agent} onChange={event => setDraft({ ...draft, user_agent: event.target.value })} />

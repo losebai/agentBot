@@ -12,7 +12,7 @@ import { RecordPagination } from '../components/RecordPagination';
 import { CharacterPortrait, useCharacterPortraits } from '../components/CharacterPortrait';
 import './Agents.css';
 
-const empty:AgentDraft={name:'',code:'',description:'',enabled:false,model_id:0,vision_model_id:null,fallback_model_id:null,system_prompt:'',personality_prompt:'',tools:[],skill_ids:[],mcp_ids:[],options:{}};
+const empty:AgentDraft={name:'',code:'',description:'',enabled:false,model_id:0,vision_model_id:null,audio_model_id:null,image_model_id:null,fallback_model_id:null,system_prompt:'',personality_prompt:'',tools:[],skill_ids:[],mcp_ids:[],options:{}};
 
 /** 内置模板不写入数据库；用户明确保存后才创建正式角色并绑定模型。 */
 const defaultCharacter: AgentDraft = { ...empty, name: '默认角色', code: 'default_assistant',
@@ -356,8 +356,10 @@ export function Agents({ token, active = true }: { token: string; active?: boole
           <p>配置角色使用的模型，以及允许调用的工具。</p></div></div>
         <div id="agent-ability-fields" className="agent-collapsible-body" hidden={!abilitiesExpanded}>
         <AgentModelSelect key={`${selected}-${refresh}`} token={token} value={draft.model_id}
-          visionValue={draft.vision_model_id ?? null} fallbackValue={draft.fallback_model_id ?? null}
+          visionValue={draft.vision_model_id ?? null} audioValue={draft.audio_model_id ?? null} imageValue={draft.image_model_id ?? null} fallbackValue={draft.fallback_model_id ?? null}
           onChange={model_id => setDraft(previous => ({ ...previous, model_id }))}
+          onAudioChange={audio_model_id => setDraft(previous => ({ ...previous, audio_model_id }))}
+          onImageChange={image_model_id => setDraft(previous => ({ ...previous, image_model_id }))}
           onVisionChange={vision_model_id => setDraft(previous => ({ ...previous, vision_model_id }))}
           onFallbackChange={fallback_model_id => setDraft(previous => ({ ...previous, fallback_model_id }))}/>
         <Alert type="info" message="工具调用次数在“机器人配置 → LLM设置”中统一调整。"/>

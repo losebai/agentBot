@@ -104,7 +104,7 @@ async def test_sticker_gateway_never_writes_material_library():
     async def deliver(scope, key, text, ids, sender):
         """以真实网关发送函数确认平台调用和回执正文。"""
         assert scope.bot_id == '12345' and scope.group_id == '67890'
-        assert text == '[已发送表情包]' and ids == ()
+        assert text == '' and ids == ()
         return await sender()
 
     recorder._deliver = deliver

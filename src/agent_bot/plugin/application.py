@@ -448,8 +448,12 @@ def _bind_scheduled_executor(state: _RuntimeState) -> None:
             job, request, text,
         )
         collector.submit_image = lambda prompt, text: processor.submit_scheduled_image(
-            job, None, text, prompt=prompt,
+            job, None, text, prompt=prompt, model=context.image_model,
         )
+        context.audio_submitter = lambda text, voice, model: processor._submit_audio(
+            processor._scheduled_parent(job), text, voice, model,
+        )
+        context.media_validator = processor._validate_media
         return context
 
     service.agent_executor.bind_context_factory(context_factory, processor.save_scheduled_result)

@@ -27,6 +27,7 @@ _RESULT_TYPES = {
     "file_send": (FileEffect,),
     "outgoing_message": (DeliveryEffect,),
     "image_generate": (ImageTaskEffect,),
+    "audio_generate": (ImageTaskEffect,),
     "send_reply": (ReplyEffect,),
     "image_start_reply": (ReplyEffect,),
     "image_completion_reply": (ReplyEffect,),

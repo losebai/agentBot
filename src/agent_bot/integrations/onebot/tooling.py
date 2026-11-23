@@ -60,6 +60,7 @@ class ChatToolSessionLease:
     collector: WorkflowImageCollector | None = None
     speech_collector: SpeechCollector | None = None
     reply_collector: ChatReplyCollector | None = None
+    context: ChatToolContext | None = None
 
     def __iter__(self) -> Iterator[object]:
         """保持原有 `(tools, token)` 解构调用兼容。"""
@@ -162,6 +163,8 @@ class ChatToolSessionManager:
             tools.append("mention_member")
         if config.chat_image_generation_enabled and self._image_tasks_provider() is not None:
             tools.append("image_generate")
+        if config.chat_tts_enabled and self._image_tasks_provider() is not None:
+            tools.append("audio_generate")
         workflow_plugin_enabled = self._workflow_plugin_enabled_provider()
         if (
             workflow_plugin_enabled
@@ -290,6 +293,7 @@ class ChatToolSessionManager:
                     collector=collector,
                     speech_collector=speech_collector,
                     reply_collector=context.reply_collector,
+                context=context,
                 )
 
     def queued_bot(self, bot_id: str) -> Bot:
@@ -452,6 +456,7 @@ class ChatToolSessionManager:
                 collector=collector,
                 speech_collector=speech_collector,
                 reply_collector=context.reply_collector,
+                context=context,
             )
 
     async def _restore_queued_effects(self, context: ChatToolContext) -> None:

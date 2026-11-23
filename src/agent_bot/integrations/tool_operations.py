@@ -89,7 +89,7 @@ class RedisToolOperationStore:
         return result
 
     def _validate_result(self, tool: EffectToolName, result: ToolEffect | None) -> None:
-        """持久结果必须属于授权工具，防止媒体类型在恢复时串用。"""
+        """持久结果必须匹配工具；通用图片和语音仅保存任务回执，避免恢复时串用。"""
 
         if (
             (tool == "file_send" and not isinstance(result, FileEffect))
@@ -100,7 +100,8 @@ class RedisToolOperationStore:
                 and not isinstance(result, (ImageEffect, ImageTaskEffect)))
             or (tool == "local_workflow_generate_video"
                 and not isinstance(result, (VideoEffect, ImageTaskEffect)))
-            or (tool == "image_generate" and not isinstance(result, ImageTaskEffect))
+            or (tool in {"image_generate", "audio_generate"}
+                and not isinstance(result, ImageTaskEffect))
             or (tool == "outgoing_message" and not isinstance(result, DeliveryEffect))
             or (tool == "tts_generate" and not isinstance(result, SpeechEffect))
             or (tool == "job_result" and not isinstance(result, JobResultEffect))
@@ -125,6 +126,7 @@ class RedisToolOperationStore:
                 "image_start_reply",
                 "image_completion_reply",
                 "image_generate",
+                "audio_generate",
                 "outgoing_message",
             }
         ):

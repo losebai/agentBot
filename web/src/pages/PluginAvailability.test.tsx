@@ -61,8 +61,8 @@ it('未运行插件的工具不出现在候选和选中标签，内置工具仍�
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '允许工具' }));
   expect(screen.queryAllByText(/B站回复评论|bilibili_reply_comment/)).toHaveLength(0);
   expect(screen.getAllByText(/标签记忆|memory/).length).toBeGreaterThan(0);
-  expect(screen.queryByText('B站我的视频 · bilibili_get_my_videos')).not.toBeInTheDocument();
-  expect(screen.queryByText('B站发布图文动态 · bilibili_publish_dynamic')).not.toBeInTheDocument();
+  expect(screen.queryByText('我的视频（B站） · bilibili_get_my_videos')).not.toBeInTheDocument();
+  expect(screen.queryByText('发布图文动态（B站） · bilibili_publish_dynamic')).not.toBeInTheDocument();
   fireEvent.click(await screen.findByText('网页读取 · read_url'));
   expect(change).toHaveBeenCalledWith(['bilibili_reply_comment', 'memory', 'read_url']);
 });
@@ -73,7 +73,7 @@ it('只展示运行插件的工具，保存待启用状态不等于已经运行'
     onToolsChange={() => {}} onMcpsChange={() => {}} />);
   await waitFor(() => expect(screen.getByRole('combobox', { name: '关联远程服务（最多 3 个）' })).toBeEnabled());
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '允许工具' }));
-  await waitFor(() => expect(screen.getByText('B站视频投稿 · bilibili_publish_video')).toBeVisible());
+  await waitFor(() => expect(screen.getByText('视频投稿（B站） · bilibili_publish_video')).toBeVisible());
   expect(screen.queryByText(/标签记忆/)).not.toBeInTheDocument();
 });
 
@@ -121,8 +121,8 @@ it.each(['disabled', 'prepared', 'failed', 'stopped'] as const)('表情包插件
     onToolsChange={changed} onMcpsChange={() => {}} />);
   await waitFor(() => expect(screen.getByRole('combobox', { name: '关联远程服务（最多 3 个）' })).toBeEnabled());
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '允许工具' }));
-  expect(screen.queryByText('表情包检索 · sticker_search')).not.toBeInTheDocument();
-  expect(screen.queryByText('表情包发送 · sticker_send')).not.toBeInTheDocument();
+  expect(screen.queryByText('检索表情（表情包） · sticker_search')).not.toBeInTheDocument();
+  expect(screen.queryByText('发送表情（表情包） · sticker_send')).not.toBeInTheDocument();
   fireEvent.click(await screen.findByText('网页读取 · read_url'));
   expect(changed).toHaveBeenCalledWith(['sticker_search', 'sticker_send', 'read_url']);
 });
@@ -135,8 +135,8 @@ it('只有实际运行的表情包插件开放模型配置分类与两项工具'
   render(<AgentToolSelects token="offline" tools={[]} mcpIds={[]} onToolsChange={() => {}} onMcpsChange={() => {}} />);
   await waitFor(() => expect(screen.getByRole('combobox', { name: '关联远程服务（最多 3 个）' })).toBeEnabled());
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '允许工具' }));
-  await waitFor(() => expect(screen.getByText('表情包检索 · sticker_search')).toBeVisible());
-  expect(screen.getByText('表情包发送 · sticker_send')).toBeVisible();
+  await waitFor(() => expect(screen.getByText('检索表情（表情包） · sticker_search')).toBeVisible());
+  expect(screen.getByText('发送表情（表情包） · sticker_send')).toBeVisible();
 });
 
 it('GPT-SoVITS 运行时显示独立配置页并只提交语音设置', async () => {
@@ -177,10 +177,10 @@ it.each([true, false])('语音生成随 GPT-SoVITS 运行状态 %s 展示，与 
   await waitFor(() => expect(screen.getByRole('combobox', { name: '关联远程服务（最多 3 个）' })).toBeEnabled());
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '允许工具' }));
   if (running) {
-    expect(await screen.findAllByText('GPT-SoVITS 语音生成 · tts_generate')).not.toHaveLength(0);
+    expect(await screen.findAllByText('语音生成（GPT-SoVITS） · tts_generate')).not.toHaveLength(0);
     expect(screen.queryByText('发送文件（QQ） · file_send')).not.toBeInTheDocument();
   } else {
-    expect(screen.queryByText('GPT-SoVITS 语音生成 · tts_generate')).not.toBeInTheDocument();
+    expect(screen.queryByText('语音生成（GPT-SoVITS） · tts_generate')).not.toBeInTheDocument();
     fireEvent.click(await screen.findByText('网页读取 · read_url'));
     expect(changed).toHaveBeenCalledWith(['tts_generate', 'read_url']);
   }

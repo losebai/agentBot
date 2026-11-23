@@ -153,12 +153,21 @@ class AgentCatalog(AiDatabase):
         return await self.run(read)
 
     def _validate_models(self, connection, values: dict) -> None:
-        """各角色可复用模型；引用和图片能力仍须有效，启用状态在执行时检查。"""
-        for field in ("model_id", "vision_model_id", "fallback_model_id"):
+        """显式验证识图、图片生成和语音生成模型能力，不借用聊天模型。"""
+        for field in ("model_id", "vision_model_id", "fallback_model_id",
+                      "image_model_id", "audio_model_id"):
             if values[field] is not None:
                 model = AiCatalog._get(self, connection, "model", values[field], lock=True)
                 if field == "vision_model_id" and not model.media.vision_enabled:
                     raise AgentError("MEDIA_VISION_UNSUPPORTED", status_code=422)
+                if field == "image_model_id" and (
+                    not model.media_initialized or model.media.image_api_profile == "none"
+                ):
+                    raise AgentError("MEDIA_IMAGE_UNSUPPORTED", status_code=422)
+                if field == "audio_model_id" and (
+                    not model.media_initialized or not model.media.audio_chat_enabled
+                ):
+                    raise AgentError("MEDIA_AUDIO_UNSUPPORTED", status_code=422)
 
     async def _delete(self, kind, id, revision):
         def write(connection):

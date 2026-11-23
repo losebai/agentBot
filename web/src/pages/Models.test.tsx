@@ -198,3 +198,34 @@ it('模型目录显示总数和页码，翻页只读取本地目录', async () =
   expect(pages).toEqual([1, 2]);
   expect(AiApi.prototype.upstreamModels).not.toHaveBeenCalled();
 }, 10000);
+
+// 媒体能力在供应商目录显式保存，MOSS 仅允许自己的图片协议。
+it('MOSS 媒体能力保存当前版本且不提供 OpenAI 图片协议', async () => {
+  const moss = { ...provider, protocol: 'mossapi' as const };
+  let model: AiModel = { id: 9, revision: 1, provider_id: 1, provider_name: 'MOSS',
+    provider_protocol: 'mossapi', reference: 'model:9', upstream_model: 'moss-media',
+    enabled: true, media_initialized: true,
+    media: { vision_enabled: false, image_api_profile: 'none', audio_chat_enabled: false } };
+  const patches: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    if (init?.method === 'PATCH') {
+      const patch = JSON.parse(String(init.body)); patches.push(patch);
+      model = { ...model, media: patch.media, revision: model.revision + 1 };
+      return Response.json(model);
+    }
+    return Response.json({ items: [model], next_cursor: null, total: 1 });
+  }));
+  render(<Models token="offline" provider={moss} />);
+  const image = await screen.findByRole('combobox', { name: '图片生成协议 moss-media' });
+  await chooseSelect(image, 'MOSS 文生图（PNG）');
+  await waitFor(() => expect(patches).toHaveLength(1));
+  fireEvent.click(screen.getByRole('switch', { name: '语音生成 moss-media' }));
+  await waitFor(() => expect(patches).toHaveLength(2));
+  expect(patches).toEqual([
+    { expected_revision: 1, media: { vision_enabled: false, image_api_profile: 'moss-url', audio_chat_enabled: false } },
+    { expected_revision: 2, media: { vision_enabled: false, image_api_profile: 'moss-url', audio_chat_enabled: true } },
+  ]);
+  expect(screen.getByRole('switch', { name: '图片理解 moss-media' })).toBeDisabled();
+  fireEvent.mouseDown(image);
+  expect(screen.queryByText('GPT Image')).not.toBeInTheDocument();
+});

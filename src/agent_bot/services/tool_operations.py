@@ -11,6 +11,7 @@ EffectToolName = Literal[
     "file_send",
     "outgoing_message",
     "image_generate",
+    "audio_generate",
     "send_reply",
     "mention_member",
     "local_workflow_generate_image",

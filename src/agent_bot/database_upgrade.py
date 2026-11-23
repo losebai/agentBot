@@ -99,6 +99,8 @@ MIGRATIONS = (
               'sqlite/v0.6.4.sql#knowledge-review-index', True),
     Migration('0.6.5', 'mcp-usage-prompt-v1', 'mysql/v0.6.5.sql#mcp-usage-prompt',
               'sqlite/v0.6.5.sql#mcp-usage-prompt', True),
+    Migration("0.6.7", "agent-media-models-v1", "mysql/v0.6.7.sql#agent-media-models",
+              "sqlite/v0.6.7.sql#agent-media-models", True),
 )
 
 
@@ -453,6 +455,47 @@ def _validate_personality(connection: Any, backend: str) -> None:
         raise UpgradeError("Agent 人格字段结构不匹配，停止启动；请核对人格增量及完整初始化结构。")
 
 
+def _upgrade_agent_media_models(connection: Any, backend: str, script: str) -> None:
+    """逐列完成媒体模型增量并核对类型与外键，MySQL 已提交的列不重复添加。"""
+    for statement in split_sql(script):
+        column = re.search(r"ADD COLUMN (\w+)", statement)[1]
+        if column not in _schema(connection, backend).get("agent_bot_agent", set()):
+            with connection.cursor() as cursor:
+                cursor.execute(statement)
+    for column in ("image_model_id", "audio_model_id"):
+        with connection.cursor() as cursor:
+            if backend == "sqlite":
+                cursor.execute("PRAGMA table_info(agent_bot_agent)")
+                value = next((row for row in cursor.fetchall() if row["name"] == column), None)
+                valid = (value is not None and value["type"].lower() == "integer"
+                         and not value["notnull"] and value["dflt_value"] in (None, "NULL"))
+                cursor.execute("PRAGMA foreign_key_list(agent_bot_agent)")
+                foreign = any(row["from"] == column and row["table"] == "agent_bot_ai_model"
+                              and row["to"] == "id" for row in cursor.fetchall())
+            else:
+                cursor.execute(
+                    "SELECT COLUMN_TYPE AS column_type,IS_NULLABLE AS nullable,"
+                    "COLUMN_DEFAULT AS default_value FROM information_schema.columns "
+                    "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='agent_bot_agent' "
+                    "AND COLUMN_NAME=%s", (column,),
+                )
+                value = cursor.fetchone()
+                valid = (value is not None and value["column_type"].lower() == "bigint unsigned"
+                         and value["nullable"] == "YES" and value["default_value"] is None)
+                cursor.execute(
+                    "SELECT REFERENCED_TABLE_NAME AS target_table,"
+                    "REFERENCED_COLUMN_NAME AS target_column FROM information_schema."
+                    "key_column_usage WHERE TABLE_SCHEMA=DATABASE() "
+                    "AND TABLE_NAME='agent_bot_agent' AND COLUMN_NAME=%s "
+                    "AND REFERENCED_TABLE_NAME IS NOT NULL", (column,),
+                )
+                value = cursor.fetchone()
+                foreign = (value is not None and value["target_table"] == "agent_bot_ai_model"
+                           and value["target_column"] == "id")
+        if not valid or not foreign:
+            raise UpgradeError("Agent 媒体模型字段或外键不匹配，停止升级。")
+
+
 def _upgrade_personality(connection: Any, backend: str, script: str) -> None:
     """仅按人格列已提交状态恢复增量，不重放 ADD 或改写既有角色与非空人格。"""
     column = _personality_column(connection, backend)
@@ -751,6 +794,8 @@ def upgrade_database(
                     baseline = {
                         name: columns
                         - ({"personality_prompt"} if name == "agent_bot_agent" else set())
+                        - ({"image_model_id", "audio_model_id"}
+                           if name == "agent_bot_agent" else set())
                         - ({"user_agent"} if name == "agent_bot_ai_provider" else set())
                         - ({"system_kind", "is_failure_explanation", "knowledge_review_status"}
                            if name == "agent_bot_call_record" else set())
@@ -817,6 +862,8 @@ def upgrade_database(
                         connection.commit()
                     if item.name == "agent-personality-v1":
                         _upgrade_personality(connection, params.backend, script)
+                    elif item.name == "agent-media-models-v1":
+                        _upgrade_agent_media_models(connection, params.backend, script)
                     elif item.name == "mcp-usage-prompt-v1":
                         _upgrade_mcp_usage_prompt(connection, params.backend, script)
                     elif item.name == "call-record-classification-v1":
@@ -870,6 +917,8 @@ def upgrade_database(
                     current_step = None
                     applied.append(item.name)
                 _validate(_schema(connection, params.backend), expected)
+                if any(item.name == "agent-media-models-v1" for item in active):
+                    _upgrade_agent_media_models(connection, params.backend, "")
                 if any(item.name == "call-record-read-indexes-v1" for item in active):
                     _ensure_call_read_indexes(connection, params.backend)
                 if any(item.name == "knowledge-review-index-v1" for item in active):

@@ -6,6 +6,7 @@ from agent_bot.agent.tools.schema import ToolSchema
 ADMIN_MEDIA_TOOLS = frozenset(
     {
         "image_generate",
+    "audio_generate",
         "local_workflow_list",
         "local_workflow_generate_image",
         "local_workflow_generate_video",
@@ -29,6 +30,7 @@ BUILTIN_TOOLS = frozenset(
     {
         "memory",
         "image_generate",
+    "audio_generate",
         "local_workflow_list",
         "local_workflow_generate_image",
         "local_workflow_generate_video",

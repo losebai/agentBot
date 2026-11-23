@@ -43,7 +43,7 @@ class ImageTaskOwner(BaseModel):
 class ImageTask(BaseModel):
     """任务公开摘要，不返回提示词、服务地址或上游标识。"""
 
-    media_kind: Literal["image", "video"] = Field(
+    media_kind: Literal["image", "video", "audio"] = Field(
         default="image", exclude_if=lambda value: value == "image"
     )
     task_id: str
@@ -184,7 +184,8 @@ class ImageTaskManager:
         job = entry.job
         await self.store.adopt(ImageTaskRecord(
             task_id=job.job_id, created_at=job.created_at, stream_id=entry.stream_id,
-            media_kind=job.workflow_request.output_kind if job.workflow_request else "image",
+            media_kind=(job.workflow_request.output_kind if job.workflow_request else
+                        "audio" if job.media_model and job.media_output == "AUDIO" else "image"),
             owner=ImageTaskOwner(bot_id=job.bot_id, session_id=job.session_id, user_id=job.user_id),
             status="delivering" if state.result_ready else "queued",
             started=state.result_ready, delivered_parts=state.delivery_index,

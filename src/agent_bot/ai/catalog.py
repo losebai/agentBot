@@ -144,17 +144,18 @@ class AiCatalog(AiDatabase):
                 provider_ids = tuple({row["provider_id"] for row in rows})
                 providers = query(
                     connection,
-                    "SELECT id,name FROM agent_bot_ai_provider WHERE id IN ("
+                    "SELECT id,name,protocol FROM agent_bot_ai_provider WHERE id IN ("
                     + ",".join("%s" for _ in provider_ids) + ")",
                     provider_ids,
                 ) if provider_ids else []
-                names = {provider["id"]: provider["name"] for provider in providers}
+                names = {provider["id"]: provider for provider in providers}
                 capabilities, initialized = read_media_batch(
                     connection, [row["id"] for row in rows]
                 )
                 for row in rows:
                     row.update(
-                        provider_name=names[row["provider_id"]],
+                        provider_name=names[row["provider_id"]]["name"],
+                        provider_protocol=names[row["provider_id"]]["protocol"],
                         media=capabilities.get(row["id"], {}), media_initialized=initialized,
                     )
             return rows, total
@@ -323,7 +324,7 @@ class AiCatalog(AiDatabase):
                 validate_protocol(provider.protocol, validated.media)
                 if "media" in changes:
                     write_model_media(connection, id, validated.media)
-            elif values["protocol"] == "ollama":
+            elif values["protocol"] in {"ollama", "mossapi"}:
                 rows = query(
                     connection, "SELECT id FROM agent_bot_ai_model WHERE provider_id=%s", (id,)
                 )
@@ -367,8 +368,9 @@ class AiCatalog(AiDatabase):
                     referenced = query(
                         connection,
                         "SELECT id FROM agent_bot_agent WHERE model_id=%s "
-                        "OR vision_model_id=%s OR fallback_model_id=%s LIMIT 1",
-                        (id, id, id), one=True,
+                        "OR vision_model_id=%s OR fallback_model_id=%s "
+                        "OR image_model_id=%s OR audio_model_id=%s LIMIT 1",
+                        (id, id, id, id, id), one=True,
                     )
                 except (pymysql.OperationalError, pymysql.ProgrammingError) as error:
                     if error.args[0] != 1146:

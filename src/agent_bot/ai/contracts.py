@@ -18,7 +18,7 @@ from agent_bot.ai.model_reference import model_reference
 from agent_bot.credential_values import CredentialSnapshot, CredentialValue
 from agent_bot.models import ChatMessage, LlmRequestOptions
 
-ProviderProtocol = Literal["openai-responses", "openai-chat", "ollama"]
+ProviderProtocol = Literal["openai-responses", "openai-chat", "ollama", "mossapi"]
 CallStatus = Literal["completed", "failed", "cancelled"]
 T = TypeVar("T")
 
@@ -31,7 +31,7 @@ class ModelMediaCapabilities(AiModel):
     """管理员明确声明的媒体能力，不通过模型名称推断。"""
 
     vision_enabled: bool = False
-    image_api_profile: Literal["none", "gpt-image", "legacy-b64"] = "none"
+    image_api_profile: Literal["none", "gpt-image", "legacy-b64", "moss-url"] = "none"
     audio_chat_enabled: bool = False
 
 
@@ -149,6 +149,7 @@ class ModelView(ModelCreate):
 
     # 空名称只用于旧持久快照；目录读取必须提供真实供应商名称。
     provider_name: str = ""
+    provider_protocol: ProviderProtocol | None = None
     media_initialized: bool = False
     id: int = Field(ge=1)
     revision: int

@@ -5,12 +5,12 @@ import { errorMessage } from '../api';
 import type { McpServer } from '../agent-types';
 import { useRunningPlugins } from '../plugin-runtime';
 
-// 内置名称对应服务端工具策略；选择只保存配置，不授予当前 QQ 会话执行权限。
+// 插件工具的名称统一标注归属；选择只保存配置，不授予当前 QQ 会话执行权限。
 const builtinTools = [
-  ['bilibili_login_status', 'B站登录检测'], ['bilibili_get_my_videos', 'B站我的视频'],
-  ['bilibili_get_comments', 'B站评论读取'],
-  ['bilibili_reply_comment', 'B站回复评论'], ['bilibili_publish_video', 'B站视频投稿'],
-  ['bilibili_publish_dynamic', 'B站发布图文动态'],
+  ['bilibili_login_status', '登录检测（B站）'], ['bilibili_get_my_videos', '我的视频（B站）'],
+  ['bilibili_get_comments', '读取评论（B站）'],
+  ['bilibili_reply_comment', '回复评论（B站）'], ['bilibili_publish_video', '视频投稿（B站）'],
+  ['bilibili_publish_dynamic', '发布图文动态（B站）'],
   ['read_url', '网页读取'],
   // 宿主工具由公共核心提供，实际执行仍由管理员/主人身份和 Agent 选择共同授权。
   ['ls', '目录浏览（仅管理员/主人）'], ['bash', '终端命令（仅管理员/主人）'],
@@ -18,14 +18,15 @@ const builtinTools = [
   ['material_search', '素材查询'], ['material_get', '素材读取'],
   ['memory', '标签记忆'], ['naraka_query', '永劫无间查询（QQ）'],
   ['bot_config_get', '查询机器人配置（QQ）'],
-  ['bot_config_update', '修改机器人配置（仅主人）'],
+  ['bot_config_update', '修改机器人配置（QQ）（仅主人）'],
   ['naraka_search', '永劫无间搜索（QQ）'], ['mention_member', '群成员 @（QQ）'],
   ['file_send', '发送文件（QQ）'],
-  ['sticker_search', '表情包检索'], ['sticker_send', '表情包发送'],
+  ['sticker_search', '检索表情（表情包）'], ['sticker_send', '发送表情（表情包）'],
   ['image_generate', '模型直接生图'],
-  ['local_workflow_list', '工作流列表'], ['local_workflow_generate_image', '工作流生图'], ['local_workflow_generate_video', '工作流生视频'],
-  ['local_workflow_tasks', '绘图任务列表'], ['local_workflow_cancel', '取消绘图任务'],
-  ['tts_generate', 'GPT-SoVITS 语音生成'], ['job', '后台任务'],
+  ['audio_generate', '模型语音生成'],
+  ['local_workflow_list', '工作流列表（ComfyUI）'], ['local_workflow_generate_image', '工作流生图（ComfyUI）'], ['local_workflow_generate_video', '工作流生视频（ComfyUI）'],
+  ['local_workflow_tasks', '绘图任务列表（ComfyUI）'], ['local_workflow_cancel', '取消绘图任务（ComfyUI）'],
+  ['tts_generate', '语音生成（GPT-SoVITS）'], ['job', '后台任务'],
 ];
 
 // 插件工具按实际运行状态展示，语音生成独立归属 GPT-SoVITS，不依赖 QQ。

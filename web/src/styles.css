@@ -363,7 +363,7 @@ details[open] > summary.agent-trace-row::after { content: '▾'; }
 .media-capabilities { display: flex; flex-direction: column; gap: 12px; margin: 8px 0; padding: 16px; border: 1px solid var(--border); border-radius: 6px; }
 .media-results { min-width: 0; }
 
-/* 窄屏导航改为可滚动的一行，减少占用内容高度，所有入口仍可触达。 */
+/* 窄屏内容按单列排列；主导航由独立底栏负责，避免把页面内容挤出视口。 */
 @media (max-width: 1100px) {
   .workflow-item { align-items: flex-start; flex-direction: column; gap: 14px; }
   .overview-grid { grid-template-columns: 1fr; }
@@ -385,18 +385,11 @@ details[open] > summary.agent-trace-row::after { content: '▾'; }
   .metric:nth-child(n+3) { border-top: 1px solid var(--border); }
 }
 @media (max-width: 700px) {
-  /* 窄屏分类按钮置顶并分行，较长的业务分类名称仍能完整显示。 */
+  /* 窄屏的二级设置仍在页面内横向排列，不与底部主导航混用。 */
   .settings-layout { grid-template-columns: 1fr; gap: 18px; }
   .settings-navigation { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 12px; }
   .settings-navigation button { text-align: center; padding: 10px 4px; white-space: nowrap; font-size: 13px; }
   .workspace { flex-direction: column; }
-  .sidebar { width: 100%; position: static; padding: 14px 16px 10px; border-right: 0; border-bottom: 1px solid var(--border); }
-  .sidebar .brand-lockup { padding: 0; font-size: 15px; }
-  .nav-label { display: none; }
-  .sidebar nav { display: flex; flex: none; overflow-x: auto; overflow-y: hidden; scrollbar-gutter: auto; gap: 4px; margin-top: 12px; padding-bottom: 4px; }
-  .sidebar nav button { flex: 0 0 auto; padding: 8px 10px; white-space: nowrap; gap: 7px; font-size: 13px; }
-  .sidebar-footer { padding: 8px 0 0; margin-top: 0; }
-  .main-area { width: 100%; margin: 0; }
   .topbar { padding: 0 18px; height: 42px; }
   .page-content { padding: 24px 18px; }
   .version-strip { align-items: flex-start; flex-direction: column; }
@@ -550,10 +543,35 @@ details[open] > summary.agent-trace-row::after { content: '▾'; }
 .sticker-pagination { justify-content: flex-end; align-items: center; margin-top: 16px; }
 .sticker-match { border-top: 1px solid var(--border); padding-top: 16px; margin-top: 16px; }
 .sticker-match > span { margin-left: 12px; color: var(--text-secondary); }
+/* 手机端使用独立的高频入口栏，二级菜单由左侧抽屉承载，桌面侧栏不受影响。 */
+.mobile-bottom-nav { display: none; }
+.mobile-secondary-menu { display: grid; gap: 6px; }
+.mobile-secondary-menu button {
+  display: flex; min-height: 44px; align-items: center; gap: 10px; padding: 10px 12px;
+  border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-secondary); font-size: 13px;
+}
+.mobile-secondary-menu button .anticon { color: #7480c5; font-size: 18px; }
+.mobile-secondary-menu button.active { border-color: #d8d3ef; background: var(--selection-gradient); color: #535ca9; font-weight: 600; }
+.mobile-submenu-empty { padding: 12px; color: var(--text-secondary); font-size: 13px; }
+.mobile-more-logout { width: 100%; margin-top: 18px; }
 @media (max-width: 700px) {
-  .plugin-navigation { display: flex; flex: 0 0 auto; align-items: center; }
-  .plugin-navigation > button { width: auto; }
-  .plugin-submenu { display: flex; margin-left: 0; padding-left: 4px; }
+  /* 原侧栏只保留桌面端；手机端主导航由独立底栏负责，避免顶部重复显示菜单。 */
+  .sidebar { display: none; }
+  .main-area { width: 100%; margin: 0; padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+  .mobile-bottom-nav {
+    position: fixed; inset: auto 0 0; z-index: 20; display: flex; align-items: stretch; gap: 3px;
+    min-height: 64px; padding: 7px 8px max(7px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border);
+    border-radius: 16px 16px 0 0; background: rgba(255, 255, 255, .95);
+    box-shadow: 0 -8px 28px rgba(35, 50, 81, .10); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  }
+  .mobile-bottom-nav button {
+    display: flex; flex: 1 1 0; min-width: 0; min-height: 50px; flex-direction: column; align-items: center;
+    justify-content: center; gap: 2px; padding: 4px 6px; border: 0; border-radius: 10px; background: transparent;
+    color: var(--text-secondary); font-size: 11px; line-height: 1.25; white-space: nowrap;
+  }
+  .mobile-bottom-nav button .anticon { font-size: 18px; }
+  .mobile-bottom-nav button.active { background: var(--selection-gradient); color: #535ca9; font-weight: 600; }
+  .mobile-secondary-drawer .ant-drawer-body { padding: 12px 14px; }
 }
 .agent-evolution { padding: 20px; margin-top: 20px; }
 .agent-evolution-body { display: grid; gap: 14px; margin-top: 16px; }

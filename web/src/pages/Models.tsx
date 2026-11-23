@@ -121,6 +121,13 @@ export function Models({ token, provider, onReloadProvider }: {
     } });
   }
 
+  /** 管理员明确启用语音能力，Agent 再独立绑定模型与授权工具。 */
+  async function toggleAudio(item: AiModel, audio_chat_enabled: boolean) {
+    await updateModel(item, { media: {
+      vision_enabled: false, image_api_profile: 'none', ...item.media, audio_chat_enabled,
+    } });
+  }
+
   return <div className="provider-models">
     <div className="page-heading"><div><p className="eyebrow">MODEL CATALOG</p>
       <h2>{provider.name} 的模型</h2><p>{provider.protocol} · {provider.base_url}</p></div>
@@ -131,24 +138,30 @@ export function Models({ token, provider, onReloadProvider }: {
     {error && <Alert className="notice" showIcon type="error" message={error} />}
     {notice && <Alert className="notice" showIcon type="success" message={notice} />}
     <p className="field-help">“图片理解”开关会立即保存。请为供应商实际支持识图的模型开启，并同时启用模型与供应商。</p>
-    <p className="field-help">直接生图需选择供应商支持的图片生成协议，在 LLM 设置中选择对应的图片生成模型，并在 Agent 允许工具中选择“模型直接生图”。</p>
+    <p className="field-help">直接生图需选择供应商支持的图片生成协议，在 Agent 中绑定图片生成模型，并授权“模型直接生图”工具。语音模型需开启“语音生成”，在 Agent 中绑定语音生成模型并授权“模型语音生成”。</p>
     <div className="panel table-wrap"><table className="data-table"><thead><tr>
-      <th>上游模型</th><th>是否启用</th><th>图片理解</th><th>图片生成协议</th>
+      <th>上游模型</th><th>是否启用</th><th>图片理解</th><th>图片生成协议</th><th>语音生成</th>
     </tr></thead><tbody>{page.items.map(item => <tr key={item.id}>
       <td><strong>{item.upstream_model}</strong></td>
       <td><Switch aria-label={'启用 ' + item.upstream_model} checked={item.enabled} disabled={busy}
         checkedChildren="启用" unCheckedChildren="停用" onChange={enabled => void updateModel(item, { enabled })} /></td>
       <td><Switch aria-label={'图片理解 ' + item.upstream_model} checked={item.media?.vision_enabled ?? false}
-        disabled={busy || item.media_initialized === false} checkedChildren="开启" unCheckedChildren="关闭"
+        disabled={busy || item.media_initialized === false || provider.protocol === 'mossapi'} checkedChildren="开启" unCheckedChildren="关闭"
         onChange={enabled => void toggleVision(item, enabled)} />
         {item.media_initialized === false && <small>媒体数据表未初始化</small>}</td>
       <td><ChoiceSelect aria-label={'图片生成协议 ' + item.upstream_model}
         value={item.media?.image_api_profile ?? 'none'}
         disabled={busy || item.media_initialized === false || provider.protocol === 'ollama'}
         onChange={event => void setImageProfile(item, event as ModelMediaCapabilities['image_api_profile'])}>
-        <option value="none">不启用</option><option value="gpt-image">GPT Image</option>
-        <option value="legacy-b64">兼容 Base64（PNG）</option>
+        <option value="none">不启用</option>
+        {provider.protocol === 'mossapi' && <option value="moss-url">MOSS 文生图（PNG）</option>}
+        {provider.protocol !== 'mossapi' && <option value="gpt-image">GPT Image</option>}
+        {provider.protocol !== 'mossapi' && <option value="legacy-b64">兼容 Base64（PNG）</option>}
       </ChoiceSelect></td>
+      <td><Switch aria-label={'语音生成 ' + item.upstream_model} checked={item.media?.audio_chat_enabled ?? false}
+        disabled={busy || item.media_initialized === false || provider.protocol === 'ollama'}
+        checkedChildren="开启" unCheckedChildren="关闭"
+        onChange={enabled => void toggleAudio(item, enabled)} /></td>
     </tr>)}</tbody></table>{!page.items.length && <p className="empty-list">{busy ? '正在加载模型…' : '暂无已保存模型。可点击“获取上游模型列表”进行同步。'}</p>}</div>
     <div className="catalog-pagination">
       <Pagination current={pageNumber} pageSize={pageSize} total={page.total} disabled={busy}

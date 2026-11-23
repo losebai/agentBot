@@ -10,12 +10,11 @@
 
 ## 一键安装
 
-当前发布版本为 **0.6.6**，命令始终读取下载站 `latest.json` 中的可用版本。
+当前发布版本为 **0.7.0**，命令始终读取下载站 `latest.json` 中的可用版本。
 
-0.6.6 延续定时 Agent、周期任务、持续互动 Agent、角色模型目录解析和 MCP 并行工具调用，
-并优化调用链路性能与桌面更新能力。从 0.6.3 更新前须备份数据库，首次启动按登记清单自动迁移并核验，
-失败停止启动。[本版升级说明](https://public.loserbai.cn/agentbot/UPGRADE-0.6.6.md) 与
-[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.6.6-sql.zip) 提供完整升级信息。
+0.7.0 延续 QQ 连接器、插件工具使用规则与 Agent 执行轨迹展示；从 0.6.7 更新前须备份数据库，
+首次启动按登记清单自动迁移并核验，失败停止启动。[本版升级说明](https://public.loserbai.cn/agentbot/UPGRADE-0.7.0.md) 与
+[SQL 下载包](https://public.loserbai.cn/agentbot/taobot-0.7.0-sql.zip) 提供完整升级信息。
 
 0.5.5 增加长期记忆版本、来源、冲突与遗忘管理，并统一模型身份与选择界面。
 从 0.5.4 升级前须停服备份，按

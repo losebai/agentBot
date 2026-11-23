@@ -39,7 +39,14 @@ from agent_bot.model_guard import (
     ModelGuardUnavailableError,
     model_configuration_error_code,
 )
-from agent_bot.models import ChatContext, ChatMediaItem, ChatMediaResponse, ChatToolName
+from agent_bot.models import (
+    ChatContext,
+    ChatMediaItem,
+    ChatMediaRequest,
+    ChatMediaResponse,
+    ChatMessage,
+    ChatToolName,
+)
 from agent_bot.services.chat import ChatService
 from agent_bot.services.chat.errors import ChatRateLimitedError, is_chat_busy_error
 from agent_bot.services.chat_timing import chat_stage, record_chat_timing
@@ -195,7 +202,7 @@ class ConversationQueueProcessor:
 
     async def submit_scheduled_image(
         self, job: JobRecord, request: WorkflowImageRequest | None, start_reply: str,
-        *, prompt: str | None = None,
+        *, prompt: str | None = None, model: str | None = None,
     ) -> str:
         """定时 Agent 与普通聊天共用工作流和直接生图队列，先发送开画答复。"""
         parent = self._scheduled_parent(job)
@@ -203,7 +210,7 @@ class ConversationQueueProcessor:
             parent = parent.model_copy(update={"prompt": prompt})
         # 定时任务不在真实事件上下文中，显式创建出站作用域才能让记录器绑定原群。
         async with self._delivery_scope(parent, "scheduled-image"):
-            return await self._submit_image(parent, request, start_reply=start_reply)
+            return await self._submit_image(parent, request, start_reply=start_reply, model=model)
 
     async def save_scheduled_result(
         self, job: JobRecord, context: ChatToolContext, content: str,
@@ -335,7 +342,7 @@ class ConversationQueueProcessor:
                 )
             if job.background_image and job.workflow_request is not None:
                 return await self._generate_workflow(job)
-            if job.media_output == "IMAGE" and not job.background_image:
+            if job.media_output == "IMAGE" and not job.background_image and job.media_model is None:
                 await self._submit_image(job)
                 return await self._queued_image_result(job)
             if job.media_output is not None:
@@ -356,12 +363,18 @@ class ConversationQueueProcessor:
                     collector = session.collector
                     speech_collector = getattr(session, "speech_collector", None)
                     reply_collector = getattr(session, "reply_collector", None)
+                    if (context := getattr(session, "context", None)) is not None:
+                        context.audio_submitter = lambda text, voice, model: self._submit_audio(
+                            job, text, voice, model,
+                        )
+                        context.media_validator = self._validate_media
                 if collector is not None:
                     collector.submit = lambda request, text: self._submit_image(
                         job, request, start_reply=text,
                     )
                     collector.submit_image = lambda prompt, text: self._submit_image(
                         job.model_copy(update={"prompt": prompt}), start_reply=text,
+                        model=session.context.image_model,
                     )
                 try:
                     if collector is not None and collector.queued_task_id is not None:
@@ -611,7 +624,7 @@ class ConversationQueueProcessor:
 
     async def _submit_image(
         self, job: ConversationJob, workflow_request: WorkflowImageRequest | None = None,
-        *, start_reply: str | None = None,
+        *, start_reply: str | None = None, model: str | None = None,
     ) -> str:
         """答复送达后独立提交绘图，子任务只保留准备好的原图，不继承接收素材引用。"""
 
@@ -629,6 +642,7 @@ class ConversationQueueProcessor:
             "job_id": task_id, "request_id": f"{job.request_id[:120]}-image",
             "background_image": True, "workflow_request": workflow_request,
             "media_output": "IMAGE" if workflow_request is None else None,
+            "media_model": model,
             "chat_tools": (), "image_urls": (), "video_urls": (),
             "material_ids": (), "image_material_ids": (),
             "image_start_reply": None, "image_start_parts": None,
@@ -636,6 +650,39 @@ class ConversationQueueProcessor:
         }).model_dump(by_alias=True))
         await self._image_submitter(task)
         return task_id
+
+    async def _submit_audio(self, job: ConversationJob, text: str, voice: str,
+                            model: str) -> str:
+        """语音工具将服务端模型引用固化到独立子任务，投递目标继承原会话。"""
+        await self._validate_media(model, "AUDIO", voice)
+        task_id = "audio-" + hashlib.sha256(job.job_id.encode("utf-8")).hexdigest()[:32]
+        scope = self._outgoing_recorder.current_scope if self._outgoing_recorder else None
+        task = ConversationJob.model_validate(job.model_copy(update={
+            "job_id": task_id, "request_id": task_id, "prompt": text,
+            "media_output": "AUDIO", "media_model": model, "media_voice": voice,
+            "chat_tools": (), "image_urls": (), "video_urls": (),
+            "material_ids": (), "image_material_ids": (),
+            "image_start_reply": None, "image_start_parts": None,
+            "history_generation_id": scope.generation_id if scope else job.history_generation_id,
+        }).model_dump(by_alias=True))
+        await self._image_submitter(task)
+        return task_id
+
+    async def _validate_media(self, model: str, output: str, voice: str | None) -> None:
+        """入队前确认所选模型、供应商及媒体能力，错误直接返回且不改选模型。"""
+        service = self._chat_service_provider().client.media_service
+        if service is None:
+            raise AgentError("MEDIA_NOT_READY", status_code=503)
+        resolved = await service.catalog.resolve(model)
+        if not resolved.model.media_initialized:
+            raise AgentError("MEDIA_NOT_INITIALIZED", status_code=503)
+        if output == "IMAGE" and resolved.model.media.image_api_profile == "none":
+            raise AgentError("MEDIA_IMAGE_UNSUPPORTED", status_code=422)
+        if output == "AUDIO":
+            if not resolved.model.media.audio_chat_enabled:
+                raise AgentError("MEDIA_AUDIO_UNSUPPORTED", status_code=422)
+            if resolved.provider.protocol == "mossapi" and (not voice or voice == "alloy"):
+                raise AgentError("MEDIA_VOICE_ID_REQUIRED", status_code=422)
 
     async def _queued_image_result(self, job: ConversationJob) -> ConversationResult:
         """结束父对话并保存已发送答复，后台完成时不再回写该聊天轮次。"""
@@ -846,6 +893,29 @@ class ConversationQueueProcessor:
         """按任务中固化的输出类型生成图片或语音。"""
 
         config = self._config_provider()
+        if job.media_model is not None:
+            # 入队后的运行开关仍是授权边界，不能因已固化模型而绕过关闭操作。
+            if job.media_output == "IMAGE" and not config.chat_image_generation_enabled:
+                raise RuntimeError("image generation was disabled after enqueue")
+            if job.media_output == "AUDIO" and not config.chat_tts_enabled:
+                raise RuntimeError("audio generation was disabled after enqueue")
+            service = self._chat_service_provider().client.media_service
+            if service is None:
+                raise AgentError("MEDIA_NOT_READY", status_code=503)
+            audio = job.media_output == "AUDIO"
+            result = await service.generate(ChatMediaRequest(
+                model=job.media_model, session_id=job.session_id,
+                request_id=job.request_id, user=job.user or "qq-user",
+                output_type=job.media_output, prompt=None if audio else job.prompt,
+                messages=(ChatMessage(role="user", content=job.prompt),) if audio else (),
+                voice=job.media_voice, image_format=None if audio else "png",
+                audio_mode="speech" if audio else "chat",
+                audio_format=config.chat_tts_response_format if audio else None,
+                timeout_seconds=max(1, int(min(120, config.chat_tts_timeout_seconds
+                                                if audio else config.chat_image_timeout_seconds))),
+                max_bytes=config.chat_tts_max_audio_bytes if audio else config.chat_image_max_bytes,
+            ), MediaOwner(entry="qq", session_id=job.session_id))
+            return result.response
         if job.media_output == "IMAGE":
             if not config.chat_image_generation_enabled:
                 raise RuntimeError("image generation was disabled after enqueue")
@@ -892,7 +962,7 @@ class ConversationQueueProcessor:
         """生成与缓存投递共享接收登记，仓库按请求去重并保留首次原时间。"""
         if (
             self._receive_queued is not None and job.sticker_id is None
-            and not job.background_image
+            and not job.background_image and job.media_model is None
             and job.ai_job_id is None and job.auto_speak_max_reply_chars is None
         ):
             # 旧任务没有独立原话，必须显式未知，不能让ChatContext重新把拼装prompt当本人证据。
@@ -1185,7 +1255,7 @@ class ConversationQueueProcessor:
         """先保存原失败再解释，说明失败也不能丢失事实；仅平台确认的提示记为助手消息。"""
         try:
             if (self._failure_recorder is not None and not job.background_image
-                    and job.sticker_id is None):
+                    and job.media_model is None and job.sticker_id is None):
                 async with self._runtime_lease():
                     await self._failure_recorder(
                         job.session_id, job.prompt, request_id=job.request_id,
@@ -1218,7 +1288,7 @@ class ConversationQueueProcessor:
         """结束真实用户请求，可注明模型沉默；派生任务不伪造用户占位。"""
         if (
             self._finish_received_callback is not None and job.sticker_id is None
-            and not job.background_image
+            and not job.background_image and job.media_model is None
             and job.ai_job_id is None and job.auto_speak_max_reply_chars is None
         ):
             await self._finish_received_callback(
@@ -1307,7 +1377,7 @@ class ConversationQueueProcessor:
                     job.bot_id, job.ai_job_id,
                 )
             return
-        if (result.kind == "SILENT" or job.background_image
+        if (result.kind == "SILENT" or job.background_image or job.media_model is not None
                 or (self._outgoing_recorder is not None
                     and job.auto_speak_max_reply_chars is not None)):
             if self._finish_received_callback is not None:

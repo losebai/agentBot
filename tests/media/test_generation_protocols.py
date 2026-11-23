@@ -195,3 +195,152 @@ async def test_unsupported_profile_does_not_call_provider():
                 await provider.generate(request, model, None)
     finally:
         await provider.aclose()
+
+
+async def test_moss_single_speaker_sends_current_text_and_voice_id():
+    """单人语音使用 MOSS 独立端点，保留鉴权且不把历史聊天朗读进去。"""
+    from pydantic import SecretStr
+
+    from agent_bot.media.providers import MediaProvider
+
+    sent = []
+
+    def handle(request):
+        """检查实际 HTTP 请求，不访问上游付费服务。"""
+        sent.append((request.url.path, json.loads(request.content), request.headers))
+        return httpx.Response(200, content=b"RIFF" + b"\0" * 4 + b"WAVE" + b"\0" * 12)
+
+    selected = resolved(profile="none", protocol="mossapi")
+    request = media_request("AUDIO", "wav").model_copy(update={
+        "messages": (
+            ChatMessage(role="user", content="上一轮"),
+            ChatMessage(role="user", content="请朗读这句"),
+        ),
+        "voice": "voice-uuid",
+    })
+    provider = MediaProvider(ProviderTransport(httpx.MockTransport(handle)))
+    try:
+        result = await provider.generate(request, selected, SecretStr("private-key"))
+        assert result.items[0].mime_type == "audio/wav"
+        assert base64.b64decode(result.items[0].data).startswith(b"RIFF")
+        path, payload, headers = sent[0]
+        assert path == "/v1/audio/speech"
+        assert payload == {"model": selected.model.upstream_model, "input": "请朗读这句",
+                           "voice_id": "voice-uuid", "response_format": "wav",
+                           "delivery_method": "audio"}
+        assert headers["authorization"] == "Bearer private-key"
+    finally:
+        await provider.aclose()
+
+
+async def test_moss_image_downloads_one_public_png_without_forwarding_credential():
+    """MOSS 返回的单张 URL 走独立公开下载连接，不能把密钥发送给图片域名。"""
+    from agent_bot.media.providers import MediaProvider
+
+    sent = []
+    image = picture("PNG")
+
+    def generate(request):
+        """记录生成参数。"""
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": [{"url": "https://cdn.example.com/a.png"}]})
+
+    def download(request):
+        """下载只有一跳，且不能传入供应商鉴权头。"""
+        assert request.url.host == "cdn.example.com"
+        assert "authorization" not in request.headers
+        sent.append("download")
+        return httpx.Response(200, content=image)
+
+    main = ProviderTransport(httpx.MockTransport(generate))
+    asset = ProviderTransport(httpx.MockTransport(download))
+    provider = MediaProvider(main, image_transport=asset)
+    try:
+        result = await provider.generate(
+            media_request(), resolved("moss-url", protocol="mossapi"), None,
+        )
+        assert base64.b64decode(result.items[0].data) == image
+        assert sent == [{"model": "Qwen/X", "prompt": "画一只猫", "n": 1,
+                         "response_format": "url"}, "download"]
+    finally:
+        await provider.aclose()
+        await asset.aclose()
+
+
+@pytest.mark.parametrize("url", ["http://cdn.example.com/a.png", "https://127.0.0.1/a.png",
+                                 "https://localhost/a.png", "https://private@cdn.example.com/a.png"])
+async def test_moss_image_rejects_unsafe_url_without_download(url):
+    """生成成功后仍验证资产 URL，拒绝内网、非 HTTPS 或带凭据的地址。"""
+    from agent_bot.media.providers import MediaProvider
+
+    def generate(request):
+        """只返回上游提供的 URL。"""
+        return httpx.Response(200, json={"data": [{"url": url}]})
+
+    def reject(request):
+        """非法 URL 不应触发任何下载。"""
+        pytest.fail("unexpected image download")
+
+    provider = MediaProvider(ProviderTransport(httpx.MockTransport(generate)),
+                             image_transport=ProviderTransport(httpx.MockTransport(reject)))
+    try:
+        with pytest.raises(MediaError, match="MEDIA_INVALID_RESPONSE"):
+            await provider.generate(media_request(), resolved("moss-url", protocol="mossapi"), None)
+    finally:
+        await provider.aclose()
+        await provider.image_transport.aclose()
+
+
+async def test_moss_rejects_incompatible_media_before_network():
+    """MOSS 只支持已声明的 PNG 生图和带 voice_id 的单人语音。"""
+    from agent_bot.media.providers import MediaProvider
+
+    def reject(request):
+        """能力拒绝必须发生在计费请求之前。"""
+        pytest.fail("unexpected upstream call")
+
+    provider = MediaProvider(ProviderTransport(httpx.MockTransport(reject)))
+    try:
+        for request, model, code in [
+            (media_request(format="jpeg"), resolved("moss-url", protocol="mossapi"),
+             "MEDIA_FORMAT_UNSUPPORTED"),
+            (media_request(), resolved("gpt-image", protocol="mossapi"),
+             "MEDIA_IMAGE_UNSUPPORTED"),
+            (media_request("AUDIO", "mp3"), resolved("none", protocol="mossapi"),
+             "MEDIA_VOICE_ID_REQUIRED"),
+        ]:
+            with pytest.raises(MediaError, match=code):
+                await provider.generate(request, model, None)
+    finally:
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
+async def test_openai_speech_reads_only_requested_text(protocol):
+    """朗读模式使用 OpenAI 标准语音端点，不能将历史记录发送给语音接口。"""
+    from pydantic import SecretStr
+
+    from agent_bot.media.providers import MediaProvider
+
+    def handle(request):
+        """核对协议字段、鉴权和只请求一次的二进制响应。"""
+        assert request.url.path == "/v1/audio/speech"
+        assert request.headers["authorization"] == "Bearer private-key"
+        assert json.loads(request.content) == {
+            "model": "Qwen/X", "input": "你好", "voice": "alloy", "response_format": "pcm",
+        }
+        return httpx.Response(200, content=b"\x00\x01")
+
+    provider = MediaProvider(ProviderTransport(httpx.MockTransport(handle)))
+    try:
+        request = media_request("AUDIO", "pcm").model_copy(update={
+            "audio_mode": "speech",
+            "messages": (ChatMessage(role="user", content="上一轮"),
+                         ChatMessage(role="user", content="你好")),
+        })
+        result = await provider.generate(
+            request, resolved(protocol=protocol), SecretStr("private-key"),
+        )
+        assert result.text is None and base64.b64decode(result.items[0].data) == b"\x00\x01"
+    finally:
+        await provider.aclose()

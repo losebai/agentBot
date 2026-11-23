@@ -49,7 +49,7 @@ it('三种角色允许复用同一模型并说明图片模型留空的影响', a
   render(<Agents token="offline" />);
   await screen.findByLabelText('角色');
   await waitFor(() => expect(screen.getByRole('combobox', { name: '聊天模型' })).toBeEnabled());
-  await waitFor(() => expect(screen.getByText(/聊天模型、图片理解模型和错误转发模型可以选择同一个模型/)).toBeVisible());
+  await waitFor(() => expect(screen.getByText(/聊天、图片理解、图片生成、语音生成和错误转发模型可以复用/)).toBeVisible());
   expect(selectDisplay(screen.getByRole('combobox', { name: '图片理解模型' }))).toHaveTextContent('未配置：带图请求将报错');
   expect(screen.getByText(/带图请求必须配置图片理解模型/)).toBeVisible();
   for (const label of ['聊天模型', '图片理解模型', '错误转发模型']) {
@@ -341,4 +341,40 @@ it('页码切换后刷新仍显示当前 Agent，并保留已编辑草稿版本'
     { expected_revision: 7, system_prompt: '分页 Agent 草稿' },
   ]));
   expect(fetcher.mock.calls.filter(([url]) => String(url).includes('/agents?page=2&limit=10'))).toHaveLength(3);
+});
+
+// 两类生成模型分别保存，清空语音绑定不能覆盖图片或聊天模型。
+it('图片和语音模型按能力独立选择与清空', async () => {
+  const patches: unknown[] = [];
+  let agent = { id: 1, revision: 1, code: 'helper', name: '助手', description: '', enabled: true,
+    model_id: 1, image_model_id: null as number | null, audio_model_id: null as number | null,
+    vision_model_id: null, fallback_model_id: null, skill_ids: [], mcp_ids: [],
+    tools: ['image_generate', 'audio_generate'], system_prompt: '', options: {} };
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+    if (init?.method === 'PATCH') {
+      const patch = JSON.parse(String(init.body)); patches.push(patch);
+      agent = { ...agent, ...patch, revision: agent.revision + 1 };
+      return Response.json(agent);
+    }
+    if (String(url).includes('/ai/models?')) return Response.json({ items: [
+      { id: 1, reference: 'model:1', provider_id: 1, provider_name: 'OpenAI', upstream_model: 'chat-only',
+        enabled: true, revision: 1, media_initialized: true, media: { image_api_profile: 'none', audio_chat_enabled: false } },
+      { id: 2, reference: 'model:2', provider_id: 2, provider_name: 'MOSS', upstream_model: 'moss-image',
+        enabled: true, revision: 1, media_initialized: true, media: { image_api_profile: 'moss-url', audio_chat_enabled: false } },
+      { id: 3, reference: 'model:3', provider_id: 1, provider_name: 'OpenAI', upstream_model: 'tts-model',
+        enabled: true, revision: 1, media_initialized: true, media: { image_api_profile: 'none', audio_chat_enabled: true } },
+    ], next_cursor: null });
+    return Response.json({ items: String(url).includes('/agents?') ? [agent] : [], next_cursor: null });
+  }));
+  render(<Agents token="offline" />);
+  await screen.findByLabelText('角色');
+  await chooseSelect(screen.getByRole('combobox', { name: '图片生成模型' }), 'moss-image');
+  const audio = screen.getByRole('combobox', { name: '语音生成模型' });
+  await chooseSelect(audio, 'tts-model');
+  fireEvent.click(screen.getByRole('button', { name: '保存 Agent' }));
+  await waitFor(() => expect(patches).toEqual([{ expected_revision: 1, image_model_id: 2, audio_model_id: 3 }]));
+  clearSelect(audio);
+  fireEvent.click(screen.getByRole('button', { name: '保存 Agent' }));
+  await waitFor(() => expect(patches[1]).toEqual({ expected_revision: 2, audio_model_id: null }));
+  expect(selectDisplay(screen.getByRole('combobox', { name: '图片生成模型' }))).toHaveTextContent('moss-image');
 });

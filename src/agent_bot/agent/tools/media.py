@@ -15,7 +15,7 @@ from agent_bot.agent.tools.policy import ADMIN_MEDIA_TOOLS
 from agent_bot.database_pool import finish_database_write
 from agent_bot.media.inputs import ImagePreparer
 from agent_bot.media.store import finish_cleanup
-from agent_bot.models import ChatMediaRequest
+from agent_bot.models import ChatMediaRequest, ChatMessage
 from agent_bot.multimodal import DownloadedImage
 from agent_bot.plugins.comfy.prompts import USAGE_PROMPTS as COMFY_USAGE_PROMPTS
 from agent_bot.plugins.comfy.tools import ADMIN_DESCRIPTIONS as COMFY_DESCRIPTIONS
@@ -91,6 +91,8 @@ class AdminMediaTools:
         names = set()
         if self.image_service is not None and self.config.chat_image_generation_enabled:
             names.add("image_generate")
+        if self.image_service is not None and self.config.chat_tts_enabled:
+            names.add("audio_generate")
         enabled_plugins = getattr(self.config, "app_enabled_plugins", None)
         if (
             (enabled_plugins is None or "comfy" in enabled_plugins)
@@ -110,23 +112,26 @@ class AdminMediaTools:
             names.add("tts_generate")
         return frozenset(names)
 
-    def bind(self, scope, images, *, model: str):
+    def bind(self, scope, images, *, model: str | None, audio_model: str | None = None):
         """管理执行与模型来自执行快照，QQ 入口不可借用此适配器。"""
         if scope.owner.entry != "admin":
             raise AgentError("AGENT_TOOL_UNAUTHORIZED", status_code=403)
-        return AdminMediaToolSession(self, scope, images, model=model)
+        return AdminMediaToolSession(self, scope, images, model=model, audio_model=audio_model)
 
 
 class AdminMediaToolSession:
     """一次执行只允许一张图片与一段语音，失败调用同样占用额度。"""
 
-    def __init__(self, owner, scope, images, *, model: str):
+    def __init__(self, owner, scope, images, *, model: str | None,
+                 audio_model: str | None = None):
         """为当前执行固定模型、独立额度与有限工具说明。"""
         self.owner, self.scope, self.images, self.used = owner, scope, images, set()
-        self.model = model
+        self.model, self.audio_model = model, audio_model
         descriptions = {
+            "audio_generate": ("使用 Agent 绑定的语音模型朗读 text，voice 指定供应商音色；"
+                               "MOSS 填音色 ID，结果保存为当前会话附件。"),
             "image_generate": (
-                "使用当前 Agent 模型的生图能力生成一张图片，无需 Comfy 工作流。"
+                "使用当前 Agent 绑定的图片模型生成一张图片，无需 Comfy 工作流。"
                 "prompt 写完整画面要求，start_reply 写开画文案；结果保存为当前会话附件。"
                 "只支持文生图，不能把当前附图作为编辑输入。与工作流生图共享一次额度。"
             ),
@@ -182,6 +187,8 @@ class AdminMediaToolSession:
         self.used.add(quota)
         if call.name == "image_generate":
             asset = await self._direct_image(parsed)
+        elif call.name == "audio_generate":
+            asset = await self._direct_audio(parsed)
         elif call.name in {"local_workflow_generate_image", "local_workflow_generate_video"}:
             asset = await self._image(parsed, video=call.name == "local_workflow_generate_video")
         else:
@@ -221,12 +228,32 @@ class AdminMediaToolSession:
     async def _direct_image(self, parsed):
         """模型、预算和会话身份来自服务端，附件关联当前 Agent 执行以供历史查询。"""
         config = self.owner.config
+        if self.model is None:
+            raise AgentError("AGENT_IMAGE_MODEL_REQUIRED", status_code=422)
         request = ChatMediaRequest(
             model=self.model, session_id=self.scope.owner.session_id,
             request_id=f"agent-{self.scope.execution_id}", user="admin", output_type="IMAGE",
             prompt=parsed.prompt, image_format=config.chat_image_response_format,
             timeout_seconds=max(1, int(min(120, config.chat_image_timeout_seconds))),
             max_bytes=config.chat_image_max_bytes,
+        )
+        result = await self.owner.image_service.generate(
+            request, self.scope.owner, scope=self.scope,
+        )
+        return result.attachments[0]
+
+    async def _direct_audio(self, parsed):
+        """使用 Agent 明确绑定的语音模型朗读文本，附件关联当前执行。"""
+        if self.audio_model is None:
+            raise AgentError("AGENT_AUDIO_MODEL_REQUIRED", status_code=422)
+        config = self.owner.config
+        request = ChatMediaRequest(
+            model=self.audio_model, session_id=self.scope.owner.session_id,
+            request_id=f"agent-{self.scope.execution_id}", user="admin", output_type="AUDIO",
+            messages=(ChatMessage(role="user", content=parsed.text),),
+            voice=parsed.voice, audio_mode="speech", audio_format=config.chat_tts_response_format,
+            timeout_seconds=max(1, int(min(120, config.chat_tts_timeout_seconds))),
+            max_bytes=config.chat_tts_max_audio_bytes,
         )
         result = await self.owner.image_service.generate(
             request, self.scope.owner, scope=self.scope,

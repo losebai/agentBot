@@ -165,6 +165,15 @@ class ToolRuntime:
             if authority.entry == "qq" and set(authority.allowed_tools) & CHAT_TOOLS:
                 if self.chat_bridge is None:
                     raise AgentError("AGENT_CHAT_TOOLS_UNAVAILABLE", status_code=503)
+                if set(authority.allowed_tools) & {"image_generate", "audio_generate"}:
+                    # QQ 模型绑定与管理端使用同一 Agent 快照，工具输入没有模型选择权。
+                    context = await self.chat_bridge.context(authority)
+                    context.image_model = (f"model:{snapshot.agent.image_model_id}"
+                                           if snapshot.agent and snapshot.agent.image_model_id
+                                           else None)
+                    context.audio_model = (f"model:{snapshot.agent.audio_model_id}"
+                                           if snapshot.agent and snapshot.agent.audio_model_id
+                                           else None)
                 local = await self.chat_bridge.list_tools(authority)
                 definitions.extend(local)
 
@@ -199,8 +208,12 @@ class ToolRuntime:
                     raise AgentError("MEDIA_NOT_READY", status_code=503)
                 session = self.admin_media_tools.bind(
                     media_scope, images,
-                    model=(f"model:{snapshot.agent.model_id}" if snapshot.agent
-                           else snapshot.resolved.model.reference),
+                    model=((f"model:{snapshot.agent.image_model_id}"
+                            if snapshot.agent.image_model_id is not None else None)
+                           if snapshot.agent else snapshot.resolved.model.reference),
+                    audio_model=((f"model:{snapshot.agent.audio_model_id}"
+                                  if snapshot.agent.audio_model_id is not None else None)
+                                 if snapshot.agent else snapshot.resolved.model.reference),
                 )
                 definitions.extend(session.definitions)
                 for tool in session.definitions:

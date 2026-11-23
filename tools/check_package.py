@@ -12,8 +12,13 @@ def check(path: Path) -> None:
     with ZipFile(path) as archive:
         names = archive.namelist()
         required = {
+            'agent_bot/resources/mysql/v0.6.7.sql',
+            'agent_bot/resources/sqlite/v0.6.7.sql',
+            'agent_bot/ai/providers/mossapi.py',
             'agent_bot/resources/mysql/v0.6.4.sql',
             'agent_bot/resources/sqlite/v0.6.4.sql',
+            'agent_bot/resources/mysql/v0.6.5.sql',
+            'agent_bot/resources/sqlite/v0.6.5.sql',
             'agent_bot/resources/mysql/v0.6.3.sql',
             'agent_bot/resources/sqlite/v0.6.3.sql',
             "agent_bot/updates.py",
@@ -21,6 +26,8 @@ def check(path: Path) -> None:
             'agent_bot/resources/UPGRADE-0.6.3.md',
             'agent_bot/resources/UPGRADE-0.6.4.md',
             'agent_bot/resources/UPGRADE-0.6.6.md',
+            'agent_bot/resources/UPGRADE-0.6.7.md',
+            'agent_bot/resources/UPGRADE-0.7.0.md',
             'agent_bot/autonomy/worker.py',
             'agent_bot/autonomy/store.py',
             'agent_bot/resources/mysql/v0.6.2.sql',

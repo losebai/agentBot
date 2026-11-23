@@ -2,7 +2,6 @@ import { Select } from 'antd';
 import { useId } from 'react';
 import type { AiModel } from '../ai-types';
 import { useSelectionValidity } from './ChoiceSelect';
-import { displayModel } from '../model-display';
 
 /** 旧别名不能占用其他记录的稳定引用命名空间；分页未加载目标时同样拒绝确认。 */
 export function ambiguousModelReference(models: AiModel[], value: string) {
@@ -21,10 +20,11 @@ export function selectedModel(models: AiModel[], value: string) {
 
 /** 模型名称只显示上游原始 ID；供应商用于分组和搜索，绑定仍使用稳定记录身份。 */
 export function ModelSelect({ id, models, value, onChange, disabled, loading, placeholder = '选择模型',
-  nullable = false, numeric = false, vision = false, required = false, describedBy, ariaLabel, onOpen }: {
+  nullable = false, numeric = false, vision = false, image = false, audio = false, required = false,
+  describedBy, ariaLabel, onOpen }: {
   id?: string; models: AiModel[]; value: string | number | null; onChange: (value: string | number | null) => void;
   disabled?: boolean; loading?: boolean; placeholder?: string; nullable?: boolean; numeric?: boolean;
-  vision?: boolean; required?: boolean; describedBy?: string; ariaLabel?: string;
+  vision?: boolean; image?: boolean; audio?: boolean; required?: boolean; describedBy?: string; ariaLabel?: string;
   onOpen?: () => void;
 }) {
   const selected = numeric ? models.find(model => model.id === value) : selectedModel(models, String(value ?? ''));
@@ -37,7 +37,11 @@ export function ModelSelect({ id, models, value, onChange, disabled, loading, pl
     if (!groups.has(model.provider_id)) groups.set(model.provider_id, { label: model.provider_name, options: [] });
     groups.get(model.provider_id)!.options.push({ value: numeric ? model.id : model.reference,
       label: model.upstream_model,
-      disabled: !!loading || vision && !model.media?.vision_enabled, search: `${model.provider_name} ${model.upstream_model}` });
+      disabled: !!loading || vision && !model.media?.vision_enabled
+        || image && (!model.media_initialized || !model.media?.image_api_profile
+          || model.media.image_api_profile === 'none')
+        || audio && (!model.media_initialized || !model.media?.audio_chat_enabled),
+      search: `${model.provider_name} ${model.upstream_model}` });
   }
   const options = [...groups.values()];
   if (current && !selected) {
@@ -46,7 +50,7 @@ export function ModelSelect({ id, models, value, onChange, disabled, loading, pl
   }
   // 未加载或停用的已有身份只作为禁用项保留，不产生 onChange，也不改选其他记录。
   if (current && (!selected || !selected.enabled)) options.unshift({ label: '当前配置', options: [{
-    value: current, label: selected ? `${selected.upstream_model}（已停用）` : `保留当前配置（${displayModel(String(current))}）`,
+    value: current, label: selected ? `${selected.upstream_model}（已停用）` : `保留当前配置（${current}）`,
     disabled: true, search: '',
   }] });
   return <span ref={root} className="choice-control"><Select id={id ?? generatedId} className="model-select" value={current} disabled={disabled} loading={loading}

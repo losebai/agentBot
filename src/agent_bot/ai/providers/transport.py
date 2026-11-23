@@ -40,13 +40,14 @@ class ProviderTransport:
         headers: Mapping[str, str],
         timeout_seconds: float,
         method: str = "POST",
+        json_body: bool = True,
     ):
         """生成使用 POST，模型发现显式使用 GET；共用限时及安全错误分类。"""
         try:
             async with self.http.stream(
                 method,
                 url,
-                json=payload,
+                **({"json": payload} if json_body else {}),
                 headers=headers,
                 timeout=remaining_timeout(timeout_seconds),
             ) as response:
@@ -96,6 +97,36 @@ class ProviderTransport:
             return json.loads(content)
         except (ValueError, UnicodeError) as error:
             raise AiError("AI_RESPONSE_INVALID") from error
+
+    async def read_bytes(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        timeout_seconds: float,
+        maximum_bytes: int,
+        method: str = "GET",
+        payload: JsonValue = None,
+    ) -> bytes:
+        """读取供应商返回的二进制媒体，沿用相同的超时、大小和重定向边界。"""
+        content = bytearray()
+        async with aclosing(
+            self.iter_bytes(
+                url,
+                payload=payload,
+                headers=headers,
+                timeout_seconds=timeout_seconds,
+                method=method,
+                json_body=method != "GET",
+            )
+        ) as chunks:
+            async for chunk in chunks:
+                if len(content) + len(chunk) > maximum_bytes:
+                    raise AiError("AI_RESPONSE_TOO_LARGE")
+                content.extend(chunk)
+        if not content:
+            raise AiError("AI_RESPONSE_INVALID")
+        return bytes(content)
 
     async def get_json(self, url: str, *, headers: Mapping[str, str], timeout_seconds: float):
         """模型列表请求不含正文，只使用服务器读取的供应商地址与凭据。"""

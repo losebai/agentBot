@@ -1,4 +1,4 @@
--- 用途：显式初始化 agentBot 0.6.6 SQLite 的业务表与可选本地队列表。
+-- 用途：显式初始化 agentBot 0.7.0 SQLite 的业务表与可选本地队列表。
 -- Comfy 插件沿用配置及工作流表，无新增结构；新库默认不启用，旧库由 comfy-plugin-v1 流水保留原启用选择。
 -- 执行顺序：由 agent-bot database init 在启用外键的事务中执行，再运行 settings init。
 -- 数据影响：仅创建缺失结构，不清空数据、不写入配置或密钥。
@@ -458,6 +458,12 @@ CREATE TABLE IF NOT EXISTS agent_bot_agent (
     updated_at DATETIME NOT NULL,
     -- 独立人格设定，空字符串表示仅使用角色设定。
     personality_prompt TEXT NOT NULL DEFAULT '',
+    -- 图片生成模型；缺少绑定时拒绝生图，外键阻止删除所选模型。
+    image_model_id INTEGER DEFAULT NULL REFERENCES agent_bot_ai_model(id)
+        CHECK (image_model_id IS NULL OR image_model_id >= 1),
+    -- 语音生成模型；缺少绑定时拒绝生成，外键阻止删除所选模型。
+    audio_model_id INTEGER DEFAULT NULL REFERENCES agent_bot_ai_model(id)
+        CHECK (audio_model_id IS NULL OR audio_model_id >= 1),
     -- 外键保护引用完整性，保留级联删除规则。
     CONSTRAINT fk_agent_model FOREIGN KEY(model_id) REFERENCES agent_bot_ai_model(id)
 );

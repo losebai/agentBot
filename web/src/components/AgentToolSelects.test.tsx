@@ -18,11 +18,11 @@ it.each([
   ['知识库检索', 'knowledge_search'], ['素材读取', 'material_get'],
   ['查询机器人配置（QQ）', 'bot_config_get'],
   ['发送文件（QQ）', 'file_send'],
-  ['修改机器人配置（仅主人）', 'bot_config_update'],
+  ['修改机器人配置（QQ）（仅主人）', 'bot_config_update'],
   ['目录浏览（仅管理员/主人）', 'ls'],
   ['终端命令（仅管理员/主人）', 'bash'],
-  ['B站我的视频', 'bilibili_get_my_videos'],
-  ['B站发布图文动态', 'bilibili_publish_dynamic'],
+  ['我的视频（B站）', 'bilibili_get_my_videos'],
+  ['发布图文动态（B站）', 'bilibili_publish_dynamic'],
 ])('%s 不会自动勾选，用户明确选择后写入工具草稿', async (label, name) => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({items: [], next_cursor: null})));
   render(<Editor />);

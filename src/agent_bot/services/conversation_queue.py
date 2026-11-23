@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agent_bot.ai.chat_errors import ChatAiError
 from agent_bot.database_errors import DatabaseFailure
@@ -119,6 +119,15 @@ class ConversationJob(BaseModel):
         alias="chatTools",
     )
     media_output: MediaOutputType | None = Field(default=None, alias="mediaOutput")
+    # 新任务固化 Agent 媒体模型；旧 MOSS 子任务只兼容读取数据字段，不保留旧工具入口。
+    media_model: str | None = Field(
+        default=None, alias="mediaModel", validation_alias=AliasChoices("mediaModel", "mossModel"),
+        pattern=r"^model:[1-9][0-9]*$",
+    )
+    media_voice: str | None = Field(
+        default=None, alias="mediaVoice", validation_alias=AliasChoices("mediaVoice", "mossVoice"),
+        min_length=1, max_length=255,
+    )
     laya_decision: bool = Field(default=False, alias="layaDecision")
     ai_job_id: str | None = Field(default=None, alias="aiJobId", pattern=r"^[a-f0-9]{32}$")
     autonomy_profile_id: str | None = Field(default=None, alias='autonomyProfileId',
@@ -179,6 +188,15 @@ class ConversationJob(BaseModel):
     @model_validator(mode="after")
     def validate_target_and_mode(self) -> ConversationJob:
         """校验目标、工具和开画分段；旧 v2 未存分段时保留单段兼容语义。"""
+
+        if self.media_model is not None:
+            if (not self.job_id.startswith(("image-", "audio-", "moss-"))
+                    or self.media_output is None or self.chat_tools
+                    or (self.media_output == "AUDIO") != (self.media_voice is not None)
+                    or (self.background_image and self.media_output != "IMAGE")):
+                raise ValueError("media child job is invalid")
+        elif self.media_voice is not None:
+            raise ValueError("media voice requires a media model")
 
         if self.sticker_id is not None and (
             not self.job_id.startswith("sticker-job-") or self.request_id != self.job_id
@@ -712,18 +730,18 @@ class ConversationQueue:
                 if not await self.store.contains_entry(stream_id):
                     self._pending_deliveries.pop(job.job_id, None)
                 return stream_id
-        if not self.store.recovery_complete and not job.background_image:
+        if not self.store.recovery_complete and not (job.background_image or job.media_model):
             raise ChatBusyError("conversation queue is recovering")
         slot = self._session_slots.get(job.session_id)
         if slot is not None and slot.lock.locked():
             raise ChatBusyError("conversation session has an exclusive operation")
         semaphore = self._job_semaphore(job)
-        if semaphore.locked() and not job.background_image:
+        if semaphore.locked() and not (job.background_image or job.media_model):
             raise ChatBusyError("conversation concurrency limit reached")
         # 后台绘图即使工作名额已满也可排队，恢复扫描仍先处理旧条目；
         # 持久化去重回执保证重复提交不一定产生新条目。
         # 普通聊天在写入前预留额度，避免突发消息在调度器领取前形成等待队列。
-        if job.background_image or self.image_tasks is not None:
+        if job.background_image or job.media_model or self.image_tasks is not None:
             return await self.store.enqueue(job)
         if job.job_id in self._reserved_slots:
             raise ChatBusyError("conversation job is already admitted")
@@ -740,7 +758,8 @@ class ConversationQueue:
     def _job_semaphore(self, job: ConversationJob) -> asyncio.Semaphore:
         """文本与后台图片、语音分别使用独立执行额度。"""
         return self._media_semaphore if (
-            job.background_image or job.sticker_id is not None or job.media_output == "AUDIO"
+            job.background_image or job.media_model or job.sticker_id is not None
+            or job.media_output == "AUDIO"
         ) else self._semaphore
 
     @asynccontextmanager
@@ -751,12 +770,16 @@ class ConversationQueue:
             return
         reserved = self._reserved_slots.pop(job.job_id, None)
         semaphore = reserved.semaphore if reserved is not None else self._job_semaphore(job)
-        if job.background_image and (execution := active_image_task.get()) is not None:
+        if (job.background_image or job.media_model) and (
+            execution := active_image_task.get()
+        ) is not None:
             async with execution.execution_slot(semaphore):
                 yield
             return
         if reserved is None:
-            if semaphore.locked() and not (job.background_image or job.sticker_id is not None):
+            if semaphore.locked() and not (
+                job.background_image or job.media_model or job.sticker_id is not None
+            ):
                 raise ChatBusyError("conversation concurrency limit reached")
             await semaphore.acquire()
         try:

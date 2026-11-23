@@ -162,6 +162,38 @@ it('未配置密码时直接进入系统，管理请求不发送空认证头', a
   expect(screen.queryByRole('button', { name: '退出管理' })).not.toBeInTheDocument();
 });
 
+it('手机底栏只显示一级入口，角色和其他页面从左侧子菜单进入', async () => {
+  vi.stubGlobal('fetch', vi.fn(async url => String(url).endsWith('/auth')
+    ? Response.json({ password_required: false }) : String(url).endsWith('/settings')
+      ? Response.json({ fields: [], database_revision: 1 }) : managementResponse(String(url))));
+  render(<App />);
+  const bottom = await waitFor(() => {
+    const bar = document.querySelector<HTMLElement>('.mobile-bottom-nav');
+    if (!bar) throw new Error('手机底栏尚未装载');
+    return bar;
+  });
+  expect(within(bottom).getAllByRole('button').map(button => button.textContent)).toEqual([
+    '概览', '对话', '角色', '插件', '更多',
+  ]);
+  fireEvent.click(within(bottom).getByRole('button', { name: '角色' }));
+  const roleDrawer = await screen.findByRole('dialog', { name: '角色和人格' });
+  expect(roleDrawer.closest('.ant-drawer-left')).not.toBeNull();
+  expect(within(roleDrawer).queryByRole('button', { name: '角色配置' })).not.toBeInTheDocument();
+  expect(within(roleDrawer).getByRole('button', { name: '自我演进' })).toBeInTheDocument();
+  fireEvent.click(roleDrawer.closest('.ant-drawer')!.querySelector('.ant-drawer-mask')!);
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '角色和人格' })).not.toBeInTheDocument());
+  fireEvent.click(within(bottom).getByRole('button', { name: '插件' }));
+  const pluginDrawer = await screen.findByRole('dialog', { name: '插件管理' });
+  expect(within(pluginDrawer).queryByRole('button', { name: '插件中心' })).not.toBeInTheDocument();
+  expect(await within(pluginDrawer).findByText('暂无运行中的插件配置')).toBeInTheDocument();
+  fireEvent.click(pluginDrawer.closest('.ant-drawer')!.querySelector('.ant-drawer-mask')!);
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '插件管理' })).not.toBeInTheDocument());
+  fireEvent.click(within(bottom).getByRole('button', { name: '更多' }));
+  const moreDrawer = await screen.findByRole('dialog', { name: '更多功能' });
+  await waitFor(() => expect(within(moreDrawer).getByRole('button', { name: '机器人配置' })).toBeInTheDocument());
+  expect(within(moreDrawer).queryByRole('button', { name: '自我演进' })).not.toBeInTheDocument();
+});
+
 it('查询登录模式失败时显示错误，不能误进入系统', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ message: '服务暂时无法完成请求' }, { status: 503 })));
   render(<App />);

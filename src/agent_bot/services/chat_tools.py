@@ -25,6 +25,7 @@ from pydantic import (
 )
 
 from agent_bot.agent.tools.policy import WORKFLOW_TOOLS
+from agent_bot.ai.errors import AiError
 from agent_bot.database_pool import finish_database_write
 from agent_bot.integrations.tagged_memory_store import (
     TaggedMemoryCapacityError,
@@ -234,6 +235,15 @@ class ChatToolContext:
     workflow_service: _WorkflowService | None = field(default=None, repr=False)
     workflow_collector: WorkflowImageCollector | None = field(default=None, repr=False)
     image_tasks: ImageTaskService | None = field(default=None, repr=False)
+    # 模型来自 Agent 执行快照，模型调用不能传入供应商、密钥或模型引用。
+    image_model: str | None = None
+    audio_model: str | None = None
+    media_validator: Callable[[str, str, str | None], Awaitable[None]] | None = field(
+        default=None, repr=False,
+    )
+    audio_submitter: Callable[[str, str, str], Awaitable[str]] | None = field(
+        default=None, repr=False,
+    )
     image_urls: tuple[str, ...] = field(default=(), repr=False)
     image_material_ids: tuple[str, ...] = field(default=(), repr=False)
     material_store: Any = field(default=None, repr=False)
@@ -428,6 +438,13 @@ class NarakaSearchArguments(_StrictArguments):
 class MentionArguments(_StrictArguments):
     target: str = Field(min_length=1, max_length=64)
     text: str = Field(min_length=1, max_length=500)
+
+
+class AudioGenerateArguments(_StrictArguments):
+    """通用朗读只接收文本和明确音色，MOSS 音色 ID 也使用 voice 字段。"""
+
+    text: str = Field(min_length=1, max_length=2000)
+    voice: str = Field(min_length=1, max_length=255)
 
 
 class ImageGenerateArguments(_StrictArguments):
@@ -705,6 +722,7 @@ async def _local_workflow_list(
 async def _image_generate(arguments: dict[str, object], context: ChatToolContext) -> object:
     """直接生图提交已有持久队列；恢复回执时不重复提交计费任务。"""
     parsed = ImageGenerateArguments.model_validate(arguments)
+    await _validate_media_tool(context, audio=False)
     collector = context.workflow_collector
     if collector is None or collector.submit_image is None:
         raise ChatToolError("TEMPORARILY_UNAVAILABLE", "直接生图队列未配置")
@@ -720,6 +738,40 @@ async def _image_generate(arguments: dict[str, object], context: ChatToolContext
     task_id = await collector.submit_image(parsed.prompt, parsed.start_reply)
     collector.queued_task_id = task_id
     await context.complete_effect("image_generate", signature, ImageTaskEffect(task_id=task_id))
+    return {"status": "queued", "task_id": task_id}
+
+
+async def _validate_media_tool(context: ChatToolContext, *, audio: bool,
+                               voice: str | None = None) -> str:
+    """在持久执行回执前检查绑定与能力，配置错误不占用计费操作回执。"""
+    model = context.audio_model if audio else context.image_model
+    if model is None:
+        raise ChatToolError("AGENT_AUDIO_MODEL_REQUIRED" if audio else
+                            "AGENT_IMAGE_MODEL_REQUIRED", "请在 Agent 中选择对应生成模型")
+    if context.media_validator is None:
+        raise ChatToolError("TEMPORARILY_UNAVAILABLE", "媒体生成队列未配置")
+    try:
+        await context.media_validator(model, "AUDIO" if audio else "IMAGE", voice)
+    except AiError as error:
+        raise ChatToolError(error.code, "所选媒体模型或供应商配置无效") from error
+    return model
+
+
+async def _audio_generate(arguments: dict[str, object], context: ChatToolContext) -> object:
+    """朗读任务只入队一次，持久回执保证重复工具调用不重复计费。"""
+    parsed = AudioGenerateArguments.model_validate(arguments)
+    model = await _validate_media_tool(context, audio=True, voice=parsed.voice)
+    if context.audio_submitter is None:
+        raise ChatToolError("TEMPORARILY_UNAVAILABLE", "语音生成队列未配置")
+    signature = hashlib.sha256(parsed.model_dump_json().encode("utf-8")).hexdigest()
+    cached = await context.begin_effect("audio_generate", signature)
+    if cached is not None:
+        if not isinstance(cached, ImageTaskEffect):
+            raise ChatToolError("INVALID_RESULT", "媒体任务回执无效")
+        return {"status": "queued", "task_id": cached.task_id}
+    context.ensure_active()
+    task_id = await context.audio_submitter(parsed.text, parsed.voice, model)
+    await context.complete_effect("audio_generate", signature, ImageTaskEffect(task_id=task_id))
     return {"status": "queued", "task_id": task_id}
 
 
@@ -971,6 +1023,12 @@ def build_chat_tool_registry() -> ChatToolRegistry:
             ),
             *comfy_tool_definitions(),
             *gpt_sovits_tool_definitions(),
+            ChatToolDefinition(
+                name="audio_generate",
+                description=("使用 Agent 绑定的语音模型朗读 text；voice 指定供应商音色，"
+                             "MOSS 使用音色 ID。queued 表示已排队，完成后发送到当前 QQ 会话。"),
+                input_schema=AudioGenerateArguments.model_json_schema(), handler=_audio_generate,
+            ),
             ChatToolDefinition(
                 name="image_generate",
                 description=(

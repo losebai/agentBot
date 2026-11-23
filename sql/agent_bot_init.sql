@@ -1,4 +1,4 @@
--- 用途：统一初始化 agentBot 0.6.6 的业务表与可选本地队列表，供新独立数据库使用。
+-- 用途：统一初始化 agentBot 0.7.0 的业务表与可选本地队列表，供新独立数据库使用。
 -- Comfy 插件沿用配置及工作流表，无新增结构；新库默认不启用，旧库由 comfy-plugin-v1 流水保留原启用选择。
 -- 执行顺序：管理员先创建并选中数据库，再执行本文件，最后用 settings import-env 导入配置。
 -- 数据影响：仅创建不存在的表，不插入配置、不覆盖模型、不清空或迁移现有数据。
@@ -290,7 +290,12 @@ CREATE TABLE IF NOT EXISTS agent_bot_agent (
   created_at DATETIME(6) NOT NULL COMMENT '创建时间，协调世界时',
   updated_at DATETIME(6) NOT NULL COMMENT '更新时间，协调世界时',
   personality_prompt MEDIUMTEXT NOT NULL COMMENT '独立人格设定，空字符串表示仅使用角色设定',
+  image_model_id BIGINT UNSIGNED NULL DEFAULT NULL COMMENT '图片生成专用模型；空值表示未配置',
+  audio_model_id BIGINT UNSIGNED NULL DEFAULT NULL COMMENT '语音生成专用模型；空值表示未配置',
   -- 外键保证引用存在；级联规则沿用原定义，保持删除语义。
+  CONSTRAINT fk_agent_image_model FOREIGN KEY(image_model_id) REFERENCES agent_bot_ai_model(id),
+  -- 媒体模型引用阻止删除仍由 Agent 使用的模型。
+  CONSTRAINT fk_agent_audio_model FOREIGN KEY(audio_model_id) REFERENCES agent_bot_ai_model(id),
   CONSTRAINT fk_agent_model FOREIGN KEY(model_id) REFERENCES agent_bot_ai_model(id),
   -- 路由引用阻止删除仍被 Agent 使用的模型，不级联删除 Agent。
   CONSTRAINT fk_agent_vision_model FOREIGN KEY(vision_model_id) REFERENCES agent_bot_ai_model(id),

@@ -18,6 +18,7 @@ ChatToolName = Literal[
     "naraka_search",
     "mention_member",
     "image_generate",
+    "audio_generate",
     "local_workflow_list",
     "local_workflow_generate_image", "local_workflow_generate_video",
     "local_workflow_tasks",
@@ -46,6 +47,7 @@ AgentToolName = Literal[
     "naraka_search",
     "mention_member",
     "image_generate",
+    "audio_generate",
     "local_workflow_list",
     "local_workflow_generate_image", "local_workflow_generate_video",
     "local_workflow_tasks",
@@ -301,6 +303,8 @@ class ChatMediaRequest(BaseModel):
         alias="imageFormat",
     )
     voice: str | None = Field(default=None, min_length=1, max_length=255)
+    # 通用语音工具明确请求朗读，已有对话音频调用仍使用 chat 模式。
+    audio_mode: Literal["chat", "speech"] = Field(default="chat", alias="audioMode")
     audio_format: Literal["mp3", "opus", "aac", "flac", "wav", "pcm"] | None = Field(
         default=None,
         alias="audioFormat",
@@ -308,10 +312,12 @@ class ChatMediaRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_output_fields(self) -> "ChatMediaRequest":
+        """校验图片与音频参数边界，禁止图片请求携带朗读模式。"""
         if self.output_type == "IMAGE":
             if not self.prompt or not self.prompt.strip() or self.image_format is None:
                 raise ValueError("image generation requires prompt and imageFormat")
-            if self.messages or self.voice is not None or self.audio_format is not None:
+            if (self.messages or self.voice is not None or self.audio_format is not None
+                    or self.audio_mode != "chat"):
                 raise ValueError("image generation contains audio fields")
         elif (
             self.prompt is not None

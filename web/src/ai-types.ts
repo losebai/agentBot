@@ -1,4 +1,4 @@
-export type ProviderProtocol = 'openai-responses' | 'openai-chat' | 'ollama';
+export type ProviderProtocol = 'openai-responses' | 'openai-chat' | 'ollama' | 'mossapi';
 export interface ProviderDraft { name: string; protocol: ProviderProtocol; base_url: string; user_agent: string; credential?: string | null; enabled: boolean; description: string }
 export interface Provider extends Omit<ProviderDraft, 'credential'> { id: number; revision: number; credential_set: boolean; credential_available: boolean }
 export interface ProviderCredential { credential: string }
@@ -7,7 +7,7 @@ export interface ModelImportItem { upstream_model: string }
 export interface ModelImportResult { provider_id: number; revision: number; imported: AiModel[]; skipped: string[]; conflicts: ModelImportItem[] }
 export interface ModelDraft { upstream_model: string; provider_id: number; enabled: boolean; media?:import('./media-types').ModelMediaCapabilities }
 /** 历史别名仅用于读取旧配置；新绑定始终提交稳定 reference。 */
-export interface AiModel extends ModelDraft { id: number; revision: number; provider_name: string; reference: string; alias?: string | null; media_initialized?:boolean }
+export interface AiModel extends ModelDraft { id: number; revision: number; provider_name: string; provider_protocol?: ProviderProtocol | null; reference: string; alias?: string | null; media_initialized?:boolean }
 export interface Page<T> { items: T[]; next_cursor: string | null }
 export interface CatalogPage<T> extends Page<T> { total: number }
 /** 缓存输入属于输入 Token 的子集，未上报时不能视为零命中。 */

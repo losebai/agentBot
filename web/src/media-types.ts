@@ -4,7 +4,7 @@ export interface MediaAsset {
   material_id?:string;
   status:'writing'|'ready'|'expired'|'failed'; created_at:string; expires_at:string;
 }
-export interface ModelMediaCapabilities {vision_enabled:boolean;image_api_profile:'none'|'gpt-image'|'legacy-b64';audio_chat_enabled:boolean}
+export interface ModelMediaCapabilities {vision_enabled:boolean;image_api_profile:'none'|'gpt-image'|'legacy-b64'|'moss-url';audio_chat_enabled:boolean}
 export interface MediaGenerationRequest {
   model:string; session_id:string; prompt:string; output_type:'IMAGE'|'AUDIO';
   messages?:{role:'user'|'assistant';content:string}[];image_format?:string;audio_format?:string;voice?:string;

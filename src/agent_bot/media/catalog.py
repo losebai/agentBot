@@ -45,21 +45,28 @@ def model_view(connection, row) -> ModelView:
     capabilities, initialized = read_model_media(connection, row["id"])
     provider = query(
         connection,
-        "SELECT name FROM agent_bot_ai_provider WHERE id=%s",
+        "SELECT name,protocol FROM agent_bot_ai_provider WHERE id=%s",
         (row["provider_id"],),
         one=True,
     )
     return ModelView.model_validate(
-        {**row, "provider_name": provider["name"],
+        {**row, "provider_name": provider["name"], "provider_protocol": provider["protocol"],
          "media": capabilities, "media_initialized": initialized}
     )
 
 
 def validate_protocol(protocol: str, capabilities: ModelMediaCapabilities) -> None:
-    """Ollama 仅支持图像输入，不支持这里的图片或对话音频生成。"""
+    """校验协议与媒体能力组合，避免把一种供应商的端点配置到另一种协议。"""
     if protocol == "ollama" and (
         capabilities.image_api_profile != "none" or capabilities.audio_chat_enabled
     ):
+        raise MediaError("MEDIA_PROTOCOL_UNSUPPORTED", status_code=422)
+    if protocol == "mossapi" and (
+        capabilities.vision_enabled
+        or capabilities.image_api_profile not in {"none", "moss-url"}
+    ):
+        raise MediaError("MEDIA_PROTOCOL_UNSUPPORTED", status_code=422)
+    if protocol != "mossapi" and capabilities.image_api_profile == "moss-url":
         raise MediaError("MEDIA_PROTOCOL_UNSUPPORTED", status_code=422)
 
 

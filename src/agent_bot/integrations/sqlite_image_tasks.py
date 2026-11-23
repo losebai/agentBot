@@ -35,7 +35,8 @@ class SqliteImageTaskStore:
             ImageTaskRecord(
                 task_id=job.job_id,
                 created_at=job.created_at,
-                media_kind=job.workflow_request.output_kind if job.workflow_request else "image",
+                media_kind=(job.workflow_request.output_kind if job.workflow_request else
+                            "audio" if job.media_output == "AUDIO" else "image"),
                 stream_id=stream_id,
                 owner=ImageTaskOwner(
                     bot_id=job.bot_id, session_id=job.session_id, user_id=job.user_id

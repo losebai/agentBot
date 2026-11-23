@@ -12,6 +12,7 @@ from agent_bot.plugins.bilibili.contracts import TOOL_MODELS
 from agent_bot.plugins.stickers.tool_contracts import StickerSearchArguments, StickerSendArguments
 from agent_bot.services.bot_config_tools import BotConfigGetArguments, BotConfigUpdateArguments
 from agent_bot.services.chat_tools import (
+    AudioGenerateArguments,
     ImageGenerateArguments,
     TtsGenerateArguments,
     WorkflowCancelArguments,
@@ -33,6 +34,7 @@ ARGUMENT_MODELS = {
     "bot_config_get": BotConfigGetArguments,
     "bot_config_update": BotConfigUpdateArguments,
     "image_generate": ImageGenerateArguments,
+    "audio_generate": AudioGenerateArguments,
     "memory": MemoryArguments,
     "material_search": MaterialSearchArguments,
     "material_get": MaterialGetArguments,

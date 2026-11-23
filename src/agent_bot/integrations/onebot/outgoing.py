@@ -145,7 +145,7 @@ class OutgoingRecorder:
     ) -> Any:
         """记录表情发送回执，图库原件不进入聊天素材库。"""
         scope = _scope.get() or await self.scope_provider(request_id)
-        return await self._deliver(scope, key, "[已发送表情包]", (), sender)
+        return await self._deliver(scope, key, "", (), sender)
 
     async def send_file(
         self, *, name: str, data: bytes, text: str, request_id: str,

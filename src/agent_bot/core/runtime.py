@@ -18,6 +18,7 @@ from agent_bot.ai.automatic_decision import AutomaticDecisionService
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.providers.langchain import LangChainProvider
+from agent_bot.ai.providers.mossapi import MossApiProvider
 from agent_bot.ai.routing import RoutedModelGuard, RoutingAiClient
 from agent_bot.ai.service import AiService
 from agent_bot.ai.sessions import AiSessionStore
@@ -105,6 +106,7 @@ def build_core_state(
             ),
             "openai-chat": LangChainProvider("openai-chat"),
             "ollama": LangChainProvider("ollama"),
+            "mossapi": MossApiProvider(),
         },
         maximum_context_chars=config.chat_llm_context_max_chars,
     )
@@ -141,6 +143,7 @@ def build_core_state(
                 "openai-responses", system_prompt=config.chat_system_prompt,
             ),
             "ollama": LangChainProvider("ollama"),
+            "mossapi": MossApiProvider(),
         },
         ToolRuntime(
             mcp_connector,

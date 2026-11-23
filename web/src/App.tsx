@@ -1,5 +1,5 @@
-import { Alert, Button, ConfigProvider, Input, Spin } from 'antd';
-import { DashboardOutlined, LogoutOutlined, MessageOutlined, SettingOutlined, ApiOutlined, RobotOutlined, HistoryOutlined, TagsOutlined } from '@ant-design/icons';
+import { Alert, Button, ConfigProvider, Drawer, Input, Spin } from 'antd';
+import { DashboardOutlined, LogoutOutlined, MenuOutlined, MessageOutlined, SettingOutlined, ApiOutlined, RobotOutlined, HistoryOutlined, TagsOutlined } from '@ant-design/icons';
 import { useEffect, useState } from 'react';
 import { ApiClient, errorMessage } from './api';
 import { Overview } from './pages/Overview';
@@ -14,7 +14,7 @@ import { McpServers } from './pages/McpServers';
 import { Plugins } from './pages/Plugins';
 import { PluginConfiguration } from './pages/PluginConfiguration';
 import { PluginMenu } from './components/PluginMenu';
-import { hasPluginConfiguration } from './plugin-runtime';
+import { hasPluginConfiguration, useRunningPlugins } from './plugin-runtime';
 import { Knowledge } from './pages/Knowledge';
 import { AutomaticTasks } from './pages/AutomaticTasks';
 import { Autonomy } from './pages/Autonomy';
@@ -48,6 +48,90 @@ const titles: Record<string, string> = {overview:'运行概览', settings:'机�
   'agent-evolution':'自我演进',
   autonomy: '持续智能体', 'automatic-tasks': '自动任务',
   'remote-services':'远程服务', knowledge:'标签与知识库'};
+
+const mobilePrimaryItems = [
+  { key: 'overview', label: '概览', icon: <DashboardOutlined aria-hidden /> },
+  { key: 'chat', label: '对话', icon: <MessageOutlined aria-hidden /> },
+  { key: 'agents', label: '角色', icon: <RobotOutlined aria-hidden /> },
+  { key: 'plugin-center', label: '插件', icon: <ApiOutlined aria-hidden /> },
+];
+
+const mobileMoreItems = [
+  { key: 'settings', label: '机器人配置', icon: <SettingOutlined aria-hidden /> },
+  { key: 'providers', label: '供应商与模型', icon: <ApiOutlined aria-hidden /> },
+  { key: 'knowledge', label: '标签与知识库', icon: <TagsOutlined aria-hidden /> },
+  { key: 'sessions', label: '会话记录', icon: <HistoryOutlined aria-hidden /> },
+  { key: 'remote-services', label: '远程服务', icon: <ApiOutlined aria-hidden /> },
+];
+
+const mobileAgentItems = [
+  { key: 'agent-evolution', label: '自我演进', icon: <RobotOutlined aria-hidden /> },
+  { key: 'autonomy', label: '持续智能体', icon: <RobotOutlined aria-hidden /> },
+  { key: 'automatic-tasks', label: '自动任务', icon: <HistoryOutlined aria-hidden /> },
+];
+
+const mobilePluginItems = [
+  { key: 'plugin-qqbot', label: 'QQ 配置', icon: <ApiOutlined aria-hidden /> },
+  { key: 'plugin-bilibili', label: 'B站配置', icon: <ApiOutlined aria-hidden /> },
+  { key: 'plugin-comfy', label: 'Comfy 配置', icon: <ApiOutlined aria-hidden /> },
+  { key: 'plugin-stickers', label: '表情包配置', icon: <ApiOutlined aria-hidden /> },
+  { key: 'plugin-gpt_sovits', label: 'GPT-SoVITS 配置', icon: <ApiOutlined aria-hidden /> },
+];
+
+/** 插件子菜单按运行状态展示，避免未启用时进入无效配置页。 */
+function MobilePluginItems({ token, page, onSelect }: {
+  token: string; page: string; onSelect: (page: string) => void;
+}) {
+  const { runningPlugins, pluginsLoading, pluginsError } = useRunningPlugins(token, page);
+  return <>
+    {mobilePluginItems.filter(item => runningPlugins.has(item.key.replace('plugin-', ''))).map(item =>
+      <button type="button" key={item.key} aria-label={item.label} className={page === item.key ? 'active' : ''}
+        aria-current={page === item.key ? 'page' : undefined} onClick={() => onSelect(item.key)}>
+        {item.icon}<span>{item.label}</span>
+      </button>)}
+    {!pluginsLoading && !runningPlugins.size && !pluginsError
+      && <span className="mobile-submenu-empty">暂无运行中的插件配置</span>}
+    {pluginsError && <span role="alert" className="plugin-menu-error">插件状态读取失败，请刷新页面</span>}
+  </>;
+}
+
+/** 手机端底部只保留一级入口，二级菜单从左侧抽屉展开，避免把所有页面挤在底栏。 */
+function MobileBottomNav({ token, page, canLogout, onNavigate, onLogout }: {
+  token: string; page: string; canLogout: boolean; onNavigate: (page: string) => void; onLogout: () => void;
+}) {
+  const [drawerMode, setDrawerMode] = useState<'agents' | 'plugins' | 'more' | null>(null);
+  const active = (key: string) => key === 'plugin-center' ? page.startsWith('plugin')
+    : key === 'agents' ? page === 'agents' || mobileAgentItems.some(item => item.key === page) : page === key;
+  const drawerItems = drawerMode === 'agents' ? mobileAgentItems : mobileMoreItems;
+  const drawerTitle = drawerMode === 'agents' ? '角色和人格'
+    : drawerMode === 'plugins' ? '插件管理' : '更多功能';
+  function select(next: string) { onNavigate(next); setDrawerMode(null); }
+  function selectPrimary(next: string) {
+    if (next === 'agents') { onNavigate(next); setDrawerMode('agents'); return; }
+    if (next === 'plugin-center') { onNavigate(next); setDrawerMode('plugins'); return; }
+    select(next);
+  }
+  return <>
+    <div className="mobile-bottom-nav">
+      {mobilePrimaryItems.map(item => <button type="button" key={item.key}
+        className={active(item.key) ? 'active' : ''} aria-current={active(item.key) ? 'page' : undefined}
+        onClick={() => selectPrimary(item.key)}>{item.icon}<span>{item.label}</span></button>)}
+      <button type="button" aria-label="更多" className={drawerMode === 'more' || mobileMoreItems.some(item => item.key === page) ? 'active' : ''}
+        aria-expanded={drawerMode === 'more'}
+        onClick={() => setDrawerMode(value => value === 'more' ? null : 'more')}><MenuOutlined aria-hidden /><span>更多</span></button>
+    </div>
+    <Drawer className="mobile-secondary-drawer" title={drawerTitle} placement="left" width={248}
+      open={drawerMode !== null} onClose={() => setDrawerMode(null)} destroyOnClose>
+      <div className="mobile-secondary-menu">
+        {drawerMode === 'plugins' ? <MobilePluginItems token={token} page={page} onSelect={select} />
+          : drawerItems.map(item => <button type="button" key={item.key} aria-label={item.label}
+            className={page === item.key ? 'active' : ''} aria-current={page === item.key ? 'page' : undefined}
+            onClick={() => select(item.key)}>{item.icon}<span>{item.label}</span></button>)}
+      </div>
+      {canLogout && <Button className="mobile-more-logout" icon={<LogoutOutlined />} onClick={onLogout}>退出管理</Button>}
+    </Drawer>
+  </>;
+}
 
 /** 按服务端登录模式进入工作台；插件设置保留草稿，离开配置页取消专属读取。 */
 export function App() {
@@ -88,6 +172,8 @@ export function App() {
   }
   /** 一级导航按需挂载页面，已访问的配置保留当前草稿。 */
   function navigate(next: string) { setPage(next); setVisited(previous => [...new Set([...previous, next])]); }
+  /** 退出时清除页面缓存和页面内存中的管理员凭据。 */
+  function logout() { setToken(null); setVisited(['overview']); setPage('overview'); }
   return <ConfigProvider theme={workspaceTheme}>
     {access !== 'ready' ? <main className="page-content">{access === 'loading' ? <Spin tip="正在连接管理服务"><div className="loading" /></Spin> : <Alert message={error} type="error" showIcon />}</main>
       : token === null ? <main className="login-screen">
@@ -112,7 +198,8 @@ export function App() {
         { key: 'plugins', label: '插件管理', icon: <ApiOutlined /> },
       ].map(item => item.key === 'agents' ? <AgentMenu key={item.key} page={page} onNavigate={navigate} />
         : item.key === 'plugins' ? <PluginMenu key={item.key} token={token} page={page} onNavigate={navigate} />
-        : <button key={item.key} className={page === item.key ? 'active' : ''} aria-current={page === item.key ? 'page' : undefined} onClick={() => navigate(item.key)}>{item.icon}{item.label}</button>)}</nav><div className="sidebar-footer"><span className="status-dot" />管理服务已连接{token && <button onClick={() => { setToken(null); setVisited(['overview']); setPage('overview'); }} aria-label="退出管理"><LogoutOutlined /></button>}</div></aside>
+        : <button key={item.key} className={page === item.key ? 'active' : ''} aria-current={page === item.key ? 'page' : undefined} onClick={() => navigate(item.key)}>{item.icon}{item.label}</button>)}</nav><div className="sidebar-footer"><span className="status-dot" />管理服务已连接{token && <button onClick={logout} aria-label="退出管理"><LogoutOutlined /></button>}</div></aside>
+        <MobileBottomNav token={token} page={page} canLogout={Boolean(token)} onNavigate={navigate} onLogout={logout} />
         <main className="main-area"><header className="topbar"><span className="topbar-title">{titles[page]}</span><span className="workspace-label">taobot</span></header>
           <section hidden={page !== 'overview'}>{visited.includes('overview') && <Overview token={token} />}</section>
           <section hidden={page !== 'settings'}>{visited.includes('settings') && <Settings token={token}

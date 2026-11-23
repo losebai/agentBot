@@ -54,6 +54,8 @@ class AgentCreate(CodedItem):
     model_id: int = Field(ge=1)
     vision_model_id: int | None = Field(default=None, ge=1)
     fallback_model_id: int | None = Field(default=None, ge=1)
+    image_model_id: int | None = Field(default=None, ge=1)
+    audio_model_id: int | None = Field(default=None, ge=1)
     skill_ids: tuple[int, ...] = Field(default=(), max_length=256)
     tools: tuple[str, ...] = Field(default=(), max_length=256)
     mcp_ids: tuple[int, ...] = Field(default=(), max_length=3)

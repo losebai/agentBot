@@ -29,7 +29,7 @@ class NoRemote:
     async def open(self, servers, **kwargs):
         """提供空发现结果，媒体工具由真实运行时绑定。"""
         assert not servers
-        yield SimpleNamespace(tools=(), warnings=())
+        yield SimpleNamespace(tools=(), warnings=(), prompt_contexts={})
 
 
 class MediaAgentProvider:

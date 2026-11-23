@@ -63,11 +63,12 @@ class SentMessageStore(AiDatabase):
     async def claim_delivery(
         self, session_id: str, generation_id: str, delivery_id: str,
         request_id: str | None, message_id: str | None, content: str,
-        material_ids: tuple[str, ...],
+        material_ids: tuple[str, ...], *, allow_empty_content: bool = False,
     ) -> SentMessage | None:
-        """网络发送前提交占位；已完成可复用，未知结果必须显式处理。"""
+        """网络发送前提交占位；仅表情回执可登记空正文，未知结果仍须显式处理。"""
         values = _validated_values(session_id, generation_id, delivery_id, request_id,
-                                   message_id, content, material_ids)
+                                   message_id, content, material_ids,
+                                   allow_empty_content=allow_empty_content)
         now = self._now()
 
         def claim(connection: Any) -> SentMessage | None:
@@ -225,14 +226,20 @@ def _validate_message_id(message_id: str | None) -> None:
 def _validated_values(
     session_id: str, generation_id: str, delivery_id: str, request_id: str | None,
     message_id: str | None, content: str, material_ids: tuple[str, ...],
+    *, allow_empty_content: bool = False,
 ) -> tuple[Any, ...]:
     """限制日志大小并复用现有请求校验，保留已渲染正文而不推测路径。"""
     _validate_scope(session_id, generation_id)
     _validate_delivery_id(delivery_id)
     _validate_message_id(message_id)
     validate_request_id(request_id)
-    if not isinstance(content, str) or not content or len(content) > _MAX_CONTENT_CHARS:
+    if not isinstance(allow_empty_content, bool):
+        raise ValueError("invalid sent message empty content flag")
+    if not isinstance(content, str) or (not allow_empty_content and not content) \
+            or len(content) > _MAX_CONTENT_CHARS:
         raise ValueError("invalid sent message content")
+    if allow_empty_content and material_ids:
+        raise ValueError("empty sent message cannot include materials")
     if not isinstance(material_ids, tuple) or len(material_ids) > 100 or any(
         not isinstance(value, str) or not value or len(value) > 128 for value in material_ids
     ):

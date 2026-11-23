@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from nonebot.adapters.onebot.v11 import MessageSegment
 
 from agent_bot.ai.chat_errors import ChatAiRejectedError
 from agent_bot.integrations.onebot.outgoing import DeliveryScope, OutgoingRecorder
@@ -158,6 +159,47 @@ async def test_unified_flow_uses_only_session_table_and_never_adds_combined_dupl
         assert {"chat_memory_session", "chat_memory_turn", "chat_memory_receipt",
                 "chat_sent_message"}.isdisjoint(names)
         assert connection.execute("SELECT COUNT(*) FROM chat_session_context").fetchone()[0] == 1
+
+
+async def test_sticker_delivery_allows_empty_receipt_content_without_exposing_empty_message(
+    context_store,
+):
+    """表情没有文本正文，但仍须先登记回执再调用 OneBot，普通空正文仍不放宽。"""
+    _, store = context_store
+    generation = store.ensure_generation("sticker-session")
+    facade = SessionDeliveryStore(lambda: store)
+
+    async def scope(request_id):
+        """表情队列使用可信请求代际，不能从图片数据推导会话。"""
+        return DeliveryScope("sticker-session", generation, request_id or "sticker-request")
+
+    recorder = OutgoingRecorder(
+        service_provider=lambda: None, store_provider=lambda: facade,
+        materials_provider=lambda: None, scope_provider=scope,
+    )
+    gateway = OneBotReplyGateway(
+        lambda: SimpleNamespace(chat_chunk_chars=100, chat_max_reply_chars=100),
+        recorder=recorder,
+    )
+    bot = SimpleNamespace(
+        self_id="90001", send_private_msg=AsyncMock(return_value={"message_id": 42}),
+    )
+
+    result = await gateway.send_sticker_bot(
+        bot, scene="private", target_id="10001",
+        segment=MessageSegment.image("https://example.invalid/sticker.png"),
+    )
+
+    assert result == {"message_id": 42}
+    bot.send_private_msg.assert_awaited_once()
+    deliveries = await facade.list_messages("sticker-session", generation)
+    assert len(deliveries) == 1 and deliveries[0].content == ""
+    assert (await facade.context("sticker-session")).messages == ()
+    with pytest.raises(ValueError, match="invalid session context content"):
+        await facade.claim_delivery(
+            session_id="sticker-session", generation_id=generation, delivery_id="b" * 64,
+            request_id="ordinary-empty", message_id=None, content="", material_ids=(),
+        )
 
 
 async def test_inflight_question_stays_out_of_memory_and_failed_input_can_compress(context_store):

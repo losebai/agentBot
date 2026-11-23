@@ -106,6 +106,28 @@ def test_startup_fields_are_writable_and_redacted(admin_store, admin_runtime, st
     )
 
 
+def test_superusers_and_command_settings_hot_reload_without_restart(
+    admin_store, admin_runtime, startup_tokens,
+):
+    """权限和命令入口仍保存到启动文件，但保存后不产生重启提示并更新后续快照。"""
+    result = manager(admin_store, admin_runtime, startup_tokens).update(request(
+        startup_tokens,
+        superusers=["10001"], command_start=["!"], command_sep=[":"],
+        session_expire_timeout=180,
+    ))
+    fields = {field.name: field for field in result.fields}
+    assert not {
+        "superusers", "command_start", "command_sep", "session_expire_timeout",
+    } & set(result.restart_required_fields)
+    for name in ("superusers", "command_start", "command_sep", "session_expire_timeout"):
+        assert fields[name].scope == "static" and not fields[name].restart_required
+    loaded = admin_store.load().config
+    assert loaded.superusers == {"10001"}
+    assert loaded.command_start == {"!"}
+    assert loaded.command_sep == {":"}
+    assert loaded.session_expire_timeout.total_seconds() == 180
+
+
 def test_combined_patch_saves_file_and_dynamic_config_without_reconnecting(
     admin_store, admin_runtime, startup_tokens, fake_mysql,
 ):

@@ -1,4 +1,4 @@
-"""需要重启的启动与连接字段；机器人名称由运行快照热更新。"""
+"""需要重启的启动与连接字段；权限和命令入口由运行快照热更新。"""
 
 RESTART_REQUIRED_FIELDS = frozenset(
     {
@@ -13,10 +13,6 @@ RESTART_REQUIRED_FIELDS = frozenset(
         "port",
         "log_level",
         "api_timeout",
-        "superusers",
-        "command_start",
-        "command_sep",
-        "session_expire_timeout",
         "onebot_v11_access_token",
         "onebot_v11_account_tokens",
         "onebot_v11_accounts",

@@ -20,7 +20,12 @@ from agent_bot.database import database_connector
 from agent_bot.settings_errors import SettingsError as SettingsError
 from agent_bot.settings_errors import SettingsRevisionConflictError as SettingsRevisionConflictError
 from agent_bot.settings_errors import SettingsValidationError as SettingsValidationError
-from agent_bot.static_config import DYNAMIC_SETTING_NAMES, STATIC_SETTING_NAMES, static_values
+from agent_bot.static_config import (
+    DYNAMIC_SETTING_NAMES,
+    HOT_RELOADABLE_STARTUP_SETTING_NAMES,
+    STATIC_SETTING_NAMES,
+    static_values,
+)
 
 _SINGLETON_ID = 1
 _LOCK_NAME = "chat_setting"
@@ -208,6 +213,15 @@ class SettingsStore:
     def connect(self) -> Callable[..., Any]:
         """管理子模块复用所选数据库和连接所有者，不另读环境或改换后端。"""
         return self._connect
+
+    def update_static_config(self, values: Mapping[str, Any]) -> None:
+        """保存启动文件后更新进程内静态快照，让可热刷新的字段立即参与下一次加载。"""
+        current = self._startup_values()
+        current.update({
+            name: value for name, value in values.items()
+            if name in HOT_RELOADABLE_STARTUP_SETTING_NAMES
+        })
+        self._static_values = static_values(current)
 
     @_database_boundary
     def initialize(

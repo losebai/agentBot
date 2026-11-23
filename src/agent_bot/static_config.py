@@ -13,8 +13,13 @@ from agent_bot.runtime_fields import RESTART_REQUIRED_FIELDS
 DATABASE_CONNECTION_SETTING_NAMES = frozenset(
     {"onebot_v11_ws_urls", "onebot_v11_api_roots", "app_enabled_plugins"}
 )
+# 这些字段仍由启动文件管理，但保存后可以通过新的运行时快照生效，不要求重启。
+HOT_RELOADABLE_STARTUP_SETTING_NAMES = frozenset({
+    "superusers", "command_start", "command_sep", "session_expire_timeout",
+})
 STATIC_SETTING_NAMES = (RESTART_REQUIRED_FIELDS - DATABASE_CONNECTION_SETTING_NAMES) | frozenset(
     {
+        *HOT_RELOADABLE_STARTUP_SETTING_NAMES,
         "chat_tts_output_directory",
         "chat_memory_compression_queue_capacity",
     }

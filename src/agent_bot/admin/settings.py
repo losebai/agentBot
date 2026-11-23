@@ -102,6 +102,7 @@ class SettingsService:
         with self.startup.edit(values, expected_revision=request.startup_revision) as after:
             saved = self.store.save(dynamic, expected_revision=request.expected_revision)
         # 使用事务给出的文件快照，不在文件锁内二次 read，也不在数据库提交后触发文件回滚。
+        self.store.update_static_config(after.values)
         return self._snapshot(saved, startup_snapshot=after)
 
     def _configured_runtime(
@@ -142,8 +143,6 @@ class SettingsService:
             for name in RESTART_REQUIRED_FIELDS
             if getattr(configured, name) != getattr(running, name)
         }
-        pending.update(name for name in STATIC_SETTING_NAMES
-                       if getattr(configured, name) != getattr(running, name))
         selection_locked = getattr(self.runtime, 'plugin_selection_locked', False)
         if selection_locked:
             # 数据库的全局选择不控制此进程，不能误报成重启该进程就能改变的字段。
@@ -192,7 +191,7 @@ class SettingsService:
                     nullable=nullable,
                     secret_is_set=is_set,
                     restart_required=(
-                        name in RESTART_REQUIRED_FIELDS or name in STATIC_SETTING_NAMES
+                        name in RESTART_REQUIRED_FIELDS
                     ),
                     read_only=(name in STATIC_SETTING_NAMES and name not in editable)
                     or (name == 'app_enabled_plugins' and selection_locked),

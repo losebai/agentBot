@@ -329,7 +329,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_auto_decision_model' && <small>自动行为和 QQ 表情是否发送、选择候选共用此模型；表情语境检索仍使用下方独立模型。生成回复和执行任务仍使用原模型。模型错误、超时或返回无效结果时停止本次自动动作，不切换模型；依据和结果在调用记录的系统调用中查看。</small>}
         {field.name === 'chat_sticker_model' && <small>选择已启用且开启视觉能力的模型，仅用于上传识图。聊天表情检索由当前 Agent 调用图库工具完成；留空仍可手动填写图库说明。</small>}
         {field.name === 'chat_sticker_vision_prompt' && <small>可补充希望识别的细节或表达风格；留空使用默认识图要求，自定义标签不会被识图覆盖。</small>}
-        {field.name === 'superusers' && <small>填写主人 QQ 号的 JSON 数组，如 ["123456789"]；保存后手动重启后端生效。QQ 用户均可使用配置查询工具，配置修改工具仅主人可用，留空数组不授权修改；密钥请在管理页面编辑。</small>}
+        {field.name === 'superusers' && <small>填写主人 QQ 号的 JSON 数组，如 ["123456789"]；保存后热刷新生效。QQ 用户均可使用配置查询工具，配置修改工具仅主人可用，留空数组不授权修改；密钥请在管理页面编辑。</small>}
         {field.name === 'chat_agent_max_steps' && <small>按实际工具调用次数计数，所有 Agent 和联网请求共用。默认 5，可填写任意正整数；留空不限次数，仍遵守请求超时。</small>}
         {field.name === 'chat_auto_speak_llm_prompt' && <small>{unifiedDecision
           ? '自动回复和主动发言沿用此提示词；任务、记忆、学习与知识收录分别使用各自规则。仅共用总决策模型，程序统一处理许可输出格式。'
@@ -398,7 +398,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
     {currentCategory === 'basic' && onPlugins && <Button type="link" onClick={onPlugins}>管理内置插件</Button>}
     {qqRunning && (categoryKeys ? categoryKeys.includes('qq') && currentCategory === 'qq'
       : currentCategory === 'basic') && <QueueMaintenance token={token} />}
-    {fields.some(field => field.scope === 'static') && <Alert message="启动配置保存后需手动“服务→重启后端”生效；环境变量覆盖或缺少启动文件的字段只读。" type="info" showIcon className="notice" />}
+    {fields.some(field => field.scope === 'static' && field.restart_required) && <Alert message="标记为“重启生效”的启动配置保存后需手动“服务→重启后端”；其他可热刷新的启动配置会在保存后生效。环境变量覆盖或缺少启动文件的字段只读。" type="info" showIcon className="notice" />}
     {currentCategory === 'reply' && fields.some(field => field.name === 'chat_multi_reply_enabled') && <Alert
       message="自动多条回复开启后，由模型按语义决定消息边界，短回答可只发送一条；最多条数、发送间隔和分条提示词可在下方调整。"
       type="info" showIcon className="notice" />}

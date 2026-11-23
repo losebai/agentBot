@@ -33,7 +33,7 @@ class ChatRouteSelector:
         available_tools: Sequence[ChatToolName] = (),
         web_search_enabled: bool = True,
     ) -> ChatRoute:
-        """搜索、配置、宿主和插件工具交由模型选择，主人身份仍由入口与执行层校验。"""
+        """搜索、媒体、配置、宿主和插件工具交由模型选择，入口授权仍由执行层校验。"""
 
         text = unicodedata.normalize("NFKC", prompt).strip()[:20_000]
         selected: set[ChatToolName] = set()
@@ -47,6 +47,7 @@ class ChatRouteSelector:
                 "soloncode",
                 "mention_member",
                 "file_send",
+                "image_generate", "audio_generate",
                 "local_workflow_list",
                 "local_workflow_generate_image", "local_workflow_generate_video",
                 "local_workflow_tasks",

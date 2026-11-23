@@ -144,8 +144,10 @@ class SessionDeliveryStore:
         message_id: str | None,
         content: str,
         material_ids: tuple[str, ...],
+        *,
+        allow_empty_content: bool = False,
     ) -> ContextDelivery | None:
-        """发送前持久占位；未知结果由仓库拒绝，禁止自动重发。"""
+        """发送前持久占位；仅表情回执可登记空正文，未知结果仍禁止自动重发。"""
         store = self._store_provider()
         return await finish_database_write(
             lambda: store.claim_delivery(
@@ -156,6 +158,7 @@ class SessionDeliveryStore:
                 message_id=message_id,
                 content=content,
                 material_ids=material_ids,
+                allow_empty_content=allow_empty_content,
             )
         )
 

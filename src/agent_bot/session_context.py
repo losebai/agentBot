@@ -419,11 +419,12 @@ class SessionContextStore:
     def claim_delivery(
         self, session_id: str, generation_id: str, delivery_id: str,
         request_id: str | None, message_id: str | None, content: str,
-        material_ids: tuple[str, ...],
+        material_ids: tuple[str, ...], *, allow_empty_content: bool = False,
     ) -> ContextDelivery | None:
-        """网络发送前占位；相同未确认身份禁止自动重发，完成身份直接复用回执。"""
+        """网络发送前占位；仅表情回执可登记空正文，其他消息仍须有正文。"""
         _validate_delivery(
             generation_id, delivery_id, request_id, message_id, content, material_ids,
+            allow_empty_content=allow_empty_content,
         )
 
         def claim(session: _Session) -> ContextDelivery | None:
@@ -1117,22 +1118,27 @@ def _validate_message_id(message_id: str | None) -> None:
         raise ValueError("invalid sent message platform id")
 
 
-def _validate_content(content: str) -> None:
+def _validate_content(content: str, *, allow_empty: bool = False) -> None:
     """与生成正文加素材引用的字符上限一致，不把中文或 emoji 当作字节拒绝。"""
-    if not isinstance(content, str) or not content or len(content) > _MAX_CONTENT_CHARS:
+    if not isinstance(content, str) or (not allow_empty and not content) \
+            or len(content) > _MAX_CONTENT_CHARS:
         raise ValueError("invalid session context content")
 
 
 def _validate_delivery(
     generation_id: str, delivery_id: str, request_id: str | None, message_id: str | None,
-    content: str, material_ids: tuple[str, ...],
+    content: str, material_ids: tuple[str, ...], *, allow_empty_content: bool = False,
 ) -> None:
     """复用请求校验，素材只保留有界标识，不能解释为路径或自动读取文件。"""
+    if not isinstance(allow_empty_content, bool):
+        raise ValueError("invalid sent message empty content flag")
     _validate_generation(generation_id)
     _validate_delivery_id(delivery_id)
     validate_request_id(request_id)
     _validate_message_id(message_id)
-    _validate_content(content)
+    _validate_content(content, allow_empty=allow_empty_content)
+    if allow_empty_content and material_ids:
+        raise ValueError("empty sent message cannot include materials")
     if not isinstance(material_ids, tuple) or len(material_ids) > 100 or any(
         not isinstance(value, str) or not value or len(value) > 128 for value in material_ids
     ):

@@ -1,4 +1,4 @@
-import { CloudDownloadOutlined } from '@ant-design/icons';
+import { CloudDownloadOutlined, PlusOutlined } from '@ant-design/icons';
 import { Alert, Button, Pagination, Switch } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AiApi } from '../ai-api';
@@ -6,6 +6,11 @@ import { ApiFailure, errorMessage } from '../api';
 import type { AiModel, CatalogPage, ModelDraft, Provider } from '../ai-types';
 import type { ModelMediaCapabilities } from '../media-types';
 import { ChoiceSelect } from '../components/ChoiceSelect';
+import { CatalogDialog } from '../components/CatalogDialog';
+
+const emptyMedia: ModelMediaCapabilities = {
+  vision_enabled: false, image_api_profile: 'none', audio_chat_enabled: false,
+};
 
 /** 管理供应商模型的启用与媒体能力，模型身份由供应商和上游标识确定。 */
 export function Models({ token, provider, onReloadProvider }: {
@@ -19,6 +24,9 @@ export function Models({ token, provider, onReloadProvider }: {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [draft, setDraft] = useState<ModelDraft>({ upstream_model: '', provider_id: provider.id,
+    enabled: false, media: { ...emptyMedia } });
   const controller = useRef<AbortController>();
 
   /** 分页读取与操作后的刷新共用同一取消信号，旧供应商的结果不能覆盖新面板。 */
@@ -84,6 +92,24 @@ export function Models({ token, provider, onReloadProvider }: {
     finally { if (!current.signal.aborted) setBusy(false); }
   }
 
+  /** 手动新增只写入当前供应商的准确上游标识；创建失败保留草稿供管理员修正。 */
+  async function createModel() {
+    const current = controller.current;
+    if (busy || !current || current.signal.aborted) return;
+    setBusy(true); setError(''); setNotice('');
+    let created = false;
+    try {
+      await api.createModel(draft);
+      if (current.signal.aborted) return;
+      created = true;
+      setCreating(false);
+      setNotice('模型已新增。目录按创建顺序排列，当前页未显示时请到末页查看。');
+      await readPage(current.signal);
+    } catch (failure) {
+      if (!current.signal.aborted) setError((created ? '模型已新增，但列表读取失败：' : '') + errorMessage(failure));
+    } finally { if (!current.signal.aborted) setBusy(false); }
+  }
+
   /** 仅提交目标字段及版本；冲突重新读取状态，不以失败操作覆盖数据库配置。 */
   async function updateModel(item: AiModel, changes: Partial<ModelDraft>) {
     const current = controller.current;
@@ -131,11 +157,14 @@ export function Models({ token, provider, onReloadProvider }: {
   return <div className="provider-models">
     <div className="page-heading"><div><p className="eyebrow">MODEL CATALOG</p>
       <h2>{provider.name} 的模型</h2><p>{provider.protocol} · {provider.base_url}</p></div>
+      <div className="heading-actions"><Button disabled={busy} icon={<PlusOutlined aria-hidden />}
+        onClick={() => { setDraft({ upstream_model: '', provider_id: provider.id, enabled: false,
+          media: { ...emptyMedia } }); setError(''); setNotice(''); setCreating(true); }}>新增模型</Button>
       <Button aria-label="获取上游模型列表" icon={<CloudDownloadOutlined aria-hidden />} loading={busy}
         onClick={() => void refreshUpstreamModels()}>
         获取上游模型列表
-      </Button></div>
-    {error && <Alert className="notice" showIcon type="error" message={error} />}
+      </Button></div></div>
+    {error && !creating && <Alert className="notice" showIcon type="error" message={error} />}
     {notice && <Alert className="notice" showIcon type="success" message={notice} />}
     <p className="field-help">“图片理解”开关会立即保存。请为供应商实际支持识图的模型开启，并同时启用模型与供应商。</p>
     <p className="field-help">直接生图需选择供应商支持的图片生成协议，在 Agent 中绑定图片生成模型，并授权“模型直接生图”工具。语音模型需开启“语音生成”，在 Agent 中绑定语音生成模型并授权“模型语音生成”。</p>
@@ -168,5 +197,37 @@ export function Models({ token, provider, onReloadProvider }: {
         showSizeChanger pageSizeOptions={[10, 20, 50, 100]} showTotal={total => `共 ${total} 个模型`}
         onChange={(number, size) => { setPageNumber(number); setPageSize(size); }} />
     </div>
+    {creating && <CatalogDialog title="新增模型" busy={busy} error={error}
+      onCancel={() => { setCreating(false); setError(''); }}>
+      <form className="catalog-form" onSubmit={event => { event.preventDefault(); if (!busy) void createModel(); }}>
+        <p>为 {provider.name} 手动登记上游模型。模型标识须与供应商实际接受的 model 参数一致；保存不会调用上游 /models。</p>
+        <label htmlFor="model-upstream">上游模型标识</label>
+        <input id="model-upstream" required maxLength={200} value={draft.upstream_model}
+          onChange={event => setDraft(value => ({ ...value, upstream_model: event.target.value }))} />
+        <label className="checkbox-label"><input type="checkbox" checked={draft.enabled}
+          onChange={event => setDraft(value => ({ ...value, enabled: event.target.checked }))} />启用模型</label>
+        <label className="checkbox-label"><input type="checkbox" checked={draft.media?.vision_enabled ?? false}
+          disabled={provider.protocol === 'mossapi'}
+          onChange={event => setDraft(value => ({ ...value, media: { ...emptyMedia, ...value.media,
+            vision_enabled: event.target.checked } }))} />图片理解</label>
+        <label htmlFor="model-image-profile">图片生成协议</label>
+        <ChoiceSelect id="model-image-profile" value={draft.media?.image_api_profile ?? 'none'}
+          disabled={provider.protocol === 'ollama'}
+          onChange={profile => setDraft(value => ({ ...value, media: { ...emptyMedia, ...value.media,
+            image_api_profile: profile as ModelMediaCapabilities['image_api_profile'] } }))}>
+          <option value="none">不启用</option>
+          {provider.protocol === 'mossapi' && <option value="moss-url">MOSS 文生图（PNG）</option>}
+          {provider.protocol !== 'mossapi' && <option value="gpt-image">GPT Image</option>}
+          {provider.protocol !== 'mossapi' && <option value="legacy-b64">兼容 Base64（PNG）</option>}
+        </ChoiceSelect>
+        <label className="checkbox-label"><input type="checkbox" checked={draft.media?.audio_chat_enabled ?? false}
+          disabled={provider.protocol === 'ollama'}
+          onChange={event => setDraft(value => ({ ...value, media: { ...emptyMedia, ...value.media,
+            audio_chat_enabled: event.target.checked } }))} />语音生成</label>
+        <p>媒体能力须由供应商实际提供；Agent 还需绑定对应模型并授权生成工具。</p>
+        <div className="heading-actions"><Button type="primary" htmlType="submit" loading={busy}>保存模型</Button>
+          <Button disabled={busy} onClick={() => { setCreating(false); setError(''); }}>取消</Button></div>
+      </form>
+    </CatalogDialog>}
   </div>;
 }

@@ -145,7 +145,7 @@ class OutgoingRecorder:
     ) -> Any:
         """记录表情发送回执，图库原件不进入聊天素材库。"""
         scope = _scope.get() or await self.scope_provider(request_id)
-        return await self._deliver(scope, key, "", (), sender)
+        return await self._deliver(scope, key, "", (), sender, allow_empty_content=True)
 
     async def send_file(
         self, *, name: str, data: bytes, text: str, request_id: str,
@@ -182,9 +182,9 @@ class OutgoingRecorder:
 
     async def _deliver(
         self, scope: DeliveryScope, key: str, text: str, ids: tuple[str, ...],
-        sender: Callable[[], Awaitable[Any]],
+        sender: Callable[[], Awaitable[Any]], *, allow_empty_content: bool = False,
     ) -> Any:
-        """先确认出站回执再补群快照；任一上下文补写失败都不能再次发送。"""
+        """先确认出站回执再补群快照；仅表情回执允许没有可见正文。"""
         destination = _destination.get()
         if destination is not None:
             scope = replace(scope, bot_id=destination[0], group_id=destination[1])
@@ -209,6 +209,7 @@ class OutgoingRecorder:
             try:
                 result = await self._claim_and_send(
                     store, receipts, scope, delivery_id, signature, text, ids, sender,
+                    allow_empty_content=allow_empty_content,
                 )
             except AiError as error:
                 if error.code == "AI_DATABASE_UNAVAILABLE":
@@ -232,14 +233,18 @@ class OutgoingRecorder:
     async def _claim_and_send(
         self, store: Any, receipts: Any, scope: DeliveryScope, delivery_id: str,
         signature: str, text: str, ids: tuple[str, ...], sender: Callable[[], Awaitable[Any]],
+        *, allow_empty_content: bool = False,
     ) -> Any:
-        """只为新的投递执行平台副作用，已有的成功回执不得再次发送。"""
+        """只为新的投递执行平台副作用，表情空正文由显式标记传入存储层。"""
         with chat_stage("outgoing_claim"):
-            previous = await store.claim_delivery(
+            values = dict(
                 session_id=scope.session_id, generation_id=scope.generation_id,
                 delivery_id=delivery_id, request_id=scope.request_id, message_id=None,
                 content=text, material_ids=ids,
             )
+            if allow_empty_content:
+                values["allow_empty_content"] = True
+            previous = await store.claim_delivery(**values)
         if previous is not None:
             return {"message_id": previous.message_id} if previous.message_id else {}
         with chat_stage("onebot_send"):

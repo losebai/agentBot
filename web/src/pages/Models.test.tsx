@@ -1,4 +1,4 @@
-import { chooseSelect, selectDisplay } from '../test-select';
+import { chooseSelect } from '../test-select';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { AiApi } from '../ai-api';
@@ -12,28 +12,6 @@ const provider: Provider = { id: 1, revision: 1, name: '本机', enabled: true,
 // 常规模型配置不得访问上游；专门的显式同步测试恢复真实接口调用。
 beforeEach(() => {
   vi.spyOn(AiApi.prototype, 'upstreamModels').mockResolvedValue({ provider_id: 1, revision: 1, models: [] });
-});
-
-it('配置直接生图协议时保留识图和音频能力，使用当前版本保存', async () => {
-  let model: AiModel = {provider_name: '测试供应商', reference: `model:${1}`,  id: 1, revision: 3, alias: 'image', upstream_model: 'upstream-image',
-    provider_id: 1, enabled: true, media_initialized: true,
-    media: { vision_enabled: true, image_api_profile: 'none', audio_chat_enabled: true } };
-  const patches: unknown[] = [];
-  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
-    if (init?.method === 'PATCH') {
-      const patch = JSON.parse(String(init.body)); patches.push(patch);
-      model = { ...model, media: patch.media, revision: model.revision + 1 };
-      return Response.json(model);
-    }
-    return Response.json({ items: [model], next_cursor: null });
-  }));
-  render(<Models token="offline" provider={provider} />);
-  // 上游模型名称不能用来猜测接口协议，管理员显式声明图片生成能力。
-  await chooseSelect(await screen.findByRole('combobox', { name: '图片生成协议 upstream-image' }), 'GPT Image');
-  await waitFor(() => expect(selectDisplay(screen.getByRole('combobox', { name: '图片生成协议 upstream-image' })))
-    .toHaveTextContent('GPT Image'));
-  expect(patches).toEqual([{ expected_revision: 3,
-    media: { vision_enabled: true, image_api_profile: 'gpt-image', audio_chat_enabled: true } }]);
 });
 
 it('开启或关闭图片理解时保存当前版本并保留图片生成、音频及模型状态', async () => {
@@ -109,8 +87,49 @@ it('切换模型启用状态时提交当前版本且不覆盖媒体能力', asyn
   expect(patches).toEqual([{ expected_revision: 3, enabled: true }, { expected_revision: 4, enabled: false }]);
   expect(model.media?.vision_enabled).toBe(true);
   expect(AiApi.prototype.upstreamModels).not.toHaveBeenCalled();
-  expect(screen.queryByRole('button', { name: '新增模型' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '新增模型' })).toBeEnabled();
   expect(screen.queryByRole('button', { name: /编辑|删除|导入/ })).not.toBeInTheDocument();
+});
+
+it('手动新增模型保存供应商身份和媒体能力，不请求上游模型列表', async () => {
+  const models: AiModel[] = [];
+  const writes: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      writes.push(body);
+      const saved: AiModel = { ...body, id: 17, revision: 1, provider_name: provider.name,
+        reference: 'model:17', media_initialized: true };
+      models.push(saved);
+      return Response.json(saved);
+    }
+    return Response.json({ items: models, next_cursor: null, total: models.length });
+  }));
+  render(<Models token="offline" provider={provider} />);
+  fireEvent.click(await screen.findByRole('button', { name: '新增模型' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '上游模型标识' }), { target: { value: 'custom-image' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: '启用模型' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: '图片理解' }));
+  await chooseSelect(screen.getByRole('combobox', { name: '图片生成协议' }), 'GPT Image');
+  fireEvent.click(screen.getByRole('checkbox', { name: '语音生成' }));
+  fireEvent.click(screen.getByRole('button', { name: '保存模型' }));
+  expect(await screen.findByRole('switch', { name: '启用 custom-image' })).toBeChecked();
+  expect(writes).toEqual([{ provider_id: 1, upstream_model: 'custom-image', enabled: true,
+    media: { vision_enabled: true, image_api_profile: 'gpt-image', audio_chat_enabled: true } }]);
+  expect(AiApi.prototype.upstreamModels).not.toHaveBeenCalled();
+});
+
+it('手动新增失败显示服务端错误并保留输入供修正', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => init?.method === 'POST'
+    ? Response.json({ message: '模型已存在' }, { status: 409 })
+    : Response.json({ items: [], next_cursor: null, total: 0 })));
+  render(<Models token="offline" provider={provider} />);
+  fireEvent.click(await screen.findByRole('button', { name: '新增模型' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '上游模型标识' }), { target: { value: 'existing' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存模型' }));
+  expect(await screen.findByText('模型已存在')).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '上游模型标识' })).toHaveValue('existing');
+  expect(screen.getByRole('button', { name: '保存模型' })).toBeEnabled();
 });
 
 it('切换失败保留真实状态，版本冲突可重新读取后再操作', async () => {
@@ -198,6 +217,7 @@ it('模型目录显示总数和页码，翻页只读取本地目录', async () =
   expect(pages).toEqual([1, 2]);
   expect(AiApi.prototype.upstreamModels).not.toHaveBeenCalled();
 }, 10000);
+
 
 // 媒体能力在供应商目录显式保存，MOSS 仅允许自己的图片协议。
 it('MOSS 媒体能力保存当前版本且不提供 OpenAI 图片协议', async () => {

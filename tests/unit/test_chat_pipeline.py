@@ -40,6 +40,20 @@ def test_local_workflow_authorization_is_independent_of_message_wording() -> Non
     assert selector.select("帮我画一张猫的图片", available_tools=()).chat_tools == ()
 
 
+def test_media_tools_reach_qq_route_only_when_entry_authorized() -> None:
+    """QQ 路由保留入口签发的两项媒体工具，并拒绝补入未授权项。"""
+    from agent_bot.services.chat.routing import ChatRouteSelector
+
+    selector = ChatRouteSelector()
+    assert selector.select(
+        "你好", available_tools=("image_generate", "audio_generate"),
+    ).chat_tools == ("image_generate", "audio_generate")
+    assert selector.select("画一张猫", available_tools=("image_generate",)).chat_tools == (
+        "image_generate",
+    )
+    assert selector.select("读给我听", available_tools=()).chat_tools == ()
+
+
 @pytest.mark.parametrize("web_search_enabled", [True, False])
 @pytest.mark.parametrize(
     ("prompt", "expected"),

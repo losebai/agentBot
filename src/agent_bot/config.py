@@ -1025,7 +1025,7 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "port": "监听端口",
     "log_level": "日志级别",
     "api_timeout": "API 超时时间 (秒)",
-    "superusers": "机器人主人 QQ 号列表 (超级用户，修改后重启生效)",
+    "superusers": "机器人主人 QQ 号列表 (超级用户，保存后热刷新)",
     "nickname": "机器人名称与触发别名",
     "command_start": "命令前缀",
     "command_sep": "命令分隔符",

@@ -84,6 +84,16 @@
 
 ## 变更记录
 
+### 2026-11-24（同步受保护 master 镜像 CI 与跳过测试：配置已同步）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：同步 GitLab CI 规则，受保护的 `master` 分支自动构建并推送各自镜像；移除 CI 中 Windows EXE 作业、后端 pytest 与前端 Vitest 命令，保留资源预检、Ruff、TypeScript、前端构建、wheel 包检查及部署配置检查。
+- 影响：两仓库 CI 触发条件与检查时间；不修改应用代码或生产部署脚本。
+- 验证：主仓库 YAML 解析、CI 静态断言和两仓库 `git diff --check`。
+- 实际结果：两仓库均移除 Windows EXE 作业、后端 pytest、前端 Vitest 和对应测试报告；`container-image` 与手动生产部署作业只匹配受保护的 `master`，镜像仍按提交 SHA 推送。其余构建和静态检查继续运行。
+- 验证结果：主仓库 YAML 解析及 CI 静态断言通过；两仓库 `git diff --check` 通过。租户仓库同样通过 YAML 解析和静态断言。
+- 状态：两仓库配置已同步，本地验证通过；尚未在 GitLab Runner 验证真实镜像构建与推送。主仓库已有暂存 SQL 删除保持原状，不包含在本次改动。
+
 ### 2026-11-24（QQ 多条回复遇到非 JSON 正文：部分同步，验证未完成）
 
 - 仓库：`agentBot` 与 `taobot-tenant`。

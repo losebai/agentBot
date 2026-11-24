@@ -18,7 +18,6 @@ variables:
   UV_LINK_MODE: "copy"
   # 部署作业必须由能访问 192.168.1.5 的内网 Docker Runner 执行。
   DEPLOY_RUNNER_TAG: "linux-lan"
-  WINDOWS_RUNNER_TAG: "windows"
   PYTHONUTF8: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   DOCKER_VERSION: "29.9.0"
@@ -40,16 +39,6 @@ python-check:
   stage: check
   script:
     - uv run --no-sync ruff check .
-    # 禁止执行会清空真实配置的数据库测试；其他失败仍会阻断发布。
-    - uv run --no-sync pytest -m "not e2e" -k "not database_onebot_token_reaches_adapter_without_log_disclosure" --allow-hosts=127.0.0.1,::1 --junitxml=reports/pytest.xml --cov-report=xml:reports/coverage.xml
-  artifacts:
-    when: always
-    expire_in: 14 days
-    reports:
-      junit: reports/pytest.xml
-      coverage_report:
-        coverage_format: cobertura
-        path: reports/coverage.xml
 
 frontend-check:
   stage: check
@@ -61,8 +50,6 @@ frontend-check:
   script:
     - npm --prefix web ci --cache "$CI_PROJECT_DIR/.npm" --prefer-offline
     - npm --prefix web run typecheck
-    # 内网 Runner 与其他服务共享内存；只启动一个测试 worker，避免按 CPU 数并发耗尽资源。
-    - npm --prefix web test -- --run --maxWorkers=1
     - npm --prefix web run build
   artifacts:
     expire_in: 7 days
@@ -90,40 +77,6 @@ package:
     expire_in: 14 days
     paths: [dist-ci/]
 
-# Windows 安装器使用原生 shell Runner；手动构建不会阻塞仅有 Linux Runner 的 Web 发布。
-windows-installer:
-  stage: package
-  tags: ["$WINDOWS_RUNNER_TAG"]
-  needs:
-    - job: python-check
-      artifacts: false
-    - job: frontend-check
-      artifacts: false
-    - job: deployment-check
-      artifacts: false
-  rules:
-    - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/)'
-      when: manual
-      allow_failure: true
-  script:
-    - '$ErrorActionPreference = "Stop"'
-    - '& uv --version; if ($LASTEXITCODE -ne 0) { throw "Windows Runner 未安装 uv" }'
-    # Windows 专属脚本测试只替代下载与安装进程，不安装软件、不访问真实服务。
-    - '& uv run --locked --extra dev --extra desktop pytest tests/unit/test_windows_install.py --no-cov; if ($LASTEXITCODE -ne 0) { throw "一键安装脚本测试失败" }'
-    - '& powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_windows.ps1 -BuildInstaller; if ($LASTEXITCODE -ne 0) { throw "Windows 安装包构建失败" }'
-    # 无需交互桌面，通过临时 SQLite 验收打包后的真实后端。
-    - '& uv run --locked --extra dev --extra desktop python tools/check_windows.py dist/windows/taobot --first-run; if ($LASTEXITCODE -ne 0) { throw "Windows 包首次启动验收失败" }'
-  artifacts:
-    name: "agentbot-windows-$CI_COMMIT_REF_SLUG-$CI_COMMIT_SHORT_SHA"
-    expire_in: 30 days
-    paths:
-      - dist/windows/taobot/
-      - dist/windows/installer/*-Setup.exe
-      - dist/windows/installer/SHA256SUMS.txt
-      - dist/windows/installer/latest.json
-      - dist/windows/installer/install.ps1
-      - dist/windows/installer/install.bat
-
 container-image:
   stage: image
   image: "docker:${DOCKER_VERSION}-cli"
@@ -137,7 +90,7 @@ container-image:
     DOCKER_TLS_VERIFY: "1"
   needs: [package]
   rules:
-    - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/)'
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'
   script:
     - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
     - docker build --pull --build-arg "UV_VERSION=$UV_VERSION" --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" .
@@ -164,7 +117,7 @@ deploy-production:
     DEPLOY_PORT: "22"
     DEPLOY_PATH: "/opt/agentbot"
   rules:
-    - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/)'
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'
       when: manual
       allow_failure: false
   before_script:

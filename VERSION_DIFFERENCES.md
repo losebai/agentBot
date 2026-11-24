@@ -94,7 +94,7 @@
 - 实际结果：两仓库 `package` artifact 增加 `Dockerfile`、`.dockerignore`、`pyproject.toml`、`uv.lock` 和 `dist-ci/`；`container-image` 增加 `GIT_STRATEGY: "none"`，继续通过 `needs: [package]` 获取 artifact。检查作业仍按原策略 checkout 源码。
 - 验证结果：两仓库 YAML 解析、checkout 策略和 artifact 路径静态检查、构建上下文文件清单检查、`git diff --check` 均通过。
 - 未解决风险：`GIT_STRATEGY: none` 会复用 Runner 工作目录；`.dockerignore` 已随 artifact 传递以限制 Docker 上下文，真实 Runner 仍需确认 artifact 下载和 Docker 推送。
-- 状态：配置已同步；租户仓库已提交并推送到 `lab/master`（`b0527eb`），主仓库待按现有工作区安排提交。
+- 状态：配置已同步；租户仓库已提交并推送到 `lab/master`（`860c19a`），主仓库已本地提交（`db1023b`）；主仓库原有暂存 SQL 保持原状态。
 
 ### 2026-11-24（补齐 HAR 命名空间默认配置：已完成）
 

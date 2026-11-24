@@ -83,7 +83,7 @@ container-image:
   tags: [shell]
   variables:
     # 镜像构建只使用 package 作业传递的构建上下文，不再 checkout 仓库。
-    GIT_STRATEGY: "none"
+    GIT_STRATEGY: "empty"
   needs: [package]
   rules:
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'

@@ -84,17 +84,17 @@
 
 ## 变更记录
 
-### 2026-11-24（镜像作业改用 package artifact，跳过 Runner checkout：已完成）
+### 2026-11-24（镜像作业使用干净 artifact 上下文，跳过 Runner checkout：已完成）
 
 - 仓库：`agentBot` 与 `taobot-tenant`。
 - 问题：`container-image` 作业在执行脚本前仍按 GitLab 默认策略拉取 `http://lab.loserbai.cn/...` 仓库；当 Runner DNS 失败时，尚未执行 Docker 构建就退出。
-- 计划：让 `package` artifact 同时携带 Docker 构建所需的 `Dockerfile`、`pyproject.toml`、`uv.lock` 和 `dist-ci/*.whl`，并仅为 `container-image` 设置 `GIT_STRATEGY: none`，由 `needs: [package]` 下载构建上下文；保留检查作业的源码 checkout、HAR 登录/推送和受保护 `master` 规则。
+- 计划：让 `package` artifact 同时携带 Docker 构建所需的 `Dockerfile`、`pyproject.toml`、`uv.lock` 和 `dist-ci/*.whl`，并仅为 `container-image` 设置 `GIT_STRATEGY: empty`，由 `needs: [package]` 下载构建上下文；保留检查作业的源码 checkout、HAR 登录/推送和受保护 `master` 规则。
 - 影响：镜像作业不再依赖 GitLab Runner 对仓库地址的 DNS 解析；镜像内容仍来自同一提交的已检查 wheel 和锁文件。
 - 验证：两仓库 YAML 解析、CI 策略和 artifact 路径静态检查、构建上下文文件清单检查、`git diff --check`；验证失败即停止并记录。
-- 实际结果：两仓库 `package` artifact 增加 `Dockerfile`、`.dockerignore`、`pyproject.toml`、`uv.lock` 和 `dist-ci/`；`container-image` 增加 `GIT_STRATEGY: "none"`，继续通过 `needs: [package]` 获取 artifact。检查作业仍按原策略 checkout 源码。
+- 实际结果：两仓库 `package` artifact 增加 `Dockerfile`、`.dockerignore`、`pyproject.toml`、`uv.lock` 和 `dist-ci/`；`container-image` 增加 `GIT_STRATEGY: "empty"`，先清空工作目录再通过 `needs: [package]` 获取 artifact。检查作业仍按原策略 checkout 源码。
 - 验证结果：两仓库 YAML 解析、checkout 策略和 artifact 路径静态检查、构建上下文文件清单检查、`git diff --check` 均通过。
-- 未解决风险：`GIT_STRATEGY: none` 会复用 Runner 工作目录；`.dockerignore` 已随 artifact 传递以限制 Docker 上下文，真实 Runner 仍需确认 artifact 下载和 Docker 推送。
-- 状态：配置已同步；租户仓库已提交并推送到 `lab/master`（`860c19a`），主仓库已本地提交（`db1023b`）；主仓库原有暂存 SQL 保持原状态。
+- 未解决风险：真实 Runner 仍需确认 `empty` 策略、artifact 下载和 Docker 推送；package/check 作业仍需 checkout 源码以完成检查和打包。
+- 状态：策略调整待提交；此前 artifact 方案已同步到两仓库，主仓库原有暂存 SQL 保持原状态。
 
 ### 2026-11-24（补齐 HAR 命名空间默认配置：已完成）
 

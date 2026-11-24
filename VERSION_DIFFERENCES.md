@@ -94,7 +94,7 @@
 - 实际结果：两仓库 `package` artifact 增加 `Dockerfile`、`.dockerignore`、`pyproject.toml`、`uv.lock` 和 `dist-ci/`；`container-image` 增加 `GIT_STRATEGY: "empty"`，先清空工作目录再通过 `needs: [package]` 获取 artifact。检查作业仍按原策略 checkout 源码。
 - 验证结果：两仓库 YAML 解析、checkout 策略和 artifact 路径静态检查、构建上下文文件清单检查、`git diff --check` 均通过。
 - 未解决风险：真实 Runner 仍需确认 `empty` 策略、artifact 下载和 Docker 推送；package/check 作业仍需 checkout 源码以完成检查和打包。
-- 状态：策略调整待提交；此前 artifact 方案已同步到两仓库，主仓库原有暂存 SQL 保持原状态。
+- 状态：租户仓库已提交并推送到 `lab/master`（`6f0eac4`），主仓库已本地提交（`0d13139`）；主仓库原有暂存 SQL 保持原状态。
 
 ### 2026-11-24（补齐 HAR 命名空间默认配置：已完成）
 

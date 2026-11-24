@@ -94,7 +94,7 @@
 - 实际结果：两仓库 `container-image` 使用 GitLab 预定义的 `CI_COMMIT_SHORT_SHA` 生成镜像标签，移除对手工 `IMAGE_TAG` 的依赖；HAR 主机、命名空间和凭据仍严格检查。
 - 验证结果：两仓库 YAML 解析、镜像标签变量静态检查、Bash 标签展开检查、`git diff --check` 均通过。
 - 未解决风险：真实 Runner 仍需验证 HAR 凭据和主机变量是否已配置；这些变量不能安全写入仓库。
-- 状态：配置已同步，待提交并推送租户仓库。
+- 状态：租户仓库已提交并推送到 `lab/master`（`2c9c111`），主仓库已本地提交（`0b4cd2b`）；主仓库原有暂存 SQL 保持原状态。
 
 ### 2026-11-24（镜像作业使用干净 artifact 上下文，跳过 Runner checkout：已完成）
 

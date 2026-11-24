@@ -79,24 +79,17 @@ package:
 
 container-image:
   stage: image
-  image: "docker:${DOCKER_VERSION}-cli"
-  services:
-    - name: "docker:${DOCKER_VERSION}-dind"
-      alias: docker
-  variables:
-    DOCKER_HOST: "tcp://docker:2376"
-    DOCKER_TLS_CERTDIR: "/certs"
-    DOCKER_CERT_PATH: "/certs/client"
-    DOCKER_TLS_VERIFY: "1"
+  tags: [shell]
   needs: [package]
   rules:
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'
   script:
-    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
-    - docker build --pull --build-arg "UV_VERSION=$UV_VERSION" --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" .
-    - docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
-    # 部署传递不可变摘要；不依赖可移动的 latest 标签。
-    - printf 'AGENTBOT_IMAGE=%s\n' "$(docker inspect --format='{{index .RepoDigests 0}}' "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA")" > image.env
+    - export HAR_IMAGE="${HAR_DOCKER_HOST:?缺少 HAR_DOCKER_HOST}/${HAR_NAMESPACE:?缺少 HAR_NAMESPACE}/taobot:${IMAGE_TAG:?缺少 IMAGE_TAG}"
+    - printf '%s' "${DOCKER_HUR_PASSWORD:?缺少 DOCKER_HUR_PASSWORD}" | docker login "$HAR_DOCKER_HOST" -u "${DOCKER_HUR_USERNAME:?缺少 DOCKER_HUR_USERNAME}" --password-stdin
+    - docker build --pull --build-arg "UV_VERSION=$UV_VERSION" --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" -t "$HAR_IMAGE" .
+    - docker push "$HAR_IMAGE"
+    # 部署传递本次 HAR 推送后的不可变摘要，避免版本标签后续变化影响已部署版本。
+    - printf 'AGENTBOT_IMAGE=%s\n' "$(docker inspect --format='{{index .RepoDigests 0}}' "$HAR_IMAGE")" > image.env
   artifacts:
     expire_in: 14 days
     reports:

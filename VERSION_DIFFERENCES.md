@@ -84,6 +84,16 @@
 
 ## 变更记录
 
+### 2026-11-24（同步 CI 镜像发布目标为 HAR：本地配置验证通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 问题：两仓库现有 `container-image` 仅推送 GitLab 的 `$CI_REGISTRY_IMAGE`；租户版 `package` 成功并不产生 HAR 镜像。
+- 用户补充旧 CI 的实际 HAR 配置：`shell` Runner 与 `DOCKER_HUR_USERNAME`、`DOCKER_HUR_PASSWORD`、`HAR_DOCKER_HOST`、`HAR_NAMESPACE`、`IMAGE_TAG`。两仓库将沿用这些变量，各自推送 `taobot` 和 `taobot-tenant` 镜像，向部署传递 HAR 摘要；移除本轮未提交的 `package.env`/`tomllib` 方案，不更改业务或数据库。
+- 验证：两仓库 YAML 解析、CI 推送地址和版本信息检查、`git diff --check`；租户 GitLab 发布结果及 HAR 标签按实际作业核对。
+- 实际修改：两仓库 `container-image` 同步改用 `shell` Runner 和用户明确的五项 HAR 变量，分别构建各自镜像并将 HAR 摘要交给手动部署；`package` 与 `needs: [package]` 保持原状，未引入 `tomllib`/`package.env`。
+- 验证结果：两仓库 YAML 解析及 HAR 变量、仓库、摘要的静态检查通过；`git diff --check` 通过。原本地未提交方案因默认 `python` 无 `tomllib` 而验证中断，已废弃。
+- 状态：两仓库本地配置已同步并通过静态验证；普通版镜像未推送，租户版实际 GitLab Runner 与 HAR 发布尚待核对。
+
 ### 2026-11-24（同步修复媒体测试 Ruff 超长断言：配置已同步）
 
 - 仓库：`agentBot` 与 `taobot-tenant`。

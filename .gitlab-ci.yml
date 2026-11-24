@@ -76,11 +76,14 @@ package:
     - uv run --no-sync python tools/check_package.py dist-ci/*.whl
   artifacts:
     expire_in: 14 days
-    paths: [dist-ci/]
+    paths: [dist-ci/, Dockerfile, .dockerignore, pyproject.toml, uv.lock]
 
 container-image:
   stage: image
   tags: [shell]
+  variables:
+    # 镜像构建只使用 package 作业传递的构建上下文，不再 checkout 仓库。
+    GIT_STRATEGY: "none"
   needs: [package]
   rules:
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'

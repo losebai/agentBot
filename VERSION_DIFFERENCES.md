@@ -84,6 +84,18 @@
 
 ## 变更记录
 
+### 2026-11-24（补齐 HAR 主机默认配置：已完成）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 问题：镜像标签已改为自动提交短 SHA，但 HAR 主机仍依赖外部 `HAR_DOCKER_HOST` 变量；缺少该非敏感变量会在镜像构建前停止。
+- 计划：在两仓库顶层 CI 变量中明确设置 `HAR_DOCKER_HOST: "har.loserbai.cn"`；保留 `HAR_NAMESPACE` 默认值和账号密码的严格检查，不把凭据写入仓库。
+- 影响：镜像地址和 Docker 登录默认指向 `har.loserbai.cn/dispatch`；用户只需在 GitLab 中配置 HAR 用户名和密码。
+- 验证：两仓库 YAML 解析、HAR 地址静态检查、Bash 镜像地址展开检查、`git diff --check`；验证失败即停止并记录。
+- 实际结果：两仓库顶层 CI 变量增加 `HAR_DOCKER_HOST: "har.loserbai.cn"`；`HAR_NAMESPACE` 保持 `dispatch`，镜像标签使用 `CI_COMMIT_SHORT_SHA`。账号密码仍不写入仓库。
+- 验证结果：两仓库 YAML 解析、HAR 地址静态检查、Bash 镜像地址展开检查、`git diff --check` 均通过。
+- 未解决风险：真实 Runner 仍需配置 `DOCKER_HUR_USERNAME` 和 `DOCKER_HUR_PASSWORD` 两个受保护 CI/CD Secret；本地无法验证凭据有效性。
+- 状态：配置已同步，待提交并推送租户仓库。
+
 ### 2026-11-24（镜像标签改为自动使用提交短 SHA：已完成）
 
 - 仓库：`agentBot` 与 `taobot-tenant`。

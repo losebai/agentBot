@@ -84,6 +84,17 @@
 
 ## 变更记录
 
+### 2026-11-24（CI 仅按当前版本推送 HAR 镜像：本地验证通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant`，两仓库先登记再同步修改 CI。
+- 问题：`deploy-production` 在 Shell Runner 中执行 Alpine 的 `apk` 失败；用户要求不再执行生产部署，只构建当前版本号的镜像并推送 HAR。
+- 计划：删除生产部署作业、部署专用检查与镜像摘要交接；保留 Dockerfile 必需的 wheel 构建，由镜像作业读取包 artifact 中 `pyproject.toml` 的当前发行版本作为 HAR 标签并推送。保留受保护 `master` 自动构建和镜像作业不 checkout 源码的设置。
+- 影响：主仓库镜像标签为 `har.loserbai.cn/dispatch/taobot:0.7.0`，租户版独立使用自己的版本；流水线不再提供生产 SSH 部署作业。
+- 验证：分别解析两仓库 YAML、核对版本标签与 job 依赖、执行 `git diff --check`；不运行真实部署，实际 HAR 推送结果以 GitLab 作业为准。失败立即记录。
+- 实际结果：两仓库删除 `deploy-production`、`deployment-check` 和镜像摘要 artifact；镜像作业从 wheel 构建 artifact 的 `pyproject.toml` 读取版本，继续自动向 HAR 推送；`package` 保留 wheel 构建并只等待 Python 与前端检查。
+- 验证结果：两仓库 YAML 解析和 CI 依赖断言通过；Git Bash 实际执行镜像作业的版本提取命令，主仓库得到 `har.loserbai.cn/dispatch/taobot:0.7.0`，租户版得到 `har.loserbai.cn/dispatch/taobot-tenant:0.7.0.1`；`git diff --check` 通过。
+- 未解决风险：HAR 凭据及真实 Docker 构建/推送须由受保护 `master` 的 GitLab 作业验证；本地未触发生产部署。
+
 ### 2026-11-24（补齐 HAR 主机默认配置：已完成）
 
 - 仓库：`agentBot` 与 `taobot-tenant`。

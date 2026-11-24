@@ -1,4 +1,4 @@
-# taobot 仓库根目录流水线：检查通过后构建，生产部署需手动触发。
+# taobot 仓库根目录流水线：受保护 master 构建并推送当前版本镜像。
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -7,7 +7,7 @@ workflow:
       when: never
     - if: '$CI_COMMIT_BRANCH'
 
-stages: [check, package, image, deploy]
+stages: [check, package, image]
 
 default:
   interruptible: true
@@ -16,11 +16,8 @@ variables:
   UV_VERSION: "0.11.2"
   UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
   UV_LINK_MODE: "copy"
-  # 部署作业必须由能访问 192.168.1.5 的内网 Docker Runner 执行。
-  DEPLOY_RUNNER_TAG: "linux-lan"
   PYTHONUTF8: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
-  DOCKER_VERSION: "29.9.0"
   HAR_DOCKER_HOST: "har.loserbai.cn"
   HAR_NAMESPACE: "dispatch"
 
@@ -57,21 +54,10 @@ frontend-check:
     expire_in: 7 days
     paths: [src/static/]
 
-deployment-check:
-  stage: check
-  image: "docker:${DOCKER_VERSION}-cli"
-  script:
-    - apk add --no-cache bash shellcheck
-    - bash -n tools/ci/deploy-via-ssh.sh deploy/deploy.sh
-    - shellcheck tools/ci/deploy-via-ssh.sh deploy/deploy.sh
-    # 只解析模板，不读取服务器凭据，也不启动容器。
-    - export AGENTBOT_IMAGE=agentbot:ci AGENTBOT_RUNTIME_ENV_FILE="$CI_PROJECT_DIR/deploy/runtime.env.example"
-    - docker compose -f deploy/compose.yaml config --quiet
-
 package:
   extends: .python
   stage: package
-  needs: [python-check, frontend-check, deployment-check]
+  needs: [python-check, frontend-check]
   script:
     - uv build --out-dir dist-ci
     - uv run --no-sync python tools/check_package.py dist-ci/*.whl
@@ -89,36 +75,8 @@ container-image:
   rules:
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'
   script:
-    - export HAR_IMAGE="${HAR_DOCKER_HOST:?缺少 HAR_DOCKER_HOST}/${HAR_NAMESPACE:?缺少 HAR_NAMESPACE}/taobot:${CI_COMMIT_SHORT_SHA:?缺少 CI_COMMIT_SHORT_SHA}"
+    - IMAGE_TAG="$(sed -n -E 's/^version = "([^"]+)"$/\1/p' pyproject.toml)"
+    - export HAR_IMAGE="${HAR_DOCKER_HOST:?缺少 HAR_DOCKER_HOST}/${HAR_NAMESPACE:?缺少 HAR_NAMESPACE}/taobot:${IMAGE_TAG:?pyproject.toml 缺少当前版本号}"
     - printf '%s' "${DOCKER_HUR_PASSWORD:?缺少 DOCKER_HUR_PASSWORD}" | docker login "$HAR_DOCKER_HOST" -u "${DOCKER_HUR_USERNAME:?缺少 DOCKER_HUR_USERNAME}" --password-stdin
     - docker build --pull --build-arg "UV_VERSION=$UV_VERSION" --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" -t "$HAR_IMAGE" .
     - docker push "$HAR_IMAGE"
-    # 部署传递本次 HAR 推送后的不可变摘要，避免版本标签后续变化影响已部署版本。
-    - printf 'AGENTBOT_IMAGE=%s\n' "$(docker inspect --format='{{index .RepoDigests 0}}' "$HAR_IMAGE")" > image.env
-  artifacts:
-    expire_in: 14 days
-    reports:
-      dotenv: image.env
-
-deploy-production:
-  stage: deploy
-  image: alpine:3.22
-  tags: ["$DEPLOY_RUNNER_TAG"]
-  needs: [container-image]
-  interruptible: false
-  resource_group: agentbot-production
-  environment:
-    name: production
-    url: http://192.168.1.5:8080
-  variables:
-    DEPLOY_HOST: "192.168.1.5"
-    DEPLOY_PORT: "22"
-    DEPLOY_PATH: "/opt/agentbot"
-  rules:
-    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'
-      when: manual
-      allow_failure: false
-  before_script:
-    - apk add --no-cache bash openssh-client
-  script:
-    - bash tools/ci/deploy-via-ssh.sh

@@ -148,8 +148,7 @@ class GreetingService:
                 botId=bot_id, scene=scene, groupId=group_id, senderId=user_id,
                 senderName="主人" if group_id is None else None,
             ),
-            prompt=("请自然地向主人主动问候，简短表达关心并开启轻松对话。"
-                    if group_id is None else "请自然地在群里开启轻松对话，发送一条简短问候。"),
+            prompt=config.chat_greeting_prompt,
             systemPromptAppend=(
                 "这是配置的定时主动问候。请只发送一条自然、简短的"
                 f"{'群聊' if group_id is not None else '私聊'}问候，"

@@ -245,6 +245,10 @@ class PluginConfig(BaseModel):
     chat_greeting_owner_id: str | None = Field(
         default=None, pattern=r"^[1-9][0-9]{4,19}$",
     )
+    chat_greeting_prompt: str = Field(
+        default="请自然地向主人主动问候，简短表达关心并开启轻松对话。",
+        min_length=1, max_length=2000, repr=False,
+    )
     chat_greeting_groups: set[str] = Field(default_factory=set, repr=False)
     onebot_v11_access_token: SecretStr = Field(repr=False)
     # 旧凭据映射只保留迁移读取；新账号以完整连接记录绑定地址和密钥。
@@ -1114,5 +1118,6 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_greeting_frequency": "主动问候频率：关闭、低频(1小时)、中频(30分钟)或高频(10分钟)",
     "chat_greeting_bot_id": "主动问候发送机器人 QQ 号",
     "chat_greeting_owner_id": "主动问候主人 QQ 号",
+    "chat_greeting_prompt": "主动问候提示词",
     "chat_greeting_groups": "主动问候目标群列表",
 }

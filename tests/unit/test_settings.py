@@ -121,6 +121,7 @@ EXPECTED_RUNTIME_FIELDS = {
     "chat_greeting_frequency",
     "chat_greeting_bot_id",
     "chat_greeting_owner_id",
+    "chat_greeting_prompt",
     "chat_greeting_groups",
     "chat_timeout_seconds",
     "chat_max_input_chars",

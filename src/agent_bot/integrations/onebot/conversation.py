@@ -328,8 +328,28 @@ class ConversationHandler:
         event: GroupMessageEvent,
         message: Message,
     ) -> Message:
-        """原生 @ 均转成群名片或昵称，保留机器人称呼、其他正文与附件。"""
+        """机器人 @ 实时取群内称呼，其余 @ 从现有目录解析并保留附件。"""
 
+        if not any(segment.type == "at" for segment in message):
+            return message
+        bot_id = str(bot.self_id)
+        if any(
+            segment.type == "at" and str(segment.data.get("qq", "")).strip() == bot_id
+            for segment in message
+        ):
+            # 群成员目录只在成员变动时刷新，机器人改名后必须绕过目录及 OneBot 缓存。
+            current_bot = await bot.get_group_member_info(
+                group_id=event.group_id, user_id=int(bot_id), no_cache=True,
+            )
+            bot_name = render_semantic_mentions(
+                Message(MessageSegment.at(bot_id)), [current_bot],
+            ).extract_plain_text()
+            message = Message([
+                MessageSegment.text(bot_name)
+                if segment.type == "at" and str(segment.data.get("qq", "")).strip() == bot_id
+                else segment
+                for segment in message
+            ])
         if not any(segment.type == "at" for segment in message):
             return message
         members = await self._group_members_loader(bot, event.group_id)

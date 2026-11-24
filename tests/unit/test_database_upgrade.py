@@ -8,11 +8,16 @@ from pathlib import Path
 import pytest
 
 from agent_bot import __version__
-from agent_bot.database_upgrade import Migration, UpgradeError, upgrade_database
+from agent_bot.database_upgrade import Migration, UpgradeError, _version, upgrade_database
 from agent_bot.settings import DatabaseParams
 from agent_bot.sql_scripts import read_sql_file
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_four_part_release_follows_three_part_database_version():
+    """普通版共用的版本比较接受四段修订版且保持三段版本顺序。"""
+    assert _version("0.7.0.1") > _version("0.7.0") == _version("0.7.0.0")
 
 
 def resource(name: str) -> str:

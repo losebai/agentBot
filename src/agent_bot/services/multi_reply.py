@@ -1,4 +1,4 @@
-"""QQ 回复的 JSON 正文解码与严格分条协议，不改变模型工具调用协议。"""
+"""QQ 回复的 JSON 正文解码与非 JSON 单条投递，不改变模型工具调用协议。"""
 
 import json
 from typing import TYPE_CHECKING
@@ -47,13 +47,12 @@ def build_multi_reply_prompt(config: "RuntimeConfig") -> str:
 
 
 def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:
-    """空数组表示明确沉默；其他回复检查类型和条数，错误不得退回原文发送。"""
+    """空数组表示沉默；非 JSON 正文发送一条，合法 JSON 保持类型和条数校验。"""
     try:
         messages = json.loads(text)
-    except (ValueError, RecursionError) as error:
-        raise ChatAiProtocolError(
-            "多条回复必须是完整的 JSON 字符串数组", error_code="CHAT_MULTI_REPLY_INVALID",
-        ) from error
+    except (ValueError, RecursionError):
+        # 模型未按分条协议输出 JSON 时仍发送可见正文，统一经过内部标记清理和空值校验。
+        messages = [text]
     if messages == []:
         return ()
     if (isinstance(messages, list) and 1 <= len(messages) <= maximum

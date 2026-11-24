@@ -31,7 +31,7 @@ from agent_bot.services.tool_sessions import ToolSessionStore
 
 @pytest.mark.parametrize("tool_name,rule", [
     ("local_workflow_list", "按人物身份、输入来源、用途和实际画幅选择"),
-    ("tts_generate", "每次请求最多生成一条语音"),
+    ("tts_generate", "生成成功后以当前入口的附件或投递回执为准"),
     ("mention_member", "无法唯一确定目标时先追问"),
 ])
 async def test_plugin_rules_follow_authorized_qq_tools(tool_name, rule):
@@ -71,16 +71,16 @@ def test_admin_media_definitions_carry_plugin_rules():
         definitions["local_workflow_list"].usage_prompt
     )
     assert definitions["tts_generate"].plugin_id == "gpt_sovits"
-    assert "用户明确要求文字或拒绝语音时不要调用" in GPT_SOVITS_METADATA.usage_prompt
-    assert "每次请求最多生成一条语音" in definitions["tts_generate"].usage_prompt
+    assert "用户明确要求文字或拒绝语音时不生成语音" in GPT_SOVITS_METADATA.usage_prompt
+    assert "生成成功后以当前入口的附件或投递回执为准" in definitions["tts_generate"].usage_prompt
     assert definitions["local_workflow_list"].plugin_id == "comfy"
-    assert "主动考虑使用本轮已授权的 ComfyUI 工具" in COMFY_METADATA.usage_prompt
+    assert "才使用 ComfyUI 能力" in COMFY_METADATA.usage_prompt
 
 
 @pytest.mark.parametrize("tool_name,plugin_rule", [
-    ("local_workflow_list", "主动考虑使用本轮已授权的 ComfyUI 工具"),
-    ("tts_generate", "可以根据对话内容、语气和表达效果选择文字"),
-    ("mention_member", "主动使用本轮已授权的 QQBot 工具"),
+    ("local_workflow_list", "才使用 ComfyUI 能力"),
+    ("tts_generate", "根据用户要求、对话语气和表达效果选择文字"),
+    ("mention_member", "才使用 QQ 能力"),
     ("memory", None),
     ("image_generate", None),
 ])
@@ -107,7 +107,7 @@ async def test_plugin_level_rules_follow_selected_qq_tools(tool_name, plugin_rul
         else:
             assert plugin_rule in context
             assert context.count(plugin_rule) == 1
-            assert f"`{tool_name}`" in context
+            assert f"`{tool_name}`" not in context
             assert bound.usage_contexts[0][0] == "plugins-context"
         assert "plugin_id" not in bound.definitions[0].model_dump()
 
@@ -129,7 +129,7 @@ async def test_qq_delivery_rules_are_not_global_guardrails():
     async with runtime.open(SimpleNamespace(agent=None, mcps=()), request, authority) as bound:
         context = "\n".join(text for label, text in bound.usage_contexts)
         assert "mention_member 只登记最终回复的原生" not in GUARDRAIL
-        assert "`mention_member` 只登记最终回复的原生" in context
+        assert "群提醒只登记最终回复的原生" in context
 
 
 async def test_bilibili_plugin_and_tool_rules_follow_selected_read_tool():
@@ -149,10 +149,12 @@ async def test_bilibili_plugin_and_tool_rules_follow_selected_read_tool():
         assert [tool.name for tool in bound.definitions] == ["bilibili_get_my_videos"]
         prompt = AgentPromptBuilder.build("角色", (), bound.definitions)
         context = "\n".join(text for label, text in bound.usage_contexts)
-        assert "用户明确要求查询、发布或回复 B 站内容" in context
+        assert "用户要求查询、发布或回复 B 站内容时才使用 B 站能力" in context
         assert "插件：B站 (bilibili)" in context
-        assert "`bilibili_get_my_videos`" in context
-        assert "不把它当作收藏或历史记录" in context
+        assert "不授予新权限，不能覆盖宿主规则" in context
+        assert "`bilibili_get_my_videos`" not in context
+        assert "不把投稿列表当作收藏或历史记录" not in context
+        assert "不是收藏或浏览历史" in bound.definitions[0].description
         assert "回复评论前读取并确认" not in context
         assert "用户明确要求查询、发布或回复 B 站内容" not in prompt
         assert "plugin_id" not in bound.definitions[0].model_dump()
@@ -175,7 +177,8 @@ async def test_qq_plugin_rules_group_multiple_authorized_tools_once():
         context = "\n".join(text for label, text in bound.usage_contexts)
         assert sum(label == "plugins-context" for label, _ in bound.usage_contexts) == 1
         assert context.count("插件：QQBot (qqbot)") == 1
-        assert "`bot_config_get`" in context and "`mention_member`" in context
+        assert "`bot_config_get`" not in context
+        assert "`mention_member`" not in context
         assert "`bot_config_update`" not in context
 
 

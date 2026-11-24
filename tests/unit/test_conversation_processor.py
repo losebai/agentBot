@@ -432,16 +432,28 @@ async def test_multi_reply_preserves_model_boundaries_and_mentions_first_only(
 
 
 @pytest.mark.asyncio
-async def test_multi_reply_invalid_json_never_reaches_onebot(
-    monkeypatch, chat_plugin, multi_reply_session,
+@pytest.mark.parametrize("answer", ["你好呀", '["残缺"'])
+async def test_multi_reply_non_json_reaches_onebot_once(
+    monkeypatch, chat_plugin, multi_reply_session, answer,
 ):
-    """未遵守协议的正文直接失败，不把原始模型包装发到 QQ。"""
+    """模型返回非 JSON 正文时只向 QQ 投递一条，不再触发分条协议错误。"""
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", True)
     monkeypatch.setattr(
-        chat_plugin.chat_service, "generate_queued", AsyncMock(return_value='["残缺"'),
+        chat_plugin.chat_service, "generate_queued", AsyncMock(return_value=answer),
     )
-    with pytest.raises(ChatAiProtocolError, match="多条回复"):
-        await chat_plugin._ConversationProcessor().generate(queued_job())
+    bot = onebot_mock()
+    monkeypatch.setattr(chat_plugin, "_queued_bot", lambda _: bot)
+    processor = chat_plugin._ConversationProcessor()
+    job = queued_job()
+    result = await processor.generate(job)
+
+    assert result.multi_reply
+    assert result.delivery_parts == (answer,)
+    assert result.reply.text == answer
+    assert await processor.delivery_count(job, result) == 1
+    await processor.deliver_part(job, result, 0)
+    assert bot.call_api.await_count == 1
+    assert bot.call_api.await_args.kwargs["message"].extract_plain_text() == answer
 
 
 @pytest.mark.asyncio

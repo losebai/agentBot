@@ -39,8 +39,9 @@ async def test_linked_mcp_tools_are_available_without_individual_agent_selection
                 if label == "builtin-tools-context"
             ]
             assert len(builtin_contexts) == 1
-            assert "## 内置工具使用规则" in builtin_contexts[0]
-            assert "`read_url`" in builtin_contexts[0]
+            assert "## 工具使用原则" in builtin_contexts[0]
+            assert "调用前确认目标、范围和必要参数" in builtin_contexts[0]
+            assert "`read_url`" not in builtin_contexts[0]
             assert all(label != "plugins-context" for label, _ in bound.usage_contexts)
             tools = LangChainTools(bound)
             assert set(tools.by_name) == {*names, "read_url"}
@@ -72,6 +73,23 @@ async def test_mcp_whitelist_and_explicit_request_still_limit_available_tools(re
         assert "tools/call" not in state["calls"]
         if requested == ():
             assert state["calls"] == []
+
+
+async def test_mcp_without_usage_prompt_does_not_add_empty_context() -> None:
+    """MCP 没有原生或宿主指导时不注入空的 system context。"""
+    async with peer() as (url, _state):
+        snapshot = SimpleNamespace(
+            agent=SimpleNamespace(tools=()),
+            mcps=(server(url, usage_prompt=""),), search_mcp=None,
+        )
+        request = AgentRequest(prompt="查询资料", session_id="s", request_id="r")
+        authority = ExecutionAuthority(
+            entry="admin", allowed_tools=("lookup",), allowed_mcp_services=("docs",),
+        )
+        async with ToolRuntime(McpConnector(McpCredentials())).open(
+            snapshot, request, authority,
+        ) as bound:
+            assert all(label != "mcp-context" for label, _ in bound.usage_contexts)
 
 
 async def test_unapproved_mcp_service_is_rejected_before_connecting() -> None:

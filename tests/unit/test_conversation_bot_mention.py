@@ -56,7 +56,12 @@ async def test_bare_bot_mention_queues_actual_member_name(
     event = _group_event(Message([
         MessageSegment.at(90001), MessageSegment.text(" \t "),
     ]))
-    bot = SimpleNamespace(self_id="90001")
+    bot = SimpleNamespace(
+        self_id="90001",
+        get_group_member_info=AsyncMock(return_value={
+            "user_id": 90001, "card": card, "nickname": nickname,
+        }),
+    )
     if adapter_preprocessed:
         _check_at_me(bot, event)
     matcher = Mock(send=AsyncMock(), finish=AsyncMock(side_effect=FinishedException))
@@ -70,25 +75,35 @@ async def test_bare_bot_mention_queues_actual_member_name(
     assert len(jobs) == 1
     assert jobs[0].args[0].prompt == expected
     assert jobs[0].args[0].mention_target_id is None
+    bot.get_group_member_info.assert_awaited_once_with(
+        group_id=20001, user_id=90001, no_cache=True,
+    )
     reply_model.assert_not_awaited()
     matcher.send.assert_not_awaited()
 
 
-async def test_bare_bot_mention_refreshes_missing_member_name(
+async def test_bare_bot_mention_ignores_stale_member_name(
     chat_plugin, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """旧目录没有机器人时，使用已有的一次刷新得到其真实名称。"""
+    """持久化目录仍是旧名称时，机器人 @ 只使用实时成员资料。"""
 
-    monkeypatch.setattr(chat_plugin, "_load_group_members", AsyncMock(return_value=[]))
+    load_members = AsyncMock(return_value=[
+        {"user_id": 90001, "card": "其他名字", "nickname": "旧昵称"},
+    ])
+    monkeypatch.setattr(chat_plugin, "_load_group_members", load_members)
+    refresh_members = AsyncMock()
     monkeypatch.setattr(
-        chat_plugin, "_refresh_group_members", AsyncMock(return_value=[
-            {"user_id": 90001, "card": "最新群名片", "nickname": "QQ桃桃"},
-        ]),
+        chat_plugin, "_refresh_group_members", refresh_members,
     )
     reply_model = AsyncMock(return_value="不应调用校验回复")
     monkeypatch.setattr(chat_plugin.chat_service, "generate_reply_queued", reply_model)
     event = _group_event(Message(MessageSegment.at(90001)))
-    bot = SimpleNamespace(self_id="90001")
+    bot = SimpleNamespace(
+        self_id="90001",
+        get_group_member_info=AsyncMock(return_value={
+            "user_id": 90001, "card": "最新群名片", "nickname": "QQ桃桃",
+        }),
+    )
     _check_at_me(bot, event)
     matcher = Mock(send=AsyncMock(), finish=AsyncMock(side_effect=FinishedException))
 
@@ -100,6 +115,11 @@ async def test_bare_bot_mention_refreshes_missing_member_name(
     jobs = chat_plugin.conversation_queue.enqueue.await_args_list
     assert len(jobs) == 1
     assert jobs[0].args[0].prompt == "最新群名片"
+    bot.get_group_member_info.assert_awaited_once_with(
+        group_id=20001, user_id=90001, no_cache=True,
+    )
+    load_members.assert_not_awaited()
+    refresh_members.assert_not_awaited()
     reply_model.assert_not_awaited()
 
 
@@ -128,7 +148,12 @@ async def test_bot_mention_with_text_preserves_name_in_chat_queue(
     monkeypatch.setattr(chat_plugin._conversation_handler, "_recent_context_provider",
                         AsyncMock(return_value=None))
     event = _group_event(message)
-    bot = SimpleNamespace(self_id="90001")
+    bot = SimpleNamespace(
+        self_id="90001",
+        get_group_member_info=AsyncMock(return_value={
+            "user_id": 90001, "card": "桃桃", "nickname": "QQ桃桃",
+        }),
+    )
     if adapter_preprocessed:
         event.to_me = False
         _check_at_me(bot, event)
@@ -157,7 +182,12 @@ async def test_bot_mention_restoration_preserves_attachments(chat_plugin, monkey
     event = _group_event(Message([
         MessageSegment.at(90001), MessageSegment.text(" 看看这张图"), image,
     ]))
-    bot = SimpleNamespace(self_id="90001")
+    bot = SimpleNamespace(
+        self_id="90001",
+        get_group_member_info=AsyncMock(return_value={
+            "user_id": 90001, "card": "桃桃", "nickname": "QQ桃桃",
+        }),
+    )
     _check_at_me(bot, event)
     handler = chat_plugin._conversation_handler
     message = await handler._render_group_mentions(

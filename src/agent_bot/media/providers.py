@@ -157,7 +157,7 @@ class MediaProvider:
         ),))
 
     async def _generate_moss(self, request, resolved, credential):
-        """调用 MOSS URL 文生图接口，下载经过公网地址校验的唯一图片。"""
+        """调用 MOSS URL 文生图接口并显式关闭水印，下载经公网校验的唯一图片。"""
         model = resolved.model
         headers = {"Accept": "application/json"}
         if resolved.provider.user_agent:
@@ -169,6 +169,7 @@ class MediaProvider:
             "prompt": request.prompt,
             "n": 1,
             "response_format": "url",
+            "output_watermark": {"enabled": False},
         }
         value = await self.transport.read_json(
             resolved.provider.base_url + "/images/generations",

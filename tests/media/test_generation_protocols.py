@@ -234,7 +234,7 @@ async def test_moss_single_speaker_sends_current_text_and_voice_id():
 
 
 async def test_moss_image_downloads_one_public_png_without_forwarding_credential():
-    """MOSS 返回的单张 URL 走独立公开下载连接，不能把密钥发送给图片域名。"""
+    """MOSS 生图显式关闭水印，单张 URL 下载不向图片域名转发密钥。"""
     from agent_bot.media.providers import MediaProvider
 
     sent = []
@@ -261,7 +261,8 @@ async def test_moss_image_downloads_one_public_png_without_forwarding_credential
         )
         assert base64.b64decode(result.items[0].data) == image
         assert sent == [{"model": "Qwen/X", "prompt": "画一只猫", "n": 1,
-                         "response_format": "url"}, "download"]
+                         "response_format": "url",
+                         "output_watermark": {"enabled": False}}, "download"]
     finally:
         await provider.aclose()
         await asset.aclose()

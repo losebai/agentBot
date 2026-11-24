@@ -20,6 +20,7 @@ def make_config(**overrides: object) -> SimpleNamespace:
         "chat_greeting_frequency": "low",
         "chat_greeting_bot_id": SecretStr("90001"),
         "chat_greeting_owner_id": "10001",
+        "chat_greeting_prompt": "请用轻松语气问候主人。",
         "chat_greeting_groups": set(),
         "chat_group_shared_session": False,
         "chat_active_actions_paused": False,
@@ -207,6 +208,7 @@ async def test_job_is_private_tool_free_and_bounded() -> None:
     assert job.chat_tools == ()
     assert job.auto_speak_max_reply_chars == 300
     assert job.chat_context.scene == "private"
+    assert job.prompt == "请用轻松语气问候主人。"
 
 
 async def test_multiple_groups_and_private_target_keep_separate_due_times() -> None:

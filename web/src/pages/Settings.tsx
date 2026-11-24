@@ -310,7 +310,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         </ChoiceSelect>
           : kind === 'boolean' ? <Switch id={id} disabled={readOnly} checked={value === true} onChange={change} />
           : kind === 'secret' ? <Input.Password id={id} disabled={readOnly} value={String(value)} placeholder={field.secret_is_set ? readOnly ? '已设置' : '已设置 · 留空保持原值' : '未设置'} autoComplete="new-password" onChange={event => change(event.target.value)} />
-          : kind === 'json' || ['chat_system_prompt', 'chat_auto_speak_llm_prompt', 'chat_auto_speak_laya_prompt', 'chat_auto_speak_prompt', 'chat_multi_reply_prompt', 'chat_sticker_vision_prompt'].includes(field.name) || (kind === 'string' && String(value).length > 160) ? <Input.TextArea id={id} disabled={readOnly} value={String(value)} autoSize={{ minRows: 2, maxRows: 8 }} onChange={event => change(event.target.value)} />
+          : kind === 'json' || ['chat_system_prompt', 'chat_auto_speak_llm_prompt', 'chat_auto_speak_laya_prompt', 'chat_auto_speak_prompt', 'chat_greeting_prompt', 'chat_multi_reply_prompt', 'chat_sticker_vision_prompt'].includes(field.name) || (kind === 'string' && String(value).length > 160) ? <Input.TextArea id={id} disabled={readOnly} value={String(value)} autoSize={{ minRows: 2, maxRows: 8 }} onChange={event => change(event.target.value)} />
           : <Input id={id} disabled={readOnly} type={kind === 'number' ? 'number' : 'text'}
           min={field.name === 'chat_llm_context_max_chars' ? 0.001
             : field.name === 'chat_llm_context_compression_threshold_percent' ? 0 : undefined}
@@ -342,6 +342,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_greeting_frequency' && <small>启用后按频率向主人 QQ 和目标群发送问候；发送机器人离线时保留本轮，恢复在线后继续调度。</small>}
         {field.name === 'chat_greeting_bot_id' && <small>填写实际在线的发送机器人 QQ 号；问候复用普通会话队列和当前角色配置。</small>}
         {field.name === 'chat_greeting_owner_id' && <small>填写接收私聊问候的主人 QQ 号；也可以只填写下方目标群。</small>}
+        {field.name === 'chat_greeting_prompt' && <small>问候任务会把此提示词交给当前 Agent；系统仍会限制为一条简短问候，不暴露定时任务和内部配置。</small>}
         {field.name === 'chat_greeting_groups' && <small>每行填写一个 QQ 群号，最多 20 个；可与主人私聊同时启用，留空则不向群发送。</small>}
         {field.name === 'onebot_v11_access_token' && <small>{readOnly
           ? '当前字段由启动环境覆盖或缺少启动文件，请检查启动配置；与 NapCat Token 保持一致。'

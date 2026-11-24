@@ -1,4 +1,4 @@
-"""验证 QQ 多条回复的严格协议及受信任提示词。"""
+"""验证 QQ 多条回复的 JSON 分条、非 JSON 单条投递及受信任提示词。"""
 
 import pytest
 from pydantic import ValidationError
@@ -98,12 +98,33 @@ def test_disabled_multi_reply_decodes_message_json_only(text, expected):
 
 
 @pytest.mark.parametrize("text", [
-    '普通正文', '```json\n["正文"]\n```', '{}', '[null]', '[1]',
-    '[true]', '["有效", "   "]', '["一", "二", "三", "四"]', '["未完成"',
+    '{}', '[null]', '[1]', '[true]', '["有效", "   "]', '["一", "二", "三", "四"]',
     '{"消息内容":"正文"}',
 ])
-def test_invalid_multi_reply_is_rejected_without_fallback(text):
-    """格式错误必须拒绝，不能把包装内容投递或擅自改写。"""
+def test_valid_json_with_invalid_multi_reply_schema_is_rejected(text):
+    """已解析的 JSON 仍须符合字符串数组协议，不能投递非消息结构。"""
+    from agent_bot.services.multi_reply import parse_multi_reply
+
+    with pytest.raises(ChatAiProtocolError, match="多条回复"):
+        parse_multi_reply(text, 3)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("普通正文", "普通正文"),
+    ('["未完成"', '["未完成"'),
+    ('```json\n["正文"]\n```', '```json\n["正文"]\n```'),
+    ("[AT 3616076808] 你好", "你好"),
+])
+def test_non_json_multi_reply_sends_one_cleaned_message(text, expected):
+    """非 JSON 回复复用内部标记清理，保持一条消息且不抛协议错误。"""
+    from agent_bot.services.multi_reply import parse_multi_reply
+
+    assert parse_multi_reply(text, 3) == (expected,)
+
+
+@pytest.mark.parametrize("text", ["", "   ", "[AT 3616076808]"])
+def test_non_json_multi_reply_without_visible_text_is_rejected(text):
+    """空正文和只有内部标记的正文不能当作成功投递。"""
     from agent_bot.services.multi_reply import parse_multi_reply
 
     with pytest.raises(ChatAiProtocolError, match="多条回复"):

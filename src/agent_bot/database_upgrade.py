@@ -138,12 +138,13 @@ def read_sql_resource(name: str) -> str:
 
 
 def _version(value: str) -> tuple[int, ...]:
-    """按数值比较三段稳定版本，拒绝无法确定顺序的版本标记。"""
+    """按数值比较三段或四段稳定版本，缺省修订段按零比较。"""
     if not isinstance(value, str) or not re.fullmatch(
-        r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", value
+        r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?", value
     ):
         raise UpgradeError("数据库版本标记无效，停止启动以避免错误升级。")
-    return tuple(map(int, value.split(".")))
+    parts = tuple(map(int, value.split(".")))
+    return parts if len(parts) == 4 else (*parts, 0)
 
 
 def _validate_retired_history(

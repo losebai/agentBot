@@ -63,6 +63,7 @@ SENSITIVE_SETTING_NAMES = SECRET_SETTING_NAMES | frozenset(
         "chat_auto_speak_laya_prompt",
         "chat_auto_speak_llm_prompt",
         "chat_auto_speak_groups",
+        "chat_greeting_prompt",
         "chat_greeting_groups",
         "chat_allowed_groups",
         "chat_allowed_users",

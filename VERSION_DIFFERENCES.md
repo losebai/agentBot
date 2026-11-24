@@ -84,6 +84,18 @@
 
 ## 变更记录
 
+### 2026-11-24（镜像标签改为自动使用提交短 SHA：已完成）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 问题：`container-image` 使用 `${IMAGE_TAG:?缺少 IMAGE_TAG}`，GitLab 项目未配置该变量时在登录 HAR 前退出；镜像尚未构建或推送。
+- 计划：将镜像标签改为 GitLab 预定义的 `${CI_COMMIT_SHORT_SHA}`，不再要求手工配置 `IMAGE_TAG`；保留 `HAR_DOCKER_HOST`、账号密码和 `HAR_NAMESPACE` 的严格检查，不改变受保护 `master` 规则。
+- 影响：每个提交自动使用唯一的短 SHA 标签，例如 `har.loserbai.cn/dispatch/taobot-tenant:abc12345`；部署仍接收推送后的不可变摘要。
+- 验证：两仓库 YAML 解析、镜像标签变量静态检查、Bash 标签展开检查、`git diff --check`；验证失败即停止并记录。
+- 实际结果：两仓库 `container-image` 使用 GitLab 预定义的 `CI_COMMIT_SHORT_SHA` 生成镜像标签，移除对手工 `IMAGE_TAG` 的依赖；HAR 主机、命名空间和凭据仍严格检查。
+- 验证结果：两仓库 YAML 解析、镜像标签变量静态检查、Bash 标签展开检查、`git diff --check` 均通过。
+- 未解决风险：真实 Runner 仍需验证 HAR 凭据和主机变量是否已配置；这些变量不能安全写入仓库。
+- 状态：配置已同步，待提交并推送租户仓库。
+
 ### 2026-11-24（镜像作业使用干净 artifact 上下文，跳过 Runner checkout：已完成）
 
 - 仓库：`agentBot` 与 `taobot-tenant`。

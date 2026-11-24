@@ -88,7 +88,7 @@ container-image:
   rules:
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'
   script:
-    - export HAR_IMAGE="${HAR_DOCKER_HOST:?缺少 HAR_DOCKER_HOST}/${HAR_NAMESPACE:?缺少 HAR_NAMESPACE}/taobot:${IMAGE_TAG:?缺少 IMAGE_TAG}"
+    - export HAR_IMAGE="${HAR_DOCKER_HOST:?缺少 HAR_DOCKER_HOST}/${HAR_NAMESPACE:?缺少 HAR_NAMESPACE}/taobot:${CI_COMMIT_SHORT_SHA:?缺少 CI_COMMIT_SHORT_SHA}"
     - printf '%s' "${DOCKER_HUR_PASSWORD:?缺少 DOCKER_HUR_PASSWORD}" | docker login "$HAR_DOCKER_HOST" -u "${DOCKER_HUR_USERNAME:?缺少 DOCKER_HUR_USERNAME}" --password-stdin
     - docker build --pull --build-arg "UV_VERSION=$UV_VERSION" --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" -t "$HAR_IMAGE" .
     - docker push "$HAR_IMAGE"

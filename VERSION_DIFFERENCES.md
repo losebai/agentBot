@@ -94,7 +94,7 @@
 - 实际结果：两仓库 `.gitlab-ci.yml` 顶层变量均增加 `HAR_NAMESPACE: "dispatch"`；`container-image` 仍使用严格变量展开、受保护 `master` 规则和现有 HAR 登录/推送流程。
 - 验证结果：两仓库 YAML 解析、HAR 变量和镜像地址静态检查、`git diff --check` 均通过。
 - 未解决风险：GitLab 项目仍需确认 `DOCKER_HUR_USERNAME`、`DOCKER_HUR_PASSWORD`、`HAR_DOCKER_HOST`、`IMAGE_TAG` 已配置且 `master` 已标记为受保护；本地无法替代真实 Runner/HAR 推送验证。
-- 状态：配置已同步；租户仓库待提交并推送，主仓库待按现有工作区安排提交。
+- 状态：配置已同步；租户仓库已提交并推送到 `lab/master`（`8c1dd54`），主仓库已本地提交（`90a7bd8`）但未推送；主仓库原有暂存 SQL 保持原状态。
 
 ### 2026-11-24（同步 CI 镜像发布目标为 HAR：本地配置验证通过）
 

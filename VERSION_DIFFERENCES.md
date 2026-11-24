@@ -84,6 +84,18 @@
 
 ## 变更记录
 
+### 2026-11-24（补齐 HAR 命名空间默认配置：已完成）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 问题：受保护 `master` 的 `container-image` 作业在展开 `${HAR_NAMESPACE:?缺少 HAR_NAMESPACE}` 时因 GitLab 未提供该变量而失败，未执行 HAR 登录、构建和推送；`image.env` 未生成属于该失败的后果。
+- 计划：在两仓库 `.gitlab-ci.yml` 顶层变量中明确设置 HAR 命名空间 `dispatch`，保留缺失变量的严格报错；不改变镜像名、凭据变量、受保护分支规则或测试跳过策略。
+- 影响：两仓库镜像作业能够形成 `har.loserbai.cn/dispatch/<镜像名>:<IMAGE_TAG>` 地址；不修改应用代码和部署脚本。
+- 验证：两仓库 YAML 解析、HAR 变量和镜像地址静态检查、`git diff --check`；验证失败即停止并记录。
+- 实际结果：两仓库 `.gitlab-ci.yml` 顶层变量均增加 `HAR_NAMESPACE: "dispatch"`；`container-image` 仍使用严格变量展开、受保护 `master` 规则和现有 HAR 登录/推送流程。
+- 验证结果：两仓库 YAML 解析、HAR 变量和镜像地址静态检查、`git diff --check` 均通过。
+- 未解决风险：GitLab 项目仍需确认 `DOCKER_HUR_USERNAME`、`DOCKER_HUR_PASSWORD`、`HAR_DOCKER_HOST`、`IMAGE_TAG` 已配置且 `master` 已标记为受保护；本地无法替代真实 Runner/HAR 推送验证。
+- 状态：配置已同步；租户仓库待提交并推送，主仓库待按现有工作区安排提交。
+
 ### 2026-11-24（同步 CI 镜像发布目标为 HAR：本地配置验证通过）
 
 - 仓库：`agentBot` 与 `taobot-tenant`。

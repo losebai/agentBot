@@ -21,6 +21,7 @@ variables:
   PYTHONUTF8: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   DOCKER_VERSION: "29.9.0"
+  HAR_NAMESPACE: "dispatch"
 
 .python:
   image: python:3.12-slim-bookworm

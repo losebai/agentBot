@@ -94,7 +94,7 @@
 - 实际结果：两仓库顶层 CI 变量增加 `HAR_DOCKER_HOST: "har.loserbai.cn"`；`HAR_NAMESPACE` 保持 `dispatch`，镜像标签使用 `CI_COMMIT_SHORT_SHA`。账号密码仍不写入仓库。
 - 验证结果：两仓库 YAML 解析、HAR 地址静态检查、Bash 镜像地址展开检查、`git diff --check` 均通过。
 - 未解决风险：真实 Runner 仍需配置 `DOCKER_HUR_USERNAME` 和 `DOCKER_HUR_PASSWORD` 两个受保护 CI/CD Secret；本地无法验证凭据有效性。
-- 状态：配置已同步，待提交并推送租户仓库。
+- 状态：租户仓库已提交并推送到 `lab/master`（`e566e26`），主仓库已本地提交（`29ea796`）；主仓库原有暂存 SQL 保持原状态。
 
 ### 2026-11-24（镜像标签改为自动使用提交短 SHA：已完成）
 

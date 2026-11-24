@@ -96,7 +96,8 @@ async def test_named_agent_binds_audio_model_and_owned_attachment(
         assert resolved.provider.protocol == protocol
         assert chat.models == [text.id, text.id]
         assert result.attachments[0].mime_type == "audio/pcm"
-        assert (await service.records.get_run(result.execution_id)).attachments == result.attachments
+        stored_attachments = (await service.records.get_run(result.execution_id)).attachments
+        assert stored_attachments == result.attachments
     finally:
         await resources.aclose()
 

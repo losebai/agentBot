@@ -84,6 +84,16 @@
 
 ## 变更记录
 
+### 2026-11-24（同步修复媒体测试 Ruff 超长断言：配置已同步）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：租户仓库修复 `python-check` 报出的六处 Ruff 错误；主仓库仅同步修复同样存在于 `tests/media/test_agent_media_models.py` 的超长断言，其余五处位于主仓库不存在或未报错的位置。
+- 影响：媒体模型测试格式及租户版 CI Ruff 结果；不改变测试断言或应用行为。
+- 验证：两仓库定向 Ruff，租户仓库执行 CI 同款 `ruff check .`，两仓库执行 `git diff --check`。
+- 实际结果：主仓库媒体模型测试将原超长断言拆为读取附件与断言两行；租户仓库同一处与其余五处 Ruff 报错均已修正，未改变业务逻辑或测试语义。
+- 验证结果：主仓库 `uv run --no-sync ruff check tests/media/test_agent_media_models.py` 通过；租户仓库 `uv run --no-sync ruff check .` 通过；两仓库 `git diff --check` 通过。未运行 pytest。
+- 状态：两仓库对应代码已同步并通过本地静态检查；GitLab Runner 尚未验证本次提交的构建与镜像推送。
+
 ### 2026-11-24（同步受保护 master 镜像 CI 与跳过测试：配置已同步）
 
 - 仓库：`agentBot` 与 `taobot-tenant`。

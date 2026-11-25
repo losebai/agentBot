@@ -837,6 +837,13 @@ def upgrade_database(
                             item.name == "mcp-usage-prompt-v1"
                             and old["target_version"] == item.version
                             and old["status"] in {"applied", "failed"}
+                        ) and not (
+                            # 缓冲迁移仅重归档版本；相同 SQL 的已完成流水保留原凭证。
+                            item.name == "memory-buffer-v1"
+                            and item.version == "0.7.1"
+                            and old["target_version"] == "0.7.0"
+                            and old["checksum"] == checksum
+                            and old["status"] == "applied"
                         ):
                             raise UpgradeError(
                                 f"已登记迁移校验和或版本变化：{item.name}；请恢复匹配发布资源。"

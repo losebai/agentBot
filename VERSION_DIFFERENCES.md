@@ -85,6 +85,19 @@
 
 ## 变更记录
 
+### 2026-11-25（记忆缓冲迁移版本重归档导致启动失败：已同步，定向验收通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；先同步登记，再修改升级器的历史流水校验及直接回归测试。
+- 已确认原因：主仓实际 MySQL 的 `memory-buffer-v1` 为 `0.7.0 / applied`，数据库、源码和已安装资源的 SHA256 均为 `35a4c7d485391be2403ee5e024cbb0bd73a7d60c612a36e5748041db747bb44a`；当前清单归入 `0.7.1`，仅目标版本不同触发启动拒绝。诊断使用只读事务，未修改真实库。
+- 计划范围：仅接受 `memory-buffer-v1` 从主仓 `0.7.0`、租户仓 `0.7.0.1` 归档到 `0.7.1` 的已完成记录，要求原校验和与当前 SQL 完全一致；保留原流水，不重跑 SQL、不重写版本，不放宽其他迁移或失败状态。同步修正两仓 `UPGRADE-0.7.1.md`。
+- 影响：开发期已执行相同缓冲表迁移的旧库可继续正常升级；不修改 SQL、表结构、业务数据或发布版本。已核对主仓 `taobot` 为 editable 安装：包入口在 `.venv`，升级模块直接加载当前 `src/agent_bot/database_upgrade.py`，无需重装。
+- 验证：前台运行两仓隔离 SQLite 与 MySQL 协议替身的旧版本记录、校验和变化、未完成状态、未知版本及重复启动测试，保留原有新建缓冲表升级用例；执行定向 Ruff、差异检查和本地安装入口核对，不启动 QQ 或调用真实模型。
+- 实际修改：两仓升级器各增加一处针对已完成旧流水的精确兼容条件；升级说明和 SQLite/MySQL 回归用例已同步，验证结果见下。
+- 首轮静态检查：主仓定向 Ruff 通过；租户测试新增行触发 Ruff `E501`（104 字符，限制 100），已定位为校验和表达式过长，后续拆行修正。两仓本次文件差异空白检查通过。
+- 首轮测试：两仓执行 `PYTHONPATH=src;tests` 下的 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_database_upgrade.py -k memory_buffer --disable-socket --allow-hosts=127.0.0.1,::1`；主仓 **16 passed、29 deselected（37.18 秒）**，租户 **3 passed、1 failed（22.88 秒）**。租户新增夹具漏加载独立的 `v0.5.9.sql` 版本元数据片段，报 `no such table: agent_bot_schema_version`；补齐夹具实际元数据后重跑租户新增用例，已有三项缓冲表迁移测试通过且不受修改影响。
+- 最终验证：租户补齐实际元数据片段后执行 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_database_upgrade.py -k rearchived --disable-socket --allow-hosts=127.0.0.1,::1`，**12 passed、27 deselected（25.98 秒）**；加上首轮未受修改影响的三项，租户共 **15 项**通过，主仓 **16 项**通过。两仓 `uv run --no-sync ruff check src/agent_bot/database_upgrade.py tests/unit/test_database_upgrade.py` 均通过；MySQL 替身确认只更新总版本、不执行 DDL、不改旧流水，SQLite 确认数据和原始记录保留、再次启动无新增迁移。
+- 入口与边界：`uv run --no-sync agent-bot --help` 成功，已确认当前命令通过 editable 映射加载修复后的升级模块。**两仓同步并完成本项定向验收**；未修改真实数据库、未启动 QQ/模型或完整服务，未提交、构建发布包或部署。先前发布包验收等范围外问题仍按原记录保留。
+
 ### 2026-11-25（兼容连续多个 JSON 并逐条发送：已同步）
 
 - 仓库：`agentBot`、`taobot-tenant`；先同步登记，再修改多条回复解析及直接测试。

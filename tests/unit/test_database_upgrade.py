@@ -1,10 +1,12 @@
 """启动升级使用独立临时库验证版本、事务、重入和数据保留。"""
 
+import hashlib
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,6 +15,7 @@ from agent_bot.database_upgrade import (
     MIGRATIONS,
     Migration,
     UpgradeError,
+    _expected,
     _version,
     upgrade_database,
 )
@@ -632,3 +635,104 @@ def test_memory_buffer_upgrade_preserves_data_and_matches_fresh_schema(
             upgraded.execute(insert, ("scope-a", "ttl", None, "event", None))
         with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
             upgraded.execute(insert, ("scope-a", "ttl", None, "other", "2026-11-24"))
+
+
+@pytest.mark.parametrize("history_version,status,changed,accepted", [
+    ("0.7.0", "applied", False, True),
+    ("0.7.1", "applied", False, True),
+    ("0.7.0", "applied", True, False),
+    ("0.7.0", "applying", False, False),
+    ("0.7.0", "failed", False, False),
+    ("0.7.0.1", "applied", False, False),
+    ("0.6.7", "applied", False, False),
+])
+def test_memory_buffer_rearchived_history_is_preserved(
+    tmp_path, history_version, status, changed, accepted,
+):
+    """仅接受相同 SQL 的已完成旧流水，升级与再次启动均保留缓冲数据及原始凭证。"""
+    item = next(item for item in MIGRATIONS if item.name == "memory-buffer-v1")
+    script = resource(item.sqlite) + ("\n-- changed" if changed else "")
+    checksum = hashlib.sha256(script.encode()).hexdigest()
+    params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "rearchived.sqlite3"))
+    with closing(sqlite3.connect(params.sqlite_path)) as connection, connection:
+        connection.executescript(resource("agent_bot_init.sqlite.sql"))
+        connection.execute("INSERT INTO agent_bot_schema_version(id,version) VALUES(1,'0.7.0')")
+        connection.execute(
+            "INSERT INTO agent_bot_schema_migration "
+            "(migration_id,target_version,checksum,status,applied_at) VALUES(?,?,?,?,?)",
+            (item.name, history_version, checksum, status, "2026-11-24 12:00:00"),
+        )
+        connection.execute(
+            "INSERT INTO chat_memory_buffer(scope_id,buffer_type,title,created_at,expires_at) "
+            "VALUES('scope-a','topic','保留原话题','2026-11-24','2026-11-26')"
+        )
+    history = query(params, "SELECT * FROM agent_bot_schema_migration")
+    buffer = query(params, "SELECT * FROM chat_memory_buffer")
+    if accepted:
+        result = upgrade_database(params, migrations=(item,), read_resource=resource)
+        assert (result.previous_version, result.current_version, result.applied) == (
+            "0.7.0", "0.7.1", (),
+        )
+        again = upgrade_database(params, migrations=(item,), read_resource=resource)
+        assert again.previous_version == "0.7.1" and again.applied == ()
+    else:
+        with pytest.raises(UpgradeError, match="已登记迁移校验和或版本变化：memory-buffer-v1"):
+            upgrade_database(params, migrations=(item,), read_resource=resource)
+    assert query(params, "SELECT version FROM agent_bot_schema_version") == [
+        ("0.7.1" if accepted else "0.7.0",),
+    ]
+    assert query(params, "SELECT * FROM agent_bot_schema_migration") == history
+    assert query(params, "SELECT * FROM chat_memory_buffer") == buffer
+
+
+@pytest.mark.parametrize("history_version,status,changed,accepted", [
+    ("0.7.0", "applied", False, True),
+    ("0.7.0", "applied", True, False),
+    ("0.7.0", "applying", False, False),
+    ("0.7.0", "failed", False, False),
+    ("0.7.0.1", "applied", False, False),
+])
+def test_mysql_memory_buffer_rearchived_history_is_preserved(
+    history_version, status, changed, accepted,
+):
+    """MySQL 使用实际发布 SQL 校验；只推进总版本，不执行 DDL 或改写旧流水。"""
+    item = next(item for item in MIGRATIONS if item.name == "memory-buffer-v1")
+    script = resource(item.mysql) + ("\n-- changed" if changed else "")
+    history = {
+        "migration_id": item.name, "target_version": history_version,
+        "checksum": hashlib.sha256(script.encode()).hexdigest(), "status": status,
+    }
+    columns = [
+        {"table_name": table, "column_name": column}
+        for table, names in _expected(resource("agent_bot_init.sqlite.sql")).items()
+        for column in names
+    ]
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = [{"acquired": 1}, {"version": "0.7.0"}]
+    cursor.fetchall.side_effect = [columns, [history], columns]
+    params = DatabaseParams(backend="mysql", database="offline_memory_rearchive")
+    connector = MagicMock(return_value=connection)
+    if accepted:
+        result = upgrade_database(
+            params, connect=connector, migrations=(item,), read_resource=resource,
+        )
+        assert (result.previous_version, result.current_version, result.applied) == (
+            "0.7.0", "0.7.1", (),
+        )
+        connection.commit.assert_called_once()
+        connection.rollback.assert_not_called()
+    else:
+        with pytest.raises(UpgradeError, match="已登记迁移校验和或版本变化：memory-buffer-v1"):
+            upgrade_database(
+                params, connect=connector, migrations=(item,), read_resource=resource,
+            )
+        connection.rollback.assert_called_once()
+        connection.commit.assert_not_called()
+    writes = [entry for entry in cursor.execute.call_args_list
+              if not entry.args[0].startswith("SELECT")]
+    assert len(writes) == int(accepted)
+    if accepted:
+        assert writes[0].args[0].startswith("UPDATE agent_bot_schema_version SET version=")
+        assert writes[0].args[1] == ("0.7.1",)
+    connection.close.assert_called_once()

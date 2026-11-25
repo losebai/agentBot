@@ -2,7 +2,7 @@
 
 基于 Python、NoneBot 和 OneBot V11 的机器人服务，提供 React 浏览器管理界面。支持普通对话、多轮 Agent、Skill、MCP、图片理解、图片与对话音频生成，以及 ComfyUI 和 GPT-SoVITS 工具。
 
-当前源码版本为 `0.7.1`，Python 与前端包版本一致。已有库升级与回退要求参见 [0.7.1 升级说明](sql/UPGRADE-0.7.1.md)；下载站已发布产物以 `latest.json` 为准。
+当前源码版本为 `0.7.1.1`，Python 与前端包版本一致。已有库升级与回退要求参见 [0.7.1.1 升级说明](sql/UPGRADE-0.7.1.1.md)；下载站已发布产物以 `latest.json` 为准。
 
 项目现名为 `taobot`，源码安装后使用 `uv run taobot` 启动。内部 Python 包名
 `agent_bot`、既有环境变量、数据库表名和数据路径继续沿用，升级无需迁移数据。
@@ -201,7 +201,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/release_windows.ps1
 ```
 
 脚本读取项目版本，完成测试、安装器与 SQL 包构建、上传校验及公网验证。
-也可加 `-Version 0.7.1` 自动同步项目版本及固定版本断言；先准备 `sql/UPGRADE-0.7.1.md`。
+也可加 `-Version 0.7.1.1` 自动同步项目版本及固定版本断言；先准备 `sql/UPGRADE-0.7.1.1.md`。
 参数与环境要求见 [发布说明](deploy/README.md#一键构建并发布)。
 
 当前 Windows 发布版本：**0.7.0**。后续安装与更新以下载站的
@@ -747,7 +747,7 @@ Windows 独立桌面版可执行 `powershell -ExecutionPolicy Bypass -File tools
 ```powershell
 npm --prefix web run build
 uv build
-uv run python tools/check_package.py dist/taobot-0.7.1-py3-none-any.whl
+uv run python tools/check_package.py dist/taobot-0.7.1.1-py3-none-any.whl
 ```
 
 wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行模块、静态界面和 SQL 资源，并排除凭据、缓存、日志及媒体文件。
@@ -756,7 +756,7 @@ wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行�
 
 ```powershell
 uv venv --python 3.12
-uv pip install "D:\packages\taobot-0.7.1-py3-none-any.whl"
+uv pip install "D:\packages\taobot-0.7.1.1-py3-none-any.whl"
 .venv\Scripts\taobot.exe --help
 ```
 

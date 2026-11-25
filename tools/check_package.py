@@ -14,6 +14,7 @@ def check(path: Path) -> None:
     with ZipFile(path) as archive:
         names = archive.namelist()
         required = {
+            'agent_bot/resources/UPGRADE-0.7.1.1.md',
             'agent_bot/resources/mysql/v0.6.7.sql',
             'agent_bot/resources/sqlite/v0.6.7.sql',
             'agent_bot/resources/mysql/v0.7.1.sql',
@@ -134,7 +135,10 @@ def check(path: Path) -> None:
                 relative, _, section = ast.literal_eval(item.args[index]).partition('#')
                 if relative != f"{backend}/v{release}.sql":
                     raise ValueError(f"wheel migration resource version mismatch: {relative}")
-                script = archive.read('agent_bot/resources/' + relative).decode('utf-8')
+                # 与运行时 Path.read_text 一致处理换行，Windows 打包不能误报片段缺失。
+                script = archive.read('agent_bot/resources/' + relative).decode('utf-8').replace(
+                    '\r\n', '\n',
+                )
                 read_sql_section(script, section)
         unexpected_sql = {name for name in names if name.endswith(".sql")} - required
         if unexpected_sql:
@@ -165,7 +169,9 @@ def check(path: Path) -> None:
         statements = re.sub(r"--[^\n]*|'(?:''|[^'])*'", "", sql)
         if re.search(r"(?:^|;)\s*(ALTER|TRUNCATE|INSERT|UPDATE|DELETE)\b", statements, re.I):
             raise ValueError("unified initialization SQL contains migration statements")
-        transition = archive.read("agent_bot/resources/script/mysql/v0.5.5.sql").decode("utf-8")
+        transition = archive.read("agent_bot/resources/script/mysql/v0.5.5.sql").decode(
+            "utf-8",
+        ).replace("\r\n", "\n")
         agent_sql = read_sql_section(transition, "agent_bot_agent_init")
         if re.search(r"\bDROP\b", agent_sql, flags=re.IGNORECASE):
             raise ValueError("agent initialization SQL contains destructive statements")

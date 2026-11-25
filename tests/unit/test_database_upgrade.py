@@ -156,6 +156,32 @@ def query(params, statement):
         return connection.execute(statement).fetchall()
 
 
+def test_patch_release_preserves_completed_071_database(tmp_path):
+    """四段修订版只推进总版本，保留已完成库的结构、迁移凭证和业务数据。"""
+    params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "patch.sqlite3"))
+    with closing(sqlite3.connect(params.sqlite_path)) as connection, connection:
+        connection.executescript(resource("agent_bot_init.sqlite.sql"))
+        connection.execute(
+            "INSERT INTO chat_memory_buffer(scope_id,buffer_type,title,created_at,expires_at) "
+            "VALUES('release-check','topic','保留原话题','2026-11-25','2026-11-26')"
+        )
+    upgrade_database(params, target_version="0.7.1", read_resource=resource)
+    statements = (
+        "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name",
+        "SELECT * FROM agent_bot_schema_migration ORDER BY migration_id",
+        "SELECT * FROM chat_memory_buffer ORDER BY id",
+    )
+    before = [query(params, statement) for statement in statements]
+    result = upgrade_database(params, read_resource=resource)
+    assert (result.previous_version, result.current_version, result.applied) == (
+        "0.7.1", "0.7.1.1", (),
+    )
+    assert query(params, "SELECT version FROM agent_bot_schema_version") == [("0.7.1.1",)]
+    assert [query(params, statement) for statement in statements] == before
+    assert upgrade_database(params, read_resource=resource).applied == ()
+    assert [query(params, statement) for statement in statements] == before
+
+
 def test_unversioned_database_upgrades_and_second_start_has_no_ddl(legacy_database):
     """首次升级补 B站及版本记录，第二次启动不重复执行 DDL 或更改数据。"""
     first = upgrade_database(legacy_database, read_resource=resource)
@@ -429,7 +455,7 @@ def test_material_upgrade_requires_original_table_and_orders_foreign_keys(legacy
 
 
 def test_autonomy_upgrade_from_released_version_matches_fresh_schema(legacy_database, tmp_path):
-    """从0.6.2的十项流水更新，新增五表与新库结构一致，二次启动零DDL。"""
+    """从 0.6.2 的十项流水补齐已发布增量，核对自治结构且二次启动零 DDL。"""
     from agent_bot.database_upgrade import AUTONOMY_TABLES
 
     old = upgrade_database(legacy_database, target_version='0.6.2', read_resource=released_resource)
@@ -439,7 +465,7 @@ def test_autonomy_upgrade_from_released_version_matches_fresh_schema(legacy_data
     assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1',
                               'job-agent-execution-v1', 'call-record-read-indexes-v1',
                               'job-recurring-v1', 'knowledge-review-index-v1',
-                              'mcp-usage-prompt-v1')
+                              'mcp-usage-prompt-v1', 'agent-media-models-v1', 'memory-buffer-v1')
     with sqlite3.connect(legacy_database.sqlite_path) as upgraded, sqlite3.connect(
         tmp_path / 'fresh-autonomy.db'
     ) as fresh:
@@ -573,7 +599,7 @@ def test_job_execution_wrong_existing_column_stops_startup(legacy_database):
 def test_memory_buffer_upgrade_preserves_data_and_matches_fresh_schema(
     tmp_path: Path, previous_version: str | None,
 ) -> None:
-    """已发布旧版及同版本库升级到 0.7.1，保留历史流水和业务数据且不重复迁移。"""
+    """已发布旧版及同版本库升级到当前版本，保留历史流水和业务数据且不重复迁移。"""
     path = tmp_path / "memory-buffer.sqlite3"
     init = resource("agent_bot_init.sqlite.sql")
     with closing(sqlite3.connect(path)) as old, old:
@@ -596,7 +622,7 @@ def test_memory_buffer_upgrade_preserves_data_and_matches_fresh_schema(
 
     result = upgrade_database(params, read_resource=resource)
     assert result.previous_version == previous_version
-    assert result.current_version == __version__ == "0.7.1"
+    assert result.current_version == __version__ == "0.7.1.1"
     assert "memory-buffer-v1" in result.applied
     if previous_version == __version__:
         assert result.applied == ("memory-buffer-v1",)
@@ -671,15 +697,15 @@ def test_memory_buffer_rearchived_history_is_preserved(
     if accepted:
         result = upgrade_database(params, migrations=(item,), read_resource=resource)
         assert (result.previous_version, result.current_version, result.applied) == (
-            "0.7.0", "0.7.1", (),
+            "0.7.0", __version__, (),
         )
         again = upgrade_database(params, migrations=(item,), read_resource=resource)
-        assert again.previous_version == "0.7.1" and again.applied == ()
+        assert again.previous_version == __version__ and again.applied == ()
     else:
         with pytest.raises(UpgradeError, match="已登记迁移校验和或版本变化：memory-buffer-v1"):
             upgrade_database(params, migrations=(item,), read_resource=resource)
     assert query(params, "SELECT version FROM agent_bot_schema_version") == [
-        ("0.7.1" if accepted else "0.7.0",),
+        (__version__ if accepted else "0.7.0",),
     ]
     assert query(params, "SELECT * FROM agent_bot_schema_migration") == history
     assert query(params, "SELECT * FROM chat_memory_buffer") == buffer
@@ -718,7 +744,7 @@ def test_mysql_memory_buffer_rearchived_history_is_preserved(
             params, connect=connector, migrations=(item,), read_resource=resource,
         )
         assert (result.previous_version, result.current_version, result.applied) == (
-            "0.7.0", "0.7.1", (),
+            "0.7.0", __version__, (),
         )
         connection.commit.assert_called_once()
         connection.rollback.assert_not_called()
@@ -734,5 +760,5 @@ def test_mysql_memory_buffer_rearchived_history_is_preserved(
     assert len(writes) == int(accepted)
     if accepted:
         assert writes[0].args[0].startswith("UPDATE agent_bot_schema_version SET version=")
-        assert writes[0].args[1] == ("0.7.1",)
+        assert writes[0].args[1] == (__version__,)
     connection.close.assert_called_once()

@@ -350,6 +350,12 @@ class AgentCatalog(AiDatabase):
     async def list_mcps(self, *, limit=10, cursor=None, page=None):
         return await self._list("mcp", limit, cursor, page)
 
+    async def get_agent_name(self, code: str | None) -> str:
+        """实时读取启用 Agent 的名称，未选择或不可用时明确拒绝。"""
+        if not code:
+            raise AgentError("AGENT_REQUIRED", status_code=422)
+        return await self.run(lambda connection: self._by_code(connection, "agent", code).name)
+
     async def get_system_prompt(self, code: str) -> str:
         """系统调用组合当前启用 Agent 的角色与人格，不加载模型、技能或工具。"""
         def read(connection):

@@ -85,6 +85,48 @@
 
 ## 变更记录
 
+### 2026-11-25（机器人 At 使用当前 Agent 名称：代码已同步，验收部分同步）
+
+- 仓库：`taobot-tenant`、`agentBot`；先同步登记，再修改机器人自身 At 的入站语义转换及必要名称读取依赖和测试。
+- 计划：租户版沿用 QQ 所属租户的当前 Agent 选择，主仓沿用当前运行 Agent；读取目录中的 Agent 名称替换自身 At，不读取 QQ 昵称或群名片，不增加默认名称。其他成员 At、原始消息和附件保持现有行为；未选择、停用或目录不可用直接返回配置错误，不入队、不调用回复模型。
+- 验证：两仓离线运行机器人提及、直接聊天和名称读取相关测试，检查修改文件 Ruff 与 Git 空白错误；不连接 QQ 或付费模型。
+- 线上只读诊断：`10.0.8.9` 当前运行 `taobot-tenant:0.7.1`，提交 `18aca9983988bd92e842140ac1b817fe1d4456d5`。只读事务确认 QQ `1196799494` 属于租户 2，获授权 Agent 2「小鲸鱼」且启用，但 `selected_agent_id` 为空，导致 `TENANT_AGENT_REQUIRED`；QQ `2098741548` 属于租户 3，已选择并获授权启用的 Agent 3「小鲨鱼」。未修改线上配置或数据、未重启部署，SSH 已退出。
+- 实际实现：两仓 `AgentCatalog.get_agent_name` 复用已有启用校验，`RoutingAiClient.current_agent_name` 沿用各自运行角色选择；`ConversationHandler._render_group_mentions` 仅替换机器人自身 At，名称读取错误直接使用配置错误响应。更新原机器人提及和直接聊天测试，补充改名、切换、无效角色及租户隔离验证。没有改动 SQL、线上配置或发布资源。
+- 首轮验证：两仓修改文件 Ruff、Git 空白检查通过；主仓机器人提及首项失败，原因是同步测试误把主仓上下文当成始终携带 `bot_id`。主仓仅启用任务功能时携带该字段，当前角色由运行预设确定；修正主仓测试为核对群和发送者上下文，租户版继续断言 QQ 身份，随后重跑主仓受影响测试。
+- 主仓复验：设置 `PYTHONPATH=src;tests`，执行 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_conversation_bot_mention.py tests/unit/test_automatic_decision.py tests/agent/test_catalog.py --disable-socket --allow-hosts=127.0.0.1,::1`，**60 passed**；修改后测试文件 Ruff 通过。
+- 租户验证：同样设置 `PYTHONPATH`，上述命令增加 `tests/integration/test_tenant_management.py`，结果 **75 passed、1 failed**；本次涉及的名称、QQ 身份、两租户选择隔离、停用与未选择拒绝、其他成员及附件测试均通过。失败位于旧 `test_tenant_increment_matches_fresh_and_preserves_existing_data`，尝试删除已不存在的 `agent_bot_tenant_binding`；`-x` 后续未执行的迁移用例不计为通过。
+- 基线核验：对比确认失败函数 AST 与初始化 SQLite SQL 均与 `HEAD` 一致；直接执行 `HEAD` 原函数，在临时 SQLite 库复现相同 `no such table: agent_bot_tenant_binding`。异常回溯持有连接导致 Windows 临时目录自动清理报占用，进程退出后已核实绝对路径并清理；未修改业务库或旧迁移测试。
+- 最终状态：**名称行为代码两仓已同步、直接相关验证通过；整体验收标记“部分同步”**，因租户管理整文件仍有上述基线失败，不能宣称全部测试通过。两仓本次 Python 文件 Ruff 与 Git 空白检查通过。未提交、打包或部署；主仓租户架构的既有缺口仍为未同步，旧迁移测试需另行处理。
+
+
+### 2026-11-25（管理员完整配置查看恢复：展示能力已同步并验证）
+
+- 仓库：`taobot-tenant`、`agentBot`；先登记本次范围，再修改配置展示和直接回归测试。
+- 用户要求：管理员必须看到完整配置数据；不能以租户简化表单代替原完整管理视图。
+- 计划：租户管理员机器人配置增加默认“完整配置”与“租户独立配置”页签。完整视图复用 `Settings`，展示管理 API 提供的全部字段和分类，包括停用插件及未启用模式的已存配置；只读展示平台保存值并保留密钥脱敏，租户独立覆盖值继续由现有独立表单读取和保存。共用只读展示能力同步主仓，保留主仓原有编辑入口。
+- 范围：仅完整查看与现有租户编辑入口的组合，不新增配置写接口或 SQL，不把平台值伪装为租户覆盖值，不解除共享保存拒绝。主仓机器人配置增加同一“完整配置”查看页签，默认保留原配置编辑页签；主仓缺少租户架构的既有缺口仍为“未同步”，本次不扩展到架构迁移。
+- 验证：两仓配置组件定向测试与 TypeScript 检查；租户 App 验证完整分类、只读边界、两个租户独立保存和切换草稿；前台构建租户静态资源并核对入口。此前 App 隔离测试首轮 5 秒超时需保留记录，本轮优先收窄测试查询范围，不删除隔离断言。
+- 实际实现：两仓 `Settings.tsx` 复用原分类和字段控件提供完整只读查看，不按插件运行状态或决策/触发模式隐藏已存值，模型引用直接展示，密钥维持脱敏；不挂载队列清理、工作流管理和保存操作。租户 `App.tsx` 默认展示完整配置，独立页签继续按租户保存；主仓增加同一查看入口并保留原编辑入口。两仓静态入口由 Vite 构建更新。
+- 首轮验证：两仓 TypeScript 通过；主仓组件 3 项通过，App 1 项失败。已定位为编辑与只读表单同时挂载导致 `setting-nickname` 重复，标签关联到隐藏表单；为只读控件增加独立 ID 前缀后重跑受影响入口测试，不删除断言。
+- 租户首轮结果：4 项通过、1 项失败；新测试用标签定位租户下拉时同时匹配外层容器和搜索输入，改为限定 `input`。主仓控件 ID 修复后，完整查看组件及入口 2 项通过。
+- 租户第二轮：完整查看组件通过，App 隔离流程再次达到默认 5 秒总限时（5153ms）。该流程包含三次租户切换重建、完整视图及两次独立保存，为此单项设置 15 秒有界总限时，保留每一步等待和全部隔离断言，继续验证实际完成结果。
+- 最终测试：租户 `npm --prefix web test -- --run src/App.test.tsx -t '管理员机器人配置按租户独立保存'` **1 passed（用例 7.87 秒）**；加上先前已通过且未受后续修改影响的完整查看、两项记忆编辑、未选租户禁止读取，本次范围共 **5 项通过**。主仓 `npm --prefix web test -- --run src/pages/Settings.test.tsx src/App.test.tsx -t '完整只读视图|管理员保留配置编辑'` **2 passed**，加上两项记忆编辑共 **4 项通过**。
+- 类型与构建：两仓 `npm --prefix web run typecheck`、`npm --prefix web run build`、本次文件 `git diff --check` 均通过；Vite 仍有现有大于 500kB 分块提示，不作为构建失败。未修改依赖、后端或数据库。
+- 视觉验证：前台 Node/Edge 使用本地模拟 API 检查构建后的租户管理员页面，1360px 桌面与 390px 手机截图已核对，无横向溢出；浏览器和临时 HTTP 服务均已退出。截图位于 `C:/Users/bai/.codex/visualizations/2026/11/25/01a211e9-7ab1-73a2-9571-e38921edc67d/tenant-complete-settings-desktop.png` 与同目录 `tenant-complete-settings-mobile.png`。
+- 状态与限制：**完整配置查看能力两仓同步、定向验收通过，未部署或提交**。完整视图明确展示平台保存值；租户覆盖值在独立页签查看/编辑。全部字段的租户化保存与主仓租户架构仍为既有“未同步”范围，本次没有把这些缺口宣称为完成。
+
+### 2026-11-25（0.7.1 镜像仍构建旧版本：GitLab 已同步，镜像推送验收通过）
+
+- 仓库：`taobot-tenant`，并同步登记 `agentBot` 的发布差异；本次不修改业务代码、SQL 或流水线实现。
+- 已确认原因：租户本地 `master`、`0.7.1` 与 Gitee `origin/master` 均为 `18aca9983988bd92e842140ac1b817fe1d4456d5`，版本 `0.7.1`；实际执行 CI 的 GitLab `lab/master` 仍为 `8b22b7bb9212b39c32834d8c9ecfe5785c94343e`，版本 `0.7.0.1`。镜像任务从 package 产物中的 `pyproject.toml` 读取版本，因此旧提交继续生成旧标签。
+- 计划与影响：将已有 `0.7.1` 发布提交快进同步至 GitLab `master`，由现有流水线构建 `taobot-tenant:0.7.1`；不覆盖历史、不修改运行容器。主仓版本已为 `0.7.1`，本项不涉及主仓代码或远端发布。
+- 验证计划：核对提交祖先关系、两仓版本声明、CI 版本提取结果与远端实际引用；跟踪新流水线的构建提交、镜像标签及推送结果，再回填实际状态。
+- 发布源已同步：`git push lab 0.7.1:master` 成功快进 `8b22b7b → 18aca99`；`git ls-remote --heads lab master` 确认远端为完整目标提交。两仓 Python/Web 版本及租户 CI 提取结果均为 `0.7.1`；首轮诊断脚本因 Windows 默认 GBK 解码失败，显式采用 Git 文件的 UTF-8 编码后校验通过。
+- 流水线核对：[GitLab 流水线 667](http://lab.loserbai.cn/bai/tao-bot-tenant/-/pipelines/667) 的 `python-check / 2786`、`frontend-check / 2787`、`package / 2788`、`container-image / 2789` 四个作业均成功；包含 Ruff、TypeScript 类型检查、前端构建、wheel/sdist 构建及包资源检查。运行环境确认目标提交为 `18aca99`，镜像作业实际使用 `HAR_IMAGE=10.0.8.6:8899/dispatch/taobot-tenant:0.7.1`。
+- 成品验收：Harbor 于北京时间 `2026-11-25 16:39:14` 收到 `0.7.1` 镜像，摘要为 `sha256:d997a4db07aab059fc58b37cc396c9492fedb0e4bc42ef60a190f7aab68dc3ae`；通过 Registry manifest/config 只读核验 `org.opencontainers.image.revision=18aca9983988bd92e842140ac1b817fe1d4456d5`。旧 `0.7.0.1` 镜像的相同标签字段为 `8b22b7b`，与旧 GitLab 发布源一致。
+- 诊断记录：尝试从构建进程目录核对 wheel 时，该进程已随作业完成退出，因此该过程核对未执行；随后直接核验了已推送的镜像，并从 Runner 日志确认镜像作业 `job-status=success`。只读 Python TOML 解析现有 Docker Runner 配置曾报告第 37 行重复键，本次未修改 Runner 配置。
+- 最终状态：发布源同步和 `0.7.1` 镜像构建、推送、提交标识核验均完成；两仓记录同步。本次仅同步已有发布提交并更新本文档，未修改运行服务或业务数据库；先前主仓包验收等范围外问题仍按原记录保留。
+
 ### 2026-11-25（记忆缓冲迁移版本重归档导致启动失败：已同步，定向验收通过）
 
 - 仓库：`agentBot`、`taobot-tenant`；先同步登记，再修改升级器的历史流水校验及直接回归测试。

@@ -2,6 +2,30 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { expect, it, vi } from 'vitest';
 import { App } from './App';
 
+it('管理员保留配置编辑并可查看完整的停用插件配置', async () => {
+  // 同一管理员入口提供完整查看，切换查看不会提交原表单。
+  const fetcher = vi.fn(async url => {
+    if (String(url).endsWith('/auth')) return Response.json({ password_required: false });
+    if (String(url).endsWith('/settings')) return Response.json({
+      database_revision: 1, applied_revision: 1, restart_required_fields: [], startup_revision: null,
+      fields: [{ name: 'nickname', description: '机器人名称', kind: 'json', value: ['桃桃'],
+        nullable: false, secret_is_set: false, restart_required: false }],
+    });
+    return managementResponse(String(url));
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<App />);
+  fireEvent.click(getVisibleButton('机器人配置', await screen.findByLabelText('主导航')));
+  expect(screen.getByText('配置编辑', { selector: '[role="tab"]' })).toHaveAttribute('aria-selected', 'true');
+  fireEvent.click(screen.getByText('完整配置', { selector: '[role="tab"]' }));
+  const tab = screen.getByText('完整配置', { selector: '[role="tab"]' });
+  const panel = document.getElementById(tab.getAttribute('aria-controls')!)!;
+  fireEvent.click(within(panel).getByText('QQ', { selector: 'button' }));
+  expect(await within(panel).findByLabelText('机器人名称')).toHaveValue('桃桃');
+  expect(within(panel).getByLabelText('机器人名称')).toBeDisabled();
+  expect(within(panel).queryByText('保存修改')).not.toBeInTheDocument();
+});
+
 /** 以具体按钮文本定位并验证真实可见性，避免对整页所有按钮重复计算样式。 */
 function getVisibleButton(name: string | RegExp, root: HTMLElement = document.body) {
   const button = within(root).getByText(name, { selector: 'button, button > span' }).closest('button');

@@ -328,7 +328,7 @@ class ConversationHandler:
         event: GroupMessageEvent,
         message: Message,
     ) -> Message:
-        """机器人 @ 实时取群内称呼，其余 @ 从现有目录解析并保留附件。"""
+        """机器人 @ 使用当前 Agent 名称，其余 @ 从成员目录解析并保留附件。"""
 
         if not any(segment.type == "at" for segment in message):
             return message
@@ -337,13 +337,10 @@ class ConversationHandler:
             segment.type == "at" and str(segment.data.get("qq", "")).strip() == bot_id
             for segment in message
         ):
-            # 群成员目录只在成员变动时刷新，机器人改名后必须绕过目录及 OneBot 缓存。
-            current_bot = await bot.get_group_member_info(
-                group_id=event.group_id, user_id=int(bot_id), no_cache=True,
+            # 角色选择与实际请求共用上下文，切换 Agent 或改名后立即使用新名称。
+            bot_name = await self._chat_service_provider().client.current_agent_name(
+                await self._chat_context_provider(bot, event),
             )
-            bot_name = render_semantic_mentions(
-                Message(MessageSegment.at(bot_id)), [current_bot],
-            ).extract_plain_text()
             message = Message([
                 MessageSegment.text(bot_name)
                 if segment.type == "at" and str(segment.data.get("qq", "")).strip() == bot_id
@@ -549,6 +546,11 @@ class ConversationHandler:
                     event,
                     source_message,
                 )
+            except AiError as exc:
+                logger.error("读取被提及 Agent 失败：code={}，未创建任务", exc.code)
+                # 无有效角色名称时直接说明配置错误，不调用模型或借用 QQ 名称。
+                kind = "catalog" if exc.status_code >= 500 else "agent"
+                await self._reply_service.gateway.finish_configuration_error(matcher, kind=kind)
             except (ActionFailed, ApiNotAvailable, NetworkError) as exc:
                 logger.warning("读取被提及群成员失败：{}", type(exc).__name__)
                 await self._finish_reply(

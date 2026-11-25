@@ -160,7 +160,9 @@ async def test_direct_chat_enqueues_without_reply_decision(
     config = valid_config(chat_auto_decision_enabled=True, chat_auto_decision_model="model:1",
                           nickname={"桃桃"})
     gate = SimpleNamespace(allows=AsyncMock(side_effect=AiError("AI_TIMEOUT", status_code=504)))
-    service = SimpleNamespace(client=SimpleNamespace(automatic_decision=gate),
+    service = SimpleNamespace(client=SimpleNamespace(
+                                  automatic_decision=gate,
+                                  current_agent_name=AsyncMock(return_value="桃桃")),
                               prepare_queued=lambda prompt: prompt, validate_queued=AsyncMock(),
                               history_generation=AsyncMock(return_value="a" * 32),
                               record_no_reply=AsyncMock())

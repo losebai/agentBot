@@ -1,4 +1,4 @@
-import { Alert, Button, ConfigProvider, Drawer, Input, Spin } from 'antd';
+import { Alert, Button, ConfigProvider, Drawer, Input, Spin, Tabs } from 'antd';
 import { DashboardOutlined, LogoutOutlined, MenuOutlined, MessageOutlined, SettingOutlined, ApiOutlined, RobotOutlined, HistoryOutlined, TagsOutlined } from '@ant-design/icons';
 import { useEffect, useState } from 'react';
 import { ApiClient, errorMessage } from './api';
@@ -205,8 +205,13 @@ export function App() {
         <MobileBottomNav token={token} page={page} canLogout={Boolean(token)} onNavigate={navigate} onLogout={logout} />
         <main className="main-area"><header className="topbar"><span className="topbar-title">{titles[page]}</span><span className="workspace-label">taobot</span></header>
           <section hidden={page !== 'overview'}>{visited.includes('overview') && <Overview token={token} />}</section>
-          <section hidden={page !== 'settings'}>{visited.includes('settings') && <Settings token={token}
-            categoryKeys={['quick', 'decision', 'basic', 'llm', 'memory', 'reply']} onPlugins={() => navigate('plugin-center')} />}</section>
+          {/* 完整查看包含停用插件及未启用模式的保存值，原编辑入口保留现有权限和草稿。 */}
+          <section hidden={page !== 'settings'}>{visited.includes('settings') && <Tabs defaultActiveKey="edit" items={[
+            { key: 'edit', label: '配置编辑', children: <Settings token={token}
+              categoryKeys={['quick', 'decision', 'basic', 'llm', 'memory', 'reply']} onPlugins={() => navigate('plugin-center')} /> },
+            { key: 'complete', label: '完整配置', children: <Settings token={token} viewOnly
+              description="查看全部平台保存值，包括停用插件和未启用模式的配置。" /> },
+          ]} />}</section>
           <section hidden={page !== 'plugin-center'}>
             {visited.includes('plugin-center') && <Plugins token={token}
               onConfigure={id => { if (hasPluginConfiguration(id)) navigate(`plugin-${id}`); }} />}

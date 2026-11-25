@@ -135,3 +135,45 @@ async def test_role_pages_pin_current_before_creation_time(
     assert first.total == second.total == 4
     missing = await catalog.list_agents(page=1, limit=10, preferred_code="missing")
     assert not any(item.is_current for item in missing.items)
+
+
+async def test_current_agent_name_tracks_selection_and_catalog_changes(
+    agent_database, agent_params, seeded_model,
+):
+    """运行角色切换和目录改名实时生效，停用及缺少角色均不能返回旧称呼。"""
+    from types import SimpleNamespace
+
+    from agent_bot.ai.routing import RoutingAiClient
+    from agent_bot.models import ChatContext, LlmRequestOptions
+
+    catalog = AgentCatalog(agent_params, connect=agent_database.connect)
+    agents = [await catalog.create_agent(AgentCreate(
+        code=code, name=name, model_id=seeded_model[2].id, enabled=True,
+    )) for code, name in [("first", "角色甲"), ("second", "角色乙")]]
+    client = RoutingAiClient(
+        SimpleNamespace(), agent_service=SimpleNamespace(catalog=catalog),
+        agent_code="first", timeout_seconds=2, default_options=LlmRequestOptions(),
+        mcp_services=(),
+    )
+    context = ChatContext(scene="group", bot_id="90001", group_id="20001", sender_id="10001")
+    assert await client.current_agent_name(context) == "角色甲"
+    client.agent_code = "second"
+    assert await client.current_agent_name(context) == "角色乙"
+    changed = await catalog.update_agent(agents[1].id, AgentUpdate(
+        expected_revision=1, name="新名称",
+    ))
+    assert await client.current_agent_name(context) == "新名称"
+    await catalog.update_agent(changed.id, AgentUpdate(
+        expected_revision=changed.revision, enabled=False,
+    ))
+    with pytest.raises(AiError, match="AGENT_CONFIG_DISABLED"):
+        await client.current_agent_name(context)
+    client.agent_code = "missing"
+    with pytest.raises(AiError, match="AGENT_CONFIG_NOT_FOUND"):
+        await client.current_agent_name(context)
+    client.agent_code = None
+    with pytest.raises(AiError, match="AGENT_REQUIRED"):
+        await client.current_agent_name(context)
+    client.agent_service = None
+    with pytest.raises(AiError, match="AGENT_NOT_INITIALIZED"):
+        await client.current_agent_name(context)

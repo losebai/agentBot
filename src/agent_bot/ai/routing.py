@@ -166,6 +166,12 @@ class RoutingAiClient:
         self.memory_context = memory_context
         self.legacy_system_prompt = legacy_system_prompt
 
+    async def current_agent_name(self, chat_context: ChatContext) -> str:
+        """机器人称呼使用当前运行角色名称，事件上下文不改变主仓预设选择。"""
+        if self.agent_service is None:
+            raise AiError("AGENT_NOT_INITIALIZED", status_code=503)
+        return await self.agent_service.catalog.get_agent_name(self.agent_code)
+
     async def current_system_prompt(self) -> str | None:
         """按当前预设读取人设；空字符串是明确清空，只有未选择 Agent 时返回 None。"""
         if not self.agent_code:

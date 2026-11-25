@@ -1,4 +1,4 @@
-"""机器人 At 保留真实称呼并直接进入聊天队列，不再执行回复许可决策。"""
+"""机器人 At 使用当前 Agent 名称并直接进入队列，不读取 QQ 称呼。"""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -8,6 +8,14 @@ import pytest
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
 from nonebot.adapters.onebot.v11.bot import _check_at_me
 from nonebot.exception import FinishedException
+
+
+@pytest.fixture(autouse=True)
+def agent_name(chat_plugin, monkeypatch):
+    """替换目录名称读取，QQ 接口和群名片不能决定机器人称呼。"""
+    name = AsyncMock(return_value="Agent桃桃")
+    monkeypatch.setattr(chat_plugin.chat_service.client, "current_agent_name", name)
+    return name
 
 
 def _group_event(message: Message) -> GroupMessageEvent:
@@ -34,17 +42,18 @@ def _group_event(message: Message) -> GroupMessageEvent:
 @pytest.mark.parametrize("adapter_preprocessed", [False, True])
 @pytest.mark.parametrize(
     ("card", "nickname", "expected"),
-    [("群里的桃桃", "QQ桃桃", "群里的桃桃"), ("", "QQ桃桃", "QQ桃桃")],
+    [("群里的桃桃", "QQ桃桃", "Agent桃桃"), ("", "QQ桃桃", "Agent桃桃")],
 )
-async def test_bare_bot_mention_queues_actual_member_name(
+async def test_bare_bot_mention_queues_agent_name(
     chat_plugin,
     monkeypatch: pytest.MonkeyPatch,
+    agent_name,
     adapter_preprocessed: bool,
     card: str,
     nickname: str,
     expected: str,
 ) -> None:
-    """删掉触发 At 或用固定招呼替代名称，都会丢失应入队的用户输入。"""
+    """适配器删除触发 At 后仍保留 Agent 名称，QQ 名片和昵称均不参与称呼。"""
 
     monkeypatch.setattr(
         chat_plugin, "_load_group_members", AsyncMock(return_value=[
@@ -75,17 +84,20 @@ async def test_bare_bot_mention_queues_actual_member_name(
     assert len(jobs) == 1
     assert jobs[0].args[0].prompt == expected
     assert jobs[0].args[0].mention_target_id is None
-    bot.get_group_member_info.assert_awaited_once_with(
-        group_id=20001, user_id=90001, no_cache=True,
-    )
+    bot.get_group_member_info.assert_not_awaited()
+    context = agent_name.await_args.args[0]
+    # 主仓运行角色由预设确定，QQ 身份仅在启用任务功能时进入上下文。
+    assert context.scene == "group" and context.group_id == "20001"
+    assert context.sender_id == "10001"
     reply_model.assert_not_awaited()
     matcher.send.assert_not_awaited()
 
 
-async def test_bare_bot_mention_ignores_stale_member_name(
-    chat_plugin, monkeypatch: pytest.MonkeyPatch,
+async def test_bot_mention_reads_changed_agent_name(
+    chat_plugin, monkeypatch: pytest.MonkeyPatch, agent_name,
 ) -> None:
-    """持久化目录仍是旧名称时，机器人 @ 只使用实时成员资料。"""
+    """切换或改名后立即使用新角色称呼，不受 QQ 成员目录影响。"""
+    agent_name.side_effect = ["角色甲", "角色乙"]
 
     load_members = AsyncMock(return_value=[
         {"user_id": 90001, "card": "其他名字", "nickname": "旧昵称"},
@@ -107,17 +119,15 @@ async def test_bare_bot_mention_ignores_stale_member_name(
     _check_at_me(bot, event)
     matcher = Mock(send=AsyncMock(), finish=AsyncMock(side_effect=FinishedException))
 
-    with pytest.raises(FinishedException):
-        await chat_plugin._conversation_handler.natural_chat(
-            bot, event, matcher=matcher, mention_handler=None,
-        )
+    for _ in range(2):
+        with pytest.raises(FinishedException):
+            await chat_plugin._conversation_handler.natural_chat(
+                bot, event, matcher=matcher, mention_handler=None,
+            )
 
     jobs = chat_plugin.conversation_queue.enqueue.await_args_list
-    assert len(jobs) == 1
-    assert jobs[0].args[0].prompt == "最新群名片"
-    bot.get_group_member_info.assert_awaited_once_with(
-        group_id=20001, user_id=90001, no_cache=True,
-    )
+    assert [call.args[0].prompt for call in jobs] == ["角色甲", "角色乙"]
+    bot.get_group_member_info.assert_not_awaited()
     load_members.assert_not_awaited()
     refresh_members.assert_not_awaited()
     reply_model.assert_not_awaited()
@@ -125,12 +135,12 @@ async def test_bare_bot_mention_ignores_stale_member_name(
 
 @pytest.mark.parametrize("adapter_preprocessed", [False, True])
 @pytest.mark.parametrize(("message", "expected"), [
-    (Message([MessageSegment.at(90001), MessageSegment.text(" 你好")]), "桃桃 你好"),
-    (Message([MessageSegment.text("你好 "), MessageSegment.at(90001)]), "你好 桃桃"),
+    (Message([MessageSegment.at(90001), MessageSegment.text(" 你好")]), "Agent桃桃 你好"),
+    (Message([MessageSegment.text("你好 "), MessageSegment.at(90001)]), "你好 Agent桃桃"),
     (Message([MessageSegment.text("请问 "), MessageSegment.at(90001),
-              MessageSegment.text(" 在吗")]), "请问 桃桃 在吗"),
+              MessageSegment.text(" 在吗")]), "请问 Agent桃桃 在吗"),
     (Message([MessageSegment.at(90001), MessageSegment.text(" "),
-              MessageSegment.at(10086), MessageSegment.text(" 你好")]), "桃桃 小明 你好"),
+              MessageSegment.at(10086), MessageSegment.text(" 你好")]), "Agent桃桃 小明 你好"),
 ])
 async def test_bot_mention_with_text_preserves_name_in_chat_queue(
     chat_plugin, monkeypatch, adapter_preprocessed, message, expected,
@@ -193,7 +203,7 @@ async def test_bot_mention_restoration_preserves_attachments(chat_plugin, monkey
     message = await handler._render_group_mentions(
         bot, event, handler._restore_original_prefix(event, event.get_message()),
     )
-    assert message.extract_plain_text() == "桃桃 看看这张图"
+    assert message.extract_plain_text() == "Agent桃桃 看看这张图"
     assert [segment for segment in message if segment.type == "image"] == [image]
     assert message[-1] == image
 
@@ -248,3 +258,32 @@ async def test_contextual_mention_keeps_original_prompt_context_and_authorized_t
     counter.try_consume.assert_called_once_with(str(event.user_id))
     reply_model.assert_not_awaited()
     matcher.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("code", "status", "kind"), [
+    ("AGENT_REQUIRED", 422, "agent"),
+    ("AGENT_CONFIG_DISABLED", 409, "agent"),
+    ("AI_DATABASE_UNAVAILABLE", 503, "catalog"),
+])
+async def test_bot_mention_rejects_unavailable_agent(
+    chat_plugin, monkeypatch, agent_name, code, status, kind,
+):
+    """名称无法解析时明确报告配置错误，不用 QQ 名称或回复模型继续处理。"""
+    from agent_bot.ai.errors import AiError
+
+    agent_name.side_effect = AiError(code, status_code=status)
+    finish = AsyncMock(side_effect=FinishedException)
+    monkeypatch.setattr(chat_plugin._reply_gateway, "finish_configuration_error", finish)
+    reply_model = AsyncMock()
+    monkeypatch.setattr(chat_plugin.chat_service, "generate_reply_queued", reply_model)
+    event = _group_event(Message(MessageSegment.at(90001)))
+    bot = SimpleNamespace(self_id="90001", get_group_member_info=AsyncMock())
+    matcher = Mock()
+    with pytest.raises(FinishedException):
+        await chat_plugin._conversation_handler.natural_chat(
+            bot, event, matcher=matcher, mention_handler=None,
+        )
+    finish.assert_awaited_once_with(matcher, kind=kind)
+    chat_plugin.conversation_queue.enqueue.assert_not_awaited()
+    bot.get_group_member_info.assert_not_awaited()
+    reply_model.assert_not_awaited()

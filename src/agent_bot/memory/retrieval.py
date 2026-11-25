@@ -14,7 +14,7 @@ from agent_bot.integrations.memory_vectors import MemoryVectorIndex
 from agent_bot.memory.embeddings import EmbeddingClient, EmbeddingError
 
 
-def _terms(text: str) -> set[str]:
+def memory_terms(text: str) -> set[str]:
     """保留数字和实体片段，中文使用双字词项避免依赖额外分词服务。"""
     text = unicodedata.normalize("NFKC", text).casefold()
     terms = set(re.findall(r"[a-z]+(?:[-_.][a-z0-9]+)*|[0-9]+", text))
@@ -69,12 +69,12 @@ def _source_support(kind: str, source: str) -> float:
 
 def lexical_recall(query: str, candidates: list[dict]) -> list[dict]:
     """仅用正文、主题和标签的实际词项命中兜底，元信息不能引入无关事实。"""
-    query_terms = _terms(query)
+    query_terms = memory_terms(query)
     if not query_terms:
         return []
     ranked = []
     for row in candidates:
-        terms = _terms(" ".join([row["content"], row.get("topic", ""), *row.get("tags", [])]))
+        terms = memory_terms(" ".join([row["content"], row.get("topic", ""), *row.get("tags", [])]))
         matches = query_terms & terms
         if not matches:
             continue
@@ -152,7 +152,7 @@ class HybridMemorySearch:
                 }
             )
         query_vector = query_batch.vectors[0]
-        query_terms = _terms(query)
+        query_terms = memory_terms(query)
         ranked = []
         current = await finish_database_write(lambda: self._index.current(candidates))
         self._check_deadline(deadline_at)
@@ -165,7 +165,9 @@ class HybridMemorySearch:
             semantic = max(
                 -1.0, min(1.0, sum(a * b for a, b in zip(query_vector, vector, strict=True)))
             )
-            terms = _terms(" ".join([row["content"], row.get("topic", ""), *row.get("tags", [])]))
+            terms = memory_terms(
+                " ".join([row["content"], row.get("topic", ""), *row.get("tags", [])]),
+            )
             lexical = len(query_terms & terms) / len(query_terms) if query_terms else 0.0
             if semantic < 0.25 and lexical == 0:
                 continue

@@ -1,6 +1,7 @@
 """通过真实执行图、流确认和离线归档验证并发查询及副作用屏障。"""
 
 import asyncio
+import json
 
 import pytest
 
@@ -146,27 +147,49 @@ async def test_parallel_queries_reserve_budget_before_starting(
     assert sum(step.summary == "AGENT_TOOL_LIMIT" for step in results) == 6 - maximum
 
 
+@pytest.mark.parametrize("failure,code", [
+    (None, "AGENT_TOOL_FAILED"),
+    (TimeoutError("private upstream payload"), "AGENT_TOOL_TIMEOUT"),
+    (AgentError("AGENT_MCP_UNAVAILABLE", status_code=503), "AGENT_MCP_UNAVAILABLE"),
+    (RuntimeError("private upstream payload"), "AGENT_TOOL_FAILED"),
+    (ToolResultRejectedError("MEDIA_INVALID_IMAGE", status_code=422), "MEDIA_INVALID_IMAGE"),
+])
+@pytest.mark.parametrize("maximum", [4, 5])
 async def test_failed_parallel_query_does_not_discard_other_results(
-    agent_database, agent_params, seeded_model,
+    agent_database, agent_params, seeded_model, failure, code, maximum,
 ):
-    """工具正常返回错误属于单项结果，其他成功查询仍交付模型且不自动重试。"""
+    """单项错误或异常均交回下一模型轮，保留同批成功结果、额度和一次执行语义。"""
     class MixedTools(QueryTools):
         """仅第二项返回明确错误，其余查询返回可用资料。"""
 
         async def call(self, call):
-            """区分业务失败回执与导致整轮中断的硬异常。"""
+            """分别模拟业务错误、超时和异常，不连接外部服务。"""
             self.invoked.append(call.call_id)
+            if call.call_id == "1" and failure is not None:
+                raise failure
             return ToolResult(call_id=call.call_id, name=call.name, content="资料或错误",
                               is_error=call.call_id == "1")
 
     tools = MixedTools()
-    service = service_for(agent_database, agent_params, tools=tools, maximum_tool_calls=4)
+    service = service_for(agent_database, agent_params, tools=tools, maximum_tool_calls=maximum)
     service.providers["openai-chat"] = BatchProvider(calls(4))
     result = await service.complete(request(), ExecutionAuthority(entry="admin"))
     steps = (await service.records.list_steps(result.execution_id, limit=100)).items
     results = {step.call_id: step.status for step in steps if step.kind == "tool_result"}
     assert results == {"0": "completed", "1": "failed", "2": "completed", "3": "completed"}
     assert tools.invoked == ["0", "1", "2", "3"] and result.record_saved
+
+    provider = service.providers["openai-chat"]
+    assert len(provider.calls) == 2 and provider.calls[-1].final_only is (maximum == 4)
+    feedback = [message.tool_result for message in provider.calls[-1].messages
+                if message.tool_result]
+    assert [item.is_error for item in feedback] == [False, True, False, False]
+    failed = next(step for step in steps if step.kind == "tool_result" and step.call_id == "1")
+    assert failed.summary == code and "private upstream payload" not in feedback[1].content
+    if failure is not None:
+        assert json.loads(feedback[1].content)["error"]["code"] == code
+    run = (await service.records.list_runs()).items[0]
+    assert run.status == "completed" and run.error_code is None
 
 
 async def test_write_tool_waits_for_queries_and_blocks_later_queries(
@@ -237,6 +260,9 @@ async def test_parallel_interruption_joins_every_call_and_records_each_outcome(
                 if call.call_id == "0" and interruption == "rejected":
                     await fail.wait()
                     raise ToolResultRejectedError("MEDIA_INVALID_IMAGE", status_code=422)
+                if interruption == "rejected":
+                    await fail.wait()
+                    return ToolResult(call_id=call.call_id, name=call.name, content="可用资料")
                 await asyncio.Event().wait()
             finally:
                 closed.add(call.call_id)
@@ -255,8 +281,8 @@ async def test_parallel_interruption_joins_every_call_and_records_each_outcome(
                 await task
         else:
             fail.set()
-            with pytest.raises(AgentError, match="MEDIA_INVALID_IMAGE"):
-                await asyncio.wait_for(task, 3)
+            result = await asyncio.wait_for(task, 3)
+            assert result.content == "已汇总查询结果"
     finally:
         fail.set()
         if not task.done():
@@ -271,6 +297,10 @@ async def test_parallel_interruption_joins_every_call_and_records_each_outcome(
     assert set(results) == closed
     for call_id, result in results.items():
         rejected = interruption == "rejected" and call_id == "0"
-        assert result.status == ("failed" if rejected else "unknown")
-        assert result.result["outcome"] == ("result_rejected" if rejected else "unknown")
+        assert result.status == (
+            "unknown" if interruption == "cancel" else "failed" if rejected else "completed"
+        )
+        if rejected or interruption == "cancel":
+            assert result.result["outcome"] == ("result_rejected" if rejected else "unknown")
+    assert run.status == ("cancelled" if interruption == "cancel" else "completed")
     assert len(tools.invoked) == 4

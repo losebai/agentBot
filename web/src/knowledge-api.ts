@@ -1,5 +1,6 @@
 import { ApiClient } from './api';
 import type { CatalogPage, Page } from './ai-types';
+import type { BufferTopic, BufferTopicDetail } from './knowledge-types';
 import type { KnowledgeDraft, KnowledgeEntry, KnowledgeFilters, MemoryDraft, MemoryEntry, MemoryFilters, MemoryMerge, MemoryPreview, MemoryResolve, MemoryRevision, MemoryScopeInfo, MemoryUpdate, MemoryVersion, TagCount } from './knowledge-types';
 
 /** 省略空筛选，分页游标始终携带当前提交的条件。 */
@@ -12,6 +13,14 @@ function queryString(filters: MemoryFilters = {}, cursor?: string) {
 
 /** 知识允许独立统计与直接跳页；记忆写入携带版本，批量操作必须先预览。 */
 export class KnowledgeApi extends ApiClient {
+  /** 只读取有效话题，页面切换时取消旧请求。 */
+  bufferTopics(page: number, limit: number, signal: AbortSignal) {
+    return this.request<CatalogPage<BufferTopic>>(`memory-buffer/topics?page=${page}&limit=${limit}`, 'GET', undefined, signal);
+  }
+  /** 原话与归档回执必须从服务端按同一话题读取。 */
+  bufferTopic(id: number, signal: AbortSignal) {
+    return this.request<BufferTopicDetail>(`memory-buffer/topics/${id}`, 'GET', undefined, signal);
+  }
   /** 页码参数只用于知识管理，保留原有 cursor 调用协议。 */
   listKnowledge(filters: KnowledgeFilters = {}, cursor?: string, signal?: AbortSignal,
     pagination?: {page: number; limit: number}) {

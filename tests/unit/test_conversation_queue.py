@@ -21,8 +21,47 @@ from agent_bot.services.conversation_queue import (
     ConversationQueueError,
     ConversationQueueFullError,
     ConversationResult,
+    QueuedConversation,
     QueuePolicy,
 )
+from agent_bot.services.workflow_execution import WorkflowImageRequest
+from agent_bot.services.workflow_inputs import WorkflowInputImage
+
+
+@pytest.mark.asyncio
+async def test_video_finishes_after_ordinary_deadline_and_delivers_once(queue_store) -> None:
+    """Comfy 视频跨过普通队列期限后仍由同一任务保存结果并投递。"""
+    image = WorkflowInputImage(
+        filename="a" * 64 + ".png", subfolder="chat-i2i/" + "b" * 32,
+        media_type="image/png", size_bytes=100, sha256="a" * 64,
+    )
+    job = ConversationJob.model_validate(text_job(job_id="image-" + "b" * 32).model_dump(
+        by_alias=True,
+    ) | {
+        "chatTools": (), "backgroundImage": True,
+        "workflowRequest": WorkflowImageRequest(
+            workflow_key="h3", positive_prompt="推镜", input_image=image,
+            workflow_sha256="a" * 64, output_kind="video", duration_seconds=12,
+        ),
+    })
+    processor = processor_mock()
+    processor.generate.return_value = ConversationResult(
+        kind="WORKFLOW_VIDEO", workflowVideoId="c" * 32,
+    )
+    processor.delivery_count.return_value = 1
+    queue = ConversationQueue(
+        store=queue_store, processor=processor,
+        policy=QueuePolicy(1, 2, 0.01, 0.01, 900, video_job_ttl_seconds=1500),
+        clock=lambda: job.created_at + 901,
+    )
+    with pytest.raises(ConversationJobExpiredError):
+        queue._remaining_seconds(QueuedConversation(stream_id="text", job=text_job()))
+    await queue.enqueue(job)
+    entry = (await queue_store.read_new(count=1, block_ms=1))[0]
+    await queue.process_entry(entry)
+    processor.generate.assert_awaited_once_with(job)
+    processor.deliver_part.assert_awaited_once()
+    processor.commit.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,5 @@
 """验证 Agent 发布资源、版本一致性和回退时的配置保留。"""
+import json
 import re
 from pathlib import Path
 
@@ -55,9 +56,15 @@ def test_agent_sql_is_a_packaged_nondestructive_resource():
 
 
 def test_package_versions_match():
-    """源码和项目声明必须同步到当前 Windows 发布版本。"""
+    """源码、Python 锁文件和前端两份声明必须属于同一发布版本。"""
     import agent_bot
 
     root = Path(__file__).resolve().parents[2]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert agent_bot.__version__ == project["project"]["version"] == "0.7.0"
+    lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+    package = next(item for item in lock["package"] if item["name"] == "taobot")
+    web = json.loads((root / "web/package.json").read_text(encoding="utf-8"))
+    web_lock = json.loads((root / "web/package-lock.json").read_text(encoding="utf-8"))
+    assert agent_bot.__version__ == project["project"]["version"] == "0.7.1"
+    assert package["version"] == web["version"] == agent_bot.__version__
+    assert web_lock["version"] == web_lock["packages"][""]["version"] == agent_bot.__version__

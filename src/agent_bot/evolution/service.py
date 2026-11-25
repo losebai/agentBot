@@ -74,8 +74,10 @@ class EvolutionService:
             subject = self._key('qq', facts['bot_id'], facts['speaker_id'])
             source = self._key('qq-source', facts['bot_id'], facts['source_event_id'])
             text, stamp = facts['source_text'], binding.created_at
-            memory_identity = MemoryIdentity(bot_id=facts['bot_id'],
-                user_id=facts['speaker_id'], session_id=request.session_id)
+            # 画像主体仍用匿名键；标签记忆需要用真实用户生成同一作用域。
+            if binding.user_id is not None and 'memory' in authority.allowed_tools:
+                memory_identity = MemoryIdentity(bot_id=facts['bot_id'],
+                    user_id=binding.user_id, session_id=request.session_id)
         traits = await self.store.read_traits(agent_id, subject_key=subject)
         observation = _Observation(agent_id, subject, source, text, stamp,
                                    request.session_id, memory_identity)
@@ -123,10 +125,14 @@ class EvolutionService:
                 lambda: self.memories.evolution_preferences(observation.memory_identity))
             for scope in scopes:
                 for memory in preferences:
-                    if any(source.source_kind == 'self_report' for source in memory.sources):
+                    evidence = next((
+                        source for source in memory.sources if source.source_kind == 'self_report'
+                        and source.source_ref and source.source_time is not None
+                    ), None)
+                    if evidence is not None:
                         await self.store.observe(scope, subject_key=observation.subject,
                             source_key=f'memory:{memory.id}:{memory.revision}',
-                            text=memory.content, observed_at=observation.stamp, preference=True)
+                            text=memory.content, observed_at=evidence.source_time, preference=True)
         for scope in scopes:
             await self.store.observe(scope, subject_key=observation.subject,
                 source_key=observation.source, text=observation.text, observed_at=observation.stamp)

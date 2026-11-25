@@ -103,6 +103,25 @@ class SqliteToolOperationStore:
 
         return await run_sqlite(self.path, begin)
 
+    async def resume_video(self, job_id: str, signature: str) -> VideoEffect | None:
+        """只读取原视频占位；原记录过期或签名变化时拒绝自动重新执行。"""
+        identity = self._identity(job_id, "local_workflow_generate_video")
+
+        def read(connection: sqlite3.Connection) -> VideoEffect | None:
+            """读取原任务执行状态，不修改当前事务的生成权。"""
+            record = self._read(connection, identity)
+            if record is None:
+                raise ToolOperationConflict("视频执行状态已失效，不能自动恢复")
+            if record.signature != signature:
+                raise ToolOperationConflict("视频执行参数已变化，不能自动恢复")
+            if record.status == "RUNNING":
+                return None
+            if not isinstance(record.result, VideoEffect):
+                raise ToolOperationConflict("视频回执类型无效")
+            return record.result
+
+        return await run_sqlite(self.path, read)
+
     async def complete(
         self, job_id: str, tool: EffectToolName, signature: str, result: ToolEffect,
     ) -> None:

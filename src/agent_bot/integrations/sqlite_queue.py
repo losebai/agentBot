@@ -386,6 +386,8 @@ def build_sqlite_conversation_queue(
         retry_initial_seconds=config.chat_queue_retry_initial_seconds,
         retry_max_seconds=config.chat_queue_retry_max_seconds,
         job_ttl_seconds=config.chat_queue_job_ttl_seconds,
+        video_job_ttl_seconds=(config.chat_queue_job_ttl_seconds
+                               + config.chat_local_workflow_timeout_seconds),
     )
     queue = ConversationQueue(store=store, processor=processor, policy=policy)
     image_tasks = SqliteImageTaskStore(

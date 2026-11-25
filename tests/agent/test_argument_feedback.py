@@ -14,7 +14,6 @@ from agent_bot.agent.contracts import (
     ToolDefinition,
     ToolResult,
 )
-from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.runtime import BoundTools
 
 
@@ -49,7 +48,7 @@ class CorrectingProvider:
     """首次返回一好一坏参数，下一轮依据错误修正；不调用真实模型。"""
 
     def __init__(self, *, forbidden: bool = False) -> None:
-        """可切换权限拒绝，验证该错误不能进入可纠正路径。"""
+        """可切换权限拒绝，验证错误可反馈但不能执行越权工具。"""
         self.calls = []
         self.forbidden = forbidden
 
@@ -133,16 +132,24 @@ async def test_rejected_last_batch_uses_existing_final_round_without_extra_tools
                for message in provider.calls[-1].messages)
 
 
-async def test_authorization_rejection_stays_fatal_and_does_not_execute_valid_peer(
+async def test_authorization_rejection_reaches_model_without_executing_valid_peer(
     agent_database, agent_params, seeded_model,
 ):
-    """未知或未授权工具仍立即失败，不能伪装成可修正参数问题。"""
+    """越权仍拒绝整批副作用，错误交给模型回答，不直接终止会话。"""
     tools, provider = CheckedTools(), CorrectingProvider(forbidden=True)
-    service = service_for(agent_database, agent_params, tools=tools)
+    service = service_for(agent_database, agent_params, tools=tools, maximum_tool_calls=2)
     service.providers["openai-chat"] = provider
-    with pytest.raises(AgentError, match="AGENT_TOOL_UNAUTHORIZED"):
-        await service.complete(request(), ExecutionAuthority(entry="qq", allowed_tools=("lookup",)))
-    assert tools.invoked == [] and len(provider.calls) == 1
+    result = await service.complete(
+        request(), ExecutionAuthority(entry="qq", allowed_tools=("lookup",)),
+    )
+    assert result.content == "根据已有事实回答"
+    assert tools.invoked == [] and len(provider.calls) == 2
+    feedback = [message.tool_result for message in provider.calls[-1].messages
+                if message.tool_result]
+    assert [json.loads(item.content)["error"]["code"] for item in feedback] == [
+        "AGENT_TOOL_BATCH_REJECTED", "AGENT_TOOL_UNAUTHORIZED",
+    ]
+    assert all(item.is_error for item in feedback)
 
 
 @pytest.mark.parametrize("arguments,field,rule", [

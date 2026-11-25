@@ -1,12 +1,70 @@
 """QQBot 生命周期适配只管理渠道资源的离线测试。"""
 
 import asyncio
+import sqlite3
 import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from tests.unit.test_plugin_settings import valid_config
+
+from agent_bot.memory.buffer import MemoryBufferStore
+from agent_bot.settings import DatabaseParams
+
+
+@pytest.fixture
+def cleanup_buffer_path(tmp_path: Path) -> Path:
+    """在临时目录建立完整业务库，维护循环只使用测试数据。"""
+    path = tmp_path / "buffer-cleanup.sqlite3"
+    sql = Path(__file__).resolve().parents[2] / "sql/agent_bot_init.sqlite.sql"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(sql.read_text("utf-8"))
+    return path
+
+
+async def test_memory_maintenance_purges_expired_buffer_after_capture_is_disabled(
+    chat_plugin, monkeypatch, cleanup_buffer_path: Path,
+):
+    """关闭采集和长期记忆后，QQ 维护仍删除到期记录，保留活跃数据。"""
+    buffer = MemoryBufferStore(
+        DatabaseParams(backend="sqlite", sqlite_path=str(cleanup_buffer_path)),
+    )
+    scope = "a" * 64
+    now = datetime.now(UTC)
+    old = now - timedelta(hours=25)
+    topic = await buffer.create_topic(scope, "旧话题", now=old)
+    await buffer.append_message(scope, topic, "old-message", "旧原话", observed_at=old, now=old)
+    await buffer.put_ttl(
+        scope, "old-ttl", "旧天气", observed_at=old, now=old, ttl=timedelta(hours=2),
+    )
+    await buffer.put_ttl(
+        scope, "live-ttl", "新天气", observed_at=now, now=now, ttl=timedelta(hours=2),
+    )
+    live_topic = await buffer.create_topic(scope, "新话题", now=now)
+    await buffer.append_message(
+        scope, live_topic, "live-message", "新原话", observed_at=now, now=now,
+    )
+
+    monkeypatch.setattr(
+        chat_plugin.plugin_config, "chat_auto_decision_memory_buffer_enabled", False,
+    )
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_tagged_memory_enabled", False)
+    monkeypatch.setattr(chat_plugin, "group_recent_context_store",
+                        Mock(cleanup_expired=Mock(return_value=0)))
+    monkeypatch.setattr(chat_plugin, "_memory_buffer_store", buffer)
+    sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+    monkeypatch.setattr(chat_plugin.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await chat_plugin._memory_cleanup_loop()
+
+    with sqlite3.connect(cleanup_buffer_path) as connection:
+        assert connection.execute(
+            "SELECT buffer_type, source_event_id FROM chat_memory_buffer ORDER BY id",
+        ).fetchall() == [("ttl", "live-ttl"), ("topic", None), ("message", "live-message")]
+    assert [call.args for call in sleep.await_args_list] == [(3600,), (3600,)]
 
 
 async def test_memory_maintenance_sleeps_and_review_survives_group_cleanup_failure(
@@ -23,6 +81,9 @@ async def test_memory_maintenance_sleeps_and_review_survives_group_cleanup_failu
     }))
     monkeypatch.setattr(chat_plugin, "group_recent_context_store", group)
     monkeypatch.setattr(chat_plugin, "_tagged_memory_store", store)
+    monkeypatch.setattr(
+        chat_plugin, "_memory_buffer_store", Mock(purge_expired=AsyncMock(return_value=0)),
+    )
     with pytest.raises(asyncio.CancelledError):
         await chat_plugin._memory_cleanup_loop()
     assert sleep.await_count == 2

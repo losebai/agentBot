@@ -32,11 +32,16 @@ from agent_bot.jobs.executor import JobAgentExecutor
 from agent_bot.jobs.service import JobService
 from agent_bot.jobs.store import JobStore
 from agent_bot.jobs.tools import JobTools
+from agent_bot.knowledge.enhancement import KnowledgeEnhancement
+from agent_bot.knowledge.review import KnowledgeReviewStore
 from agent_bot.knowledge.store import KnowledgeStore
 from agent_bot.media.download import QQImageDownloader
 from agent_bot.media.providers import MediaProvider
 from agent_bot.media.resources import MediaResources
 from agent_bot.media.service import MediaGenerationService
+from agent_bot.memory.admission import TopicAdmission
+from agent_bot.memory.buffer import MemoryBufferStore
+from agent_bot.memory.context import MemoryContext
 from agent_bot.models import LlmRequestOptions
 from agent_bot.services.request_deadline import remaining_timeout
 from agent_bot.settings import (
@@ -128,6 +133,12 @@ def build_core_state(
     media_service = MediaGenerationService(
         catalog, CredentialResolver(), MediaProvider(), media_resources,
     ) if media_resources is not None else None
+    memories = TaggedMemoryStore(database, connect=database_pool.connect,
+                                 secret=config.chat_session_secret.get_secret_value())
+    enhancement = KnowledgeEnhancement.from_config(config)
+    search_knowledge = (KnowledgeStore(database, connect=database_pool.connect,
+                                       enhancement=enhancement)
+                        if enhancement is not None or knowledge_store is None else knowledge_store)
     agent_service = AgentService(
         agent_catalog,
         AgentRunStore(
@@ -153,8 +164,7 @@ def build_core_state(
             dsh_tools=dsh_tools,
             # 配置热刷新会排空旧请求再发布新核心，调用始终复核本代主人集合。
             host_tools=HostTools(lambda: config.superusers),
-            knowledge_store=(knowledge_store if knowledge_store is not None else
-                             KnowledgeStore(database, connect=database_pool.connect)),
+            knowledge_store=search_knowledge,
             job_tools=JobTools(job_store) if config.chat_job_enabled else None,
             material_store=media_resources.materials if media_resources else None,
             media_store=media_resources.store if media_resources else None,
@@ -180,8 +190,7 @@ def build_core_state(
             EvolutionStore(database, connect=database_pool.connect,
                            knowledge_review_enabled=config.chat_auto_decision_knowledge_enabled),
             secret=config.chat_session_secret.get_secret_value(),
-            memories=TaggedMemoryStore(database, connect=database_pool.connect,
-                secret=config.chat_session_secret.get_secret_value()),
+            memories=memories if config.chat_tagged_memory_enabled else None,
             automatic_decision=AutomaticDecisionService(evolution_ai, config),
         ),
     )
@@ -189,8 +198,30 @@ def build_core_state(
         agent_service, job_store,
         SettingsStore(database, connect=database_pool.connect, static_config=config),
     )
+    # 缓冲是明确启用的行为，分类复用决策模型但不依赖其他自动动作开关。
+    memory_context = None
+    if config.chat_auto_decision_memory_buffer_enabled:
+        memory_context = MemoryContext(
+            MemoryBufferStore(database),
+            python_service, model=config.chat_auto_decision_model,
+            timeout_seconds=config.chat_auto_decision_timeout_seconds,
+            secret=config.chat_session_secret.get_secret_value(),
+            promotion_policy=config.chat_memory_buffer_promotion,
+            admission=(
+                TopicAdmission(memories, automatic_decision)
+                if config.chat_tagged_memory_enabled and not config.chat_active_actions_paused
+                else None
+            ),
+            knowledge=(
+                KnowledgeReviewStore(database, connect=database_pool.connect)
+                if config.chat_auto_decision_knowledge_enabled
+                and not config.chat_active_actions_paused
+                else None
+            ),
+        )
     ai_client = RoutingAiClient(
         python_service,
+        memory_context=memory_context,
         legacy_system_prompt=config.chat_system_prompt,
         automatic_decision=automatic_decision,
         timeout_seconds=config.chat_timeout_seconds,

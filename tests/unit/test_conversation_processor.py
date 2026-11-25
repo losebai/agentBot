@@ -401,13 +401,18 @@ async def test_empty_or_cleaned_reply_is_not_explicit_silence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tools", [(), ("mention_member",)])
+@pytest.mark.parametrize("answer", [
+    '["第一条", "```py\\nx = 1\\n\\ny = 2\\n```"]',
+    '["第一条"]\n["```py\\nx = 1\\n\\ny = 2\\n```"]',
+    '{"消息内容":"第一条"}\n{"消息内容":"```py\\nx = 1\\n\\ny = 2\\n```"}',
+])
 async def test_multi_reply_preserves_model_boundaries_and_mentions_first_only(
-    monkeypatch, chat_plugin, tools, multi_reply_session,
+    monkeypatch, chat_plugin, tools, multi_reply_session, answer,
 ):
-    """工具和普通回复共用分条协议，字符分段配置不能破坏模型声明的边界。"""
+    """单个或连续 JSON 在普通和工具回复中均按原边界发送，只在首条提醒。"""
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", True)
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_chunk_chars", 1)
-    agent = AsyncMock(return_value='["第一条", "```py\\nx = 1\\n\\ny = 2\\n```"]')
+    agent = AsyncMock(return_value=answer)
     monkeypatch.setattr(chat_plugin.chat_service, "generate_queued", agent)
     bot = onebot_mock()
     monkeypatch.setattr(chat_plugin, "_queued_bot", lambda _: bot)

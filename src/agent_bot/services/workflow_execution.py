@@ -155,6 +155,12 @@ class ComfyClientPort(Protocol):
         """只返回已验证的单个视频。"""
         ...
 
+    async def resume_video(
+        self, prompt_id: str, *, endpoint: str, output_node_id: str,
+    ) -> GeneratedWorkflowVideo:
+        """只读取已提交的上游视频任务。"""
+        ...
+
 
 class WorkflowImageCollector:
     """并发安全地限制并保留一次 Agent 请求生成的图片。"""
@@ -392,3 +398,17 @@ class WorkflowExecutionService:
     async def generate_video(self, **kwargs) -> GeneratedWorkflowVideo:
         """独立入口禁止生图工具选择视频工作流，也禁止视频工具使用图片工作流。"""
         return await self.generate(**kwargs, _video=True)
+
+    async def resume_video(
+        self, *, workflow_key: str, workflow_sha256: str | None,
+        prompt_id: str, endpoint: str,
+    ) -> GeneratedWorkflowVideo:
+        """沿原工作流快照确定输出节点，禁止版本变化后读取不属于原任务的产物。"""
+        definition = await finish_database_write(lambda: self._store.get_executable(workflow_key))
+        if (definition.workflow_type != "image_to_video"
+                or definition.execution_sha256 != workflow_sha256
+                or definition.output_node_id is None):
+            raise WorkflowExecutionError("WORKFLOW_CHANGED", "视频工作流已变化")
+        return await self._client.resume_video(
+            prompt_id, endpoint=endpoint, output_node_id=definition.output_node_id,
+        )

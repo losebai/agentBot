@@ -26,6 +26,10 @@ class ConversationSourceBinding:
     session_id: str
     source: dict[str, str]
     created_at: datetime
+    # 只绑定这一条队列请求，同会话的派生调用不能复用它入库。
+    request_id: str | None = None
+    # 原始用户 ID 只留在宿主绑定中，不写入历史来源字典或模型输入。
+    user_id: str | None = None
 
 
 current_conversation_source: ContextVar[ConversationSourceBinding | None] = ContextVar(

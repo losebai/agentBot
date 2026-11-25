@@ -2,7 +2,7 @@
 
 > 文档用途：记录 `agentBot` 主仓库与 `taobot-tenant` 租户仓库的当前实现差异，作为后续修改前的对照基线。
 >
-> 更新时间：2026-11-23
+> 更新时间：2026-11-25
 
 ## 对照基线
 
@@ -10,8 +10,9 @@
 | --- | --- | --- |
 | 本地目录 | `D:\items\web\agentBot` | `D:\items\web\taobot-tenant` |
 | 发布包名 | `taobot` | `taobot-tenant` |
-| `pyproject.toml` 版本 | `0.7.0` | `0.7.0` |
-| 当前提交 | `8cd08a4` | `2fa3637` |
+| `pyproject.toml` 版本 | `0.7.1` | `0.7.1` |
+| 当前分支 | `0.7.1` | `0.7.1` |
+| 当前提交（版本改动尚未提交） | `2df015e` | `8b22b7b` |
 | 产品定位 | 单实例机器人管理工作台 | 多租户 Agent 网关与租户工作台 |
 
 两仓库没有共同 Git 提交祖先，以上差异按当前提交的源代码和页面入口整理。两个工作区在本次记录时都存在未提交修改；未提交内容不视为稳定发布基线，后续合并或同步必须逐项核对。
@@ -63,7 +64,7 @@
 
 ## 数据库、迁移与发布差异
 
-- 租户仓库包含租户表、权限、数据范围、Token 用量和主动问候结构；0.7.0 新库仍使用 `sql/v0.6.8.sql`、`sql/v0.6.8.sqlite.sql`，既有库仍使用 `sql/mysql/v0.6.10.sql`、`sql/sqlite/v0.6.10.sql` 已登记的历史增量。
+- 租户仓库包含租户表、权限、数据范围、Token 用量和主动问候结构；0.7.1 新库仍使用 `sql/v0.6.8.sql`、`sql/v0.6.8.sqlite.sql`，正式增量按迁移所属版本分别归档到 `sql/mysql/v版本号.sql`、`sql/sqlite/v版本号.sql`；每个后端、每个版本一个文件。主动问候提示词保留在已发布的 `v0.7.0.1.sql`，记忆缓冲表归入 `v0.7.1.sql`。
 - 租户仓库的迁移加载按 `taobot-tenant` 发布包读取合并迁移片段；主仓库使用自己的 `taobot` 资源和版本迁移流水。
 - 两边的初始化 SQL、迁移版本、包名和启动命令不能直接混用；统一仓库前必须先确定数据库升级起点和资源包布局。
 
@@ -84,6 +85,293 @@
 
 ## 变更记录
 
+### 2026-11-25（兼容连续多个 JSON 并逐条发送：已同步）
+
+- 仓库：`agentBot`、`taobot-tenant`；先同步登记，再修改多条回复解析及直接测试。
+- 原因：连续两个 JSON 会被 `json.loads` 拒绝，现有解析失败分支把整段原文作为单条发送。
+- 计划：用户明确要求兼容此异常，不因连续多个 JSON 报错。按顺序解码完整 JSON 序列，展开字符串数组，以及现有单条模式已支持的 JSON 字符串和 `消息内容` 单字段包装，形成有序消息列表后走原有分条发送。提示词仍要求仅输出一个 JSON 数组，每个元素对应一条消息。
+- 范围：两仓 `services/multi_reply.py`、`test_multi_reply.py`、`test_conversation_processor.py`；保留现有非 JSON 单条处理、条数和非空校验、沉默约定，不改页面、数据库或模型重试机制。先前拟改为解析失败直接报错的方案已撤销，未实施。
+- 验证：两仓前台运行解析测试及队列多条回复相关定向 pytest（`--no-cov -x`），修改代码 Ruff 和差异空白检查；覆盖两个 JSON 顺序投递、转义和代码块边界、普通/工具回复。禁止真实 QQ 与模型调用，验证失败即停止报告。
+- 实际结果：两仓解析器改用 `JSONDecoder.raw_decode` 按文档边界顺序解析，再统一执行原有消息清理及条数校验；连续数组、字符串、`消息内容` 包装均正常分条，不再合并 JSON 原文。提示词强调单个数组。已覆盖字符串内部括号、换行、反斜杠及代码块，完整解析失败时保留原有整段正文处理，避免丢失尾部。
+- 验证通过：两仓 `uv run --no-sync ruff check src/agent_bot/services/multi_reply.py tests/unit/test_multi_reply.py tests/unit/test_conversation_processor.py`；设置 `PYTHONPATH=src;tests` 后执行 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_multi_reply.py tests/unit/test_conversation_processor.py -k 'multi_reply or explicit_silence or empty_or_cleaned_reply' --disable-socket --allow-hosts=127.0.0.1,::1`，主仓 **140 passed、87 deselected**，租户 **141 passed、89 deselected**。发送替身确认普通/工具路径都发送两条、仅首条 @ 提醒、正文不含外层 JSON。
+- 状态与边界：本项已同步并通过定向验证；未调用真实 QQ 或付费模型，未部署。只兼容完整连续 JSON 及已确认的消息包装，不推断任意对象字段；原有最大条数与非空消息约束继续生效。
+
+### 2026-11-25（工具与记忆错误回传模型：两仓同步，定向验收通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；先登记共同错误处理行为，再修改直接调用边界及相关测试。
+- 问题：`qq-dfbaf994fa294f1dbd1d5b1f3261f041` 在前置模型调用约 30 秒超时后直接结束；记忆分类的 `MEMORY_CONTEXT_INVALID` 同样被路由转成顶层拒绝，工具异常也会打断 Agent。
+- 计划：工具校验、执行与结果拒绝保留真实错误码/异常类型，作为失败 tool 结果交回原模型循环；记忆分类和召回失败作为本轮错误上下文交给回复模型。沿用已有权限、调用额度、请求截止时间和取消释放边界，不自动重放失败调用，不把错误记为成功，不写入无效记忆。
+- 影响：QQ 普通文本和 Agent 回复、管理端 Agent 工具错误反馈；不修改页面、数据库结构、配置、发布版本或运行服务。
+- 验证：两仓前台执行对应记忆路由、工具反馈、并发与归档定向 pytest（`--no-cov -x`），以及修改文件 Ruff、差异空白检查；按用户最新要求，失败后继续定位、修复并重跑相关检查，保留真实失败记录。
+- 实际修改：两仓 `ai/routing.py` 将记忆分类/召回失败作为带阶段、真实错误码和异常类型的本轮上下文传入回复模型；`agent/graph.py` 将工具异常转成失败回执并保留同批结果；`agent/tools/langchain.py`、`validation.py` 将校验拒绝交给模型，同时拒绝整批副作用。同步修改记忆路由、权限反馈、LangChain 和并发归档回归用例。
+- 已通过：两仓 `uv run --no-sync ruff check src/agent_bot/agent/graph.py src/agent_bot/agent/tools/langchain.py src/agent_bot/agent/tools/validation.py src/agent_bot/ai/routing.py tests/agent/test_argument_feedback.py tests/agent/test_langchain_tools.py tests/agent/test_parallel_tools.py tests/unit/test_memory_context.py`。
+- 主仓验证：以前台命令设置 `PYTHONPATH=src;tests` 后运行 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_memory_context.py tests/agent/test_argument_feedback.py tests/agent/test_parallel_tools.py tests/agent/test_langchain_tools.py tests/agent/test_tool_records.py tests/agent/test_graph.py tests/agent/test_service.py --disable-socket --allow-hosts=127.0.0.1,::1`，结果 **40 passed、1 failed（44.88 秒）**；此前的记忆处理和参数/权限反馈测试通过。
+- 首次失败：`test_parallel_queries_overlap_and_preserve_protocol_order` 在 `tests/agent/test_parallel_tools.py:108` 等待首批四个调用进入执行的 3 秒限时内超时，当时根因未定；后续定位和修复见下。
+- 继续计划：用户明确纠正“验证失败不允许停下”；先在两仓 `AGENTS.md` 固定该协作规则，再定位并发测试的实际前置错误，修复必要的实现或测试依赖，继续完成错误回传的有效验证。已通过且未受后续改动影响的检查不重复执行，不修改其他正在进行的发布工作。
+- 已定位：前台直接调用真实 `build_agent_graph` 复现 `AttributeError: 'QueryTools' object has no attribute 'usage_contexts'`，发生在图构建阶段；主仓共享替身 `tests/agent/test_engine.py::Tools` 缺少生产 `BoundTools` 已有的使用规则上下文字段，导致并发测试等待未启动的工具。租户替身已有该字段，主仓同步补齐后继续运行失败项及剩余检查。
+- 继续结果：两仓 `AGENTS.md` 已明确验证失败须继续定位、修复和重跑受影响检查；主仓测试替身补齐 `usage_contexts=()`，与生产契约及租户现有替身一致，未放宽并发等待条件、删除断言或修改生产图来兼容测试。
+- 主仓后续验证：设置 `PYTHONPATH=src;tests`，运行 `uv run --no-sync pytest --no-cov -x -q tests/agent/test_parallel_tools.py tests/agent/test_langchain_tools.py tests/agent/test_tool_records.py tests/agent/test_graph.py tests/agent/test_service.py tests/agent/test_engine.py --disable-socket --allow-hosts=127.0.0.1,::1`，**106 passed（11.77 秒）**；加上上轮未受替身修改影响的 40 项，主仓本次定向范围共 146 项通过。
+- 租户验证：同样设置 `PYTHONPATH=src;tests`，运行 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_memory_context.py tests/agent/test_argument_feedback.py tests/agent/test_parallel_tools.py tests/agent/test_langchain_tools.py tests/agent/test_tool_records.py tests/agent/test_graph.py tests/agent/test_service.py tests/agent/test_engine.py --disable-socket --allow-hosts=127.0.0.1,::1`，**144 passed（52.12 秒）**。
+- 最终检查：主仓新增修改的 `tests/agent/test_engine.py` Ruff 通过，两仓原有修改文件 Ruff 已通过；本次文件差异空白检查通过。工具错误/超时及结果拒绝交回模型、同批成功保留、权限拒绝无副作用、无效记忆不写入、取消资源释放均由定向用例覆盖。
+- 状态与边界：**两仓同步，定向验收通过**。未连接真实 QQ/付费模型或修改真实数据库，未构建发布包、提交或部署。本次覆盖工具与记忆子步骤失败；主回复模型自身不可用、请求总期限耗尽和外部取消仍沿用既有终止边界，不宣称这些情况下必然生成回复。
+
+### 2026-11-25（两仓同步更新 0.7.1：版本已修改，主仓包验收失败）
+
+- 仓库：`taobot-tenant`、`agentBot`；用户确认 `0.7.0.1` 已发布，本次新变更使用 `0.7.1`。
+- 计划：两仓先新建并切换到 `0.7.1` 分支，统一 Python 包、运行版本、Web 包及锁文件版本；将未发布的 `memory-buffer-v1` 归入各后端唯一的 `v0.7.1.sql`，同步迁移清单、打包声明、当前版本说明和直接相关测试。租户已发布的 `tenant-greeting-prompt-v1` 继续属于 `0.7.0.1`，其他已发布迁移版本、正文及校验和保持不变。
+- 影响：本地版本和发布资源准备，已有数据库按登记流水升级到 `0.7.1`；完整初始化保留当前全部结构。保留两仓其他已有改动，不修改真实数据库，不推送或部署。
+- 验证：两仓版本/锁文件一致性、历史迁移摘要、隔离 SQLite 从旧版升级至 `0.7.1` 的流水与数据保留、定向 Ruff、安装资源及 wheel/sdist 包检查；上轮临时脚本清理失败已记录，本轮使用明确关闭连接的验证路径。失败即停，不自动重试。
+- 实际修改：两仓已新建并切换 `0.7.1` 分支，Python 声明/运行版本、`uv.lock`、Web 包与锁文件均为 `0.7.1`；记忆缓冲增量及迁移目标版本均归入 `0.7.1`，租户 `0.7.0.1` 仅保留已发布的提示词迁移。补齐两仓 `UPGRADE-0.7.1.md`、打包引用、当前源码说明和定向测试；完整初始化结构保持原有当前内容。此条取代上轮把未发布缓冲增量留在 `0.7.0.1`/`0.7.0` 的版本归属。
+- 静态核对：前台 Python 脚本核对两仓版本与锁文件、每个版本唯一 SQL、资源映射；与 Git HEAD 比较，租户 46 个、主仓 36 个已发布 SQL 片段的正文/校验和及迁移版本、顺序全部一致。两仓定向 `uv run --no-sync ruff check` 通过。
+- 后端验证：租户执行 `uv run --no-sync pytest --no-cov -x -q tests/agent/test_release.py tests/media/test_release.py tests/unit/test_database_upgrade.py::test_release_071_upgrades_completed_database_without_tenants tests/unit/test_database_upgrade.py::test_memory_buffer_upgrade_preserves_data_and_matches_fresh_schema tests/unit/test_database_upgrade.py::test_four_part_release_follows_three_part_database_version`，**12 passed**；主仓执行发布与媒体测试、缓冲表升级、版本比较及片段校验和用例，**14 passed**。覆盖租户 `0.7.0.1 → 0.7.1` 只新增缓冲迁移、旧流水/业务数据保留及重复启动无增量。
+- 安装与构建：两仓 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_unified_package.py::test_installed_package_resources_share_wheel_layout` 各 **2 passed**，wheel/editable 隔离安装读取全部迁移资源成功。两仓 `npm --prefix web run build` 通过（均有大于 500 kB 的现有打包体积提示），`uv build --offline --out-dir dist/release-0.7.1` 均产出 0.7.1 wheel/sdist。
+- 包验收：租户 `uv run --no-sync python tools/check_package.py dist/release-0.7.1/taobot_tenant-0.7.1-py3-none-any.whl` 通过，**399 项资源**。主仓对应 `taobot-0.7.1-py3-none-any.whl` 检查退出码 **1**：`tools/check_package.py` 调用 `read_sql_section` 解析 `agent-media-models` 时抛出 `ValueError: SQL 迁移片段缺失或重复：agent-media-models`。尚未确认包内解析失败的根因，不把构建成功等同包验收通过。
+- 状态与边界：**部分同步，主仓包验证失败并停止**。失败后未修改解析器或自动重跑，未执行后续差异空白检查或刷新工作区现有 editable 环境。未运行全量测试或真实 MySQL 升级，未连接真实业务库、提交、推送或部署；构建产物保留在两仓 `dist/release-0.7.1/`，主仓产物不能标记为验收通过。
+
+### 2026-11-25（SQL 按每个版本归档：部分同步，验证中止）
+
+- 仓库：`taobot-tenant`、`agentBot`；用户纠正规则为每个版本保留一个 `v版本号.sql`，MySQL、SQLite 继续分目录维护。
+- 计划：租户仓库按现有迁移清单的版本拆分 `v0.6.10.sql` 合集，同版本迁移保存在同一文件，`0.7.0.1` 增量归入 `v0.7.0.1.sql`；同步迁移引用、显式打包声明、文件名校验、SQL 说明与协作规则。主仓库已按版本分文件，同步规则并核验其现有版本归属。
+- 影响：仅 SQL 资源归档及其直接加载、打包约束；保留迁移 ID、版本、执行顺序、片段正文与校验和，不改业务结构、初始化结构或发行版本，不执行现有数据库升级。
+- 验证：两仓核对全部迁移归属及拆分前后片段摘要；运行隔离 SQLite 的缓冲表迁移和重复启动检查、相关 Ruff、wheel 构建与包检查；任一验证失败即停止并记录。
+- 实际修改：租户仓库将 24 项迁移按清单拆为 10 个版本、两种后端共 20 份 SQL，两个 `0.7.0.1` 片段已归入 `v0.7.0.1.sql`，版本元数据保留在首个版本 `v0.5.9.sql`；迁移引用与 wheel/sdist 显式收集同步。两仓协作规则、SQL 说明、构建与包检查均要求文件名匹配迁移版本；主仓库现有 SQL 归属不变。租户包安装测试补充全部迁移片段的资源读取核对，尚未运行。
+- 验证命令：租户仓库前台执行 `./.venv/Scripts/python.exe -`，读取拆分前快照逐项比较 SQL，并用临时 SQLite 验证旧资源流水在新资源下继续有效。48 个片段的正文/校验和、24 项迁移的 ID/版本/顺序及每版本唯一文件检查通过；隔离数据库的历史流水不变、无需重跑迁移、业务数据保留断言已执行，但整条命令退出码为 1。
+- 失败原因：本轮临时验证脚本使用 SQLite 连接上下文但未显式关闭连接，`TemporaryDirectory` 退出清理 `business.sqlite3` 时发生 Windows `PermissionError: [WinError 32]`。这是本轮验证脚本的资源释放错误；不能把该命令记为通过。失败后未修补脚本或自动重跑。
+- 状态与风险：**部分同步，验证失败并中止**。实现修改已同步，主仓库有效验证、两仓定向 pytest、Ruff、wheel/sdist 构建及包检查尚未执行；当前 editable 安装资源尚未刷新，不可将源码拆分视为安装资源已可用。本轮未修改真实业务库、未启动服务、未发布；临时验证目录由失败清理遗留。
+
+### 2026-11-25（记忆中心临时话题 HTTP 500：两仓同步，定向验收通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant` 同步。
+- 范围：正式管理运行时为临时话题列表、统计和详情提供宿主数据库的只读查询对象；沿用原数据结构、认证和租户范围。
+- 结果：正式管理运行时适配器提供临时话题查询，管理路由通过同一能力读取列表和详情；解决原路由访问适配器未暴露的 `database_params` 引发的 `AttributeError`。
+- 验证：两仓 `uv run --no-sync pytest --no-cov -x -q tests/admin/test_knowledge_routes.py` 分别通过 7 项和 8 项，使用正式管理适配器和隔离 SQLite，覆盖概况 `page=1&limit=1` 的计数、空列表、详情、认证及租户范围。修改文件的 Ruff 检查和 Git 变更空白检查通过。
+- 验证边界：未连接现有业务库、未重启或部署；本修复不新增 SQL 或配置。
+
+### 2026-11-25（记忆中心基础概况与布局：两仓同步，定向验收通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant` 同步。
+- 范围：管理界面「记忆中心」统一页面边距和栏目导航，增加默认「基础概况」，保留「长期记忆」和「QQ 临时话题」独立栏目。概况复用现有状态和话题接口，不更改 API、数据结构或权限。
+- 结果：默认概况显示当前有效长期记忆、当前有效 QQ 临时话题、北京时间今日召回次数和命中率；读取失败单独显示。三个栏目使用同一标题和内容边距，临时话题保留一个列表入口。
+- 验证：两仓 `npm --prefix web test -- --run src/components/MemoryCenter.test.tsx` 各通过 2 项，`npm --prefix web run typecheck` 通过。Edge 使用模拟 API 在 1200 px 和 390 px 核对三个栏目对齐，无整页横向溢出。变更空白检查通过。
+- 验证边界：未连接真实管理 API，未部署；无需 SQL 或配置修改。
+
+### 2026-11-25（租户机器人配置与 QQ 归属误报修复：同步核对计划）
+
+- 仓库：`agentBot`、`taobot-tenant`；先登记再修改，保留双方已有未提交修改。
+- 计划：租户仓接通管理员租户机器人设置，补齐回复长度的租户读取，阻止租户筛选下写平台配置；核实并修复已分配 QQ 被误报未分配的直接原因。主仓保持单实例架构，核对是否涉及共有运行时逻辑，涉及则同步修复和定向验证。
+- 影响：租户特有设置和路由在主仓没有对应模块，当前标记“未同步”；不为本次缺陷新增主仓租户架构，不修改数据库表结构。
+- 验证：租户仓隔离数据库、接口与前端定向测试、类型检查和 Ruff；主仓如有公共代码改动则分别执行对应检查，文档和规则核对内容及格式。
+- 发布规则：以后每次发布前新建并切换到以版本号原文命名的分支（如 `0.7.0.2`），不加前缀；同步写入两仓 `AGENTS.md`。本次尚未确定新发布版本。
+- 核对结果：主仓 `AccountTokenAdapter` 没有租户版手动正向 WS 热接入的 `_spawn_forward`，也没有租户设置模块；不能直接移植清理租户管理上下文的修复。本轮只同步发布分支规则，租户特有行为保持“未同步”，不冒称两仓功能一致。
+- 实际结果：两仓 `AGENTS.md` 已同步版本号原文分支规则。租户仓实现管理员独立机器人表单、回复长度覆盖、旧共享设置拒绝租户范围写入，以及长期正向 WS 任务不继承管理请求上下文。主仓没有相应租户 API 或热接入任务创建点，未修改普通版业务代码。
+- 租户验证：定向 Ruff 通过；后端四个相关文件 **217 passed、1 failed**，唯一失败为旧 `TENANT_ROUTE_UNBOUND` 提示断言，新增加的隔离及热接入路由回归均通过。失败后未继续前端检查、构建或部署，也未修改此旧断言。
+- 状态：**部分完成、验证失败、租户专属能力未同步**。主仓仅核对两仓发布分支规则文本，未运行无关业务测试。当前没有新发布版本或发布分支，没有改动线上服务。
+
+### 2026-11-25（记忆中心临时话题及归档去向：两仓同步，定向验收通过）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步。
+- 计划：增加有效 QQ 话题的只读分页和详情，展示原话来源以及由标签记忆操作回执、知识审核回执证实的归档目标。
+- 影响：管理端记忆中心、只读 API；租户仓在追加话题原话的事务中登记可信作用域归属，未登记的旧话题仅全局管理员可查。复用现有表，无新迁移。
+- 验证：两仓缓冲存储、管理接口及记忆中心定向用例，前端类型检查。
+- 实际结果：两仓增加「长期记忆」「QQ 临时话题」页签。话题详情显示最近 50 条有效原话、晋级资格、知识审核状态和可访问的归档链接；新标签记忆回执绑定话题 ID，知识链接来自既有审核回执。过期话题不返回，旧的标签记忆回执没有话题 ID 时不补造链接。
+- 验证结果：主仓 `uv run pytest --no-cov tests/admin/test_knowledge_routes.py tests/unit/test_memory_buffer.py tests/unit/test_memory_context.py` 23 项通过。租户仓缓冲 3 项通过，管理与语境 23 项经定向验证均通过（21 项初次通过；用正常租户创建流程和当前 SQL 修正夹具后，最末两项以 `-k 'tenant_scoped or promoted_group_topics'` 复验通过）。两仓 `npm --prefix web test -- --run src/components/MemoryCenter.test.tsx` 各 2 项通过，`npm --prefix web run typecheck` 和修改范围 Ruff 通过。
+- 未覆盖：未连接真实 MySQL 或部署；上轮知识页分页与统计用例不在本次验证范围。
+
+### 2026-11-25（记忆中心来源摘录可见性：两仓验收通过）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步。
+- 计划：检查来源摘录及父元素的计算样式，按实测结果修正界面或用例，保留来源和历史的可见性断言。
+- 影响：记忆中心来源详情验收。
+- 验证：两仓定向执行 `MemoryCenter.test.tsx`。
+- 结果：诊断发现摘录本身可见，弹窗处于 `ant-zoom-appear-prepare` 且计算透明度为 0；变更用例等待该阶段结束后断言可见性，移除诊断输出。两仓 `npm --prefix web test -- --run src/components/MemoryCenter.test.tsx` 均为 1 通过。未修改运行代码。
+
+### 2026-11-25（记忆中心详情可见性：测试改动已同步，验收失败）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步。
+- 计划：在 `MemoryCenter.test.tsx` 使用现有测试惯例关闭 Ant Design 动画，核实来源与版本历史可见性断言。
+- 影响：长期记忆来源详情的组件测试；不涉及管理端运行逻辑和数据库。
+- 验证：两仓分别运行 `npm --prefix web test -- --run src/components/MemoryCenter.test.tsx`。
+- 实际结果：两仓仅在该用例中设置 `motion: false`，保留原有可见性断言。两仓均为 0 通过、1 失败；摘录仍存在于 DOM 中，但 `toBeVisible()` 失败。
+- 未解决：关闭动画未解决问题，尚未定位导致不可见的元素或样式。按验证失败即停规则未扩改或复跑；知识页分页与统计未重测，临时话题和归档去向未接入。
+
+### 2026-11-25（记忆中心长期记忆来源视图：代码已同步，验收部分通过）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步。
+- 计划：管理端增加只读记忆中心入口，复用长期标签记忆的列表、筛选及版本详情，把真实来源证据呈现为时间线。
+- 影响：管理端导航和记忆详情；本切片无数据库或业务权限变更。临时话题及归档去向另行实施。
+- 验证：两仓前端类型检查和记忆详情页面测试。
+- 实际结果：两仓桌面导航及移动端“更多”新增“记忆中心”，复用现有授权列表与详情；来源摘录、事件时间与引用以时间线展示，可读版本历史。只读入口不提供新增、编辑、遗忘、批量操作或冲突处置。
+- 验证结果：两仓 `npm --prefix web run typecheck` 与定向 `git diff --check` 通过。运行 `npm --prefix web test -- --run src/components/MemoryCenter.test.tsx src/pages/Knowledge.test.tsx src/pages/MemoryScopeTitles.test.tsx`，主仓 **4 通过、4 失败**，租户仓 **6 通过、2 失败**。
+- 未解决：两仓新增用例均找到原话摘录，但在 `toBeVisible()` 断言失败，原因待查；主仓另有 3 个知识页分页或统计用例失败，租户仓另有 1 个知识页跳页用例超时。按验证失败即停规则，没有扩改、复跑或部署；临时话题及归档去向未接入。
+
+### 2026-11-24（记忆漏斗 Hindsight REST 增强：实现已同步，验收部分通过）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步。
+- 计划：新增可选运行配置，把漏斗审核通过的通用知识索引到指定 Hindsight bank；现有知识检索合并外部相关候选，始终以本地记录、租户范围和正文版本为准。独立 REST 模块持有接口细节，不上送缓冲原话、私聊事实或人格证据。
+- 影响：记忆设置、知识收录后的外部索引与知识检索；无数据表改动。离线验证设置脱敏、外部请求/回执、租户范围和忽略失效命中。
+- 收尾：补充漏斗配置与数据范围使用说明；验证 QQ 平台原始事件不随请求重入队改变，并区分来源身份与本次请求 ID。
+- 设置验收：Hindsight URL 未配置时也应使用文本控件；保留 HTTP(S) 根地址校验，验证管理设置首次读取、填入地址和密钥脱敏。
+- 实际结果：审核通过并提交本地的群聊话题可使用独立 REST 模块索引到 Hindsight。召回只补充本地知识检索，并复核条目权限、删除状态和标题正文版本。设置页从未配置状态直接接受 URL；API 密钥不回显。两仓使用说明见 [MEMORY_FUNNEL.md](MEMORY_FUNNEL.md)。
+- 验证：两仓以 `PYTHONPATH=src` 运行 `.venv/Scripts/python.exe -m pytest --no-cov -q --allow-hosts=127.0.0.1,::1`，目标为 `tests/unit/test_memory_promotion.py`、`test_memory_buffer.py`、`test_memory_context.py`、`test_hindsight.py`、QQ 缓冲清理用例、运行设置全字段往返用例、管理设置 Hindsight 用例、`tests/agent/test_evolution_service.py`、`test_knowledge_tool.py` 和各仓的 `test_knowledge_review.py`。主仓 **64 通过、7 失败**，租户仓 **62 通过**；两仓漏斗、来源重放、Hindsight、设置和知识工具定向用例通过。两仓目标文件 Ruff 和定向空白检查通过。
+- 主仓未通过项：4 项人格 Agent 回归报 `AGENT_INTERNAL_ERROR`，这些用例共用的 `Tools` 替身没有当前 Agent 图读取的 `usage_contexts`。3 项 QQ 旧审核回归中，合并决策两组未触发模型调用，静默回复用例未设置 `reply_review_request`。按验证失败即停规则未修改这些相邻链路，未运行全量验收。
+- 边界：未部署；未连接真实 QQ、模型、MySQL 或 Hindsight 实例。仅处理新达标并获准的资料，不回填；本地删除立即阻止召回，外部索引副本由 Hindsight 管理。
+
+### 2026-11-24（记忆漏斗知识准入：双仓定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步。
+- 计划：群聊话题首次达标后，可作为知识审核队列的新来源；沿用调用记录、知识准入、真实摘录验证、去重及租户范围，私聊和 TTL 不进入该入口。
+- 实际结果：群聊达标时新建原生知识审核来源。只核对单条实际消息中的摘录，通过后复用同内容条目；租户条目登记到来源会话的租户。主仓测试通过，租户将审核状态断言改为读取已有 JSON 后通过。
+- 验证：两仓 `PYTHONPATH=src` 下 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_memory_context.py::test_promoted_group_topics_reuse_knowledge_queue` 各 1 项通过；知识接线目标文件 Ruff 通过。
+
+### 2026-11-24（记忆漏斗人格证据与租户归档开关：双仓定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步。
+- 计划：人格学习按宿主绑定的真实用户读取本人长期偏好，保留原画像键和证据准入规则。租户关闭标签记忆时保留缓冲行为，停止长期归档。
+- 实际结果：仅有标签记忆授权的 QQ Agent 可以用真实用户身份读取本人有效偏好；演变证据用原始来源时间。保留既有直接反馈、人格范围和更新规则。租户禁止标签记忆时仍可录入和判定短期话题。
+- 验证：两仓 `PYTHONPATH=src` 下运行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_memory_context.py::test_promoted_topic_uses_tagged_memory_admission`；租户加跑同文件 `test_tenant_routes_capture_only_for_the_authorized_owner` 和 `test_tenant_tagged_memory_switch_keeps_promotion_local`，主仓 3 项、租户仓 5 项通过；目标文件 Ruff 通过。
+
+### 2026-11-24（记忆漏斗长期记忆准入：双仓定向测试通过）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步。
+- 计划：话题首次达标后，交由既有决策模型提议保留可核对的长期事实；宿主绑定真实 QQ 发言者、消息引用和逐字来源，通过 `MemorySession` 写入本人标签记忆。仅已开启标签记忆且未暂停自动行动时执行。
+- 实际结果：QQ 话题首次达标时以最多六条同话题原话送审；允许时只保留其中一段可独立理解的逐字事实，保留真实事件、时间和本人权限。拒绝无写入；格式、证据或存储错误直接报告；不重试。资格标记仍按缓冲时限清理。
+- 验证：`PYTHONPATH=src` 下 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_memory_context.py tests/unit/test_memory_buffer.py`，主仓 15 项、租户仓 16 项通过；两仓目标文件 Ruff 通过。
+
+### 2026-11-24（记忆漏斗晋级验收收尾：双仓定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 实际结果：两仓修正晋级设置描述与语境提示中的全角括号；主仓全字段配置测试补充本仓已有的 `chat_greeting_prompt` 样例。租户仓的问候提示词属于租户设置，没有该全局字段。无数据库结构或页面改动。
+- 验证：两仓以 `PYTHONPATH=src` 执行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_memory_promotion.py tests/unit/test_memory_buffer.py tests/unit/test_memory_context.py tests/unit/test_settings.py::test_round_trips_all_runtime_settings tests/unit/test_qqbot_plugin.py::test_memory_maintenance_purges_expired_buffer_after_capture_is_disabled`，主仓 19 项、租户仓 20 项全部通过。两仓晋级目标文件 `.venv/Scripts/ruff.exe check` 和 `git diff --check`（允许 Windows CRLF，新文件用 `--no-index`）通过。
+- 边界：仅完成本地资格标记的离线验收；未接入长期记忆准入或连接真实 QQ、模型、MySQL 与 Hindsight。
+
+### 2026-11-24（记忆漏斗晋级接线：代码已同步，验证部分通过）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 实际结果：现有「设置 → 记忆设置」以 JSON 编辑 `chat_memory_buffer_promotion`。默认按同话题 3 个独立事件取得资格；可调整门槛，或选用允许配置类别的本人自述提前达标的策略。语境模型建议自述类型，宿主验证摘录逐字存在于本轮 QQ 原话并绑定事件。话题追加、续期和首次 `promoted_at` 标记在同一事务完成；重复事件、实时记录和其他范围的事件不计入。
+- 影响：应用新运行配置后，仍活跃且未达标的话题在下一次追加时按新规则评估，不回填存量，不重写已有资格。无 SQL 或页面代码修改；本地资格不代表写入长期记忆，知识库、人格演变和独立 Hindsight 增强尚未接线。
+- 定向验证：两仓以 `PYTHONPATH=src` 执行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_memory_promotion.py tests/unit/test_memory_buffer.py tests/unit/test_memory_context.py tests/unit/test_settings.py::test_round_trips_all_runtime_settings tests/unit/test_qqbot_plugin.py::test_memory_maintenance_purges_expired_buffer_after_capture_is_disabled`。主仓 18 项通过，设置全字段测试在 fixture 初始化时报错：既有示例未提供 `chat_greeting_prompt`；租户仓 20 项通过。新晋级链路用例在两仓均通过。未连接真实 QQ、模型或生产数据库。
+- 静态验证：主仓 `.venv/Scripts/ruff.exe check` 对两处字符串的 4 个全角括号报 `RUF001`（`config.py`、`memory/context.py`）。按验证失败即停规则结束；租户 Ruff 和双仓空白检查未运行。未验证真实 MySQL。
+
+### 2026-11-24（记忆漏斗定时清理：双仓定向验证通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：将缓冲过期删除接入 QQBot 现有每小时记忆维护循环，复用同一业务数据库和现有批次上限。关闭缓冲采集或长期标签记忆后，QQBot 仍按到期时间删除已有缓冲记录。过期话题与其消息在同一事务处理。
+- 影响：仅 QQBot 的维护周期和缓冲记录保留；不修改数据库结构、现有回复行为或独立记忆 Worker。
+- 验证：两仓用临时 SQLite 执行一个真实维护周期，验证过期 TTL、到期话题及其消息被删除，活跃记录保留；运行现有 QQBot 生命周期和缓冲测试、目标文件 Ruff 与差异检查。
+- 实际结果：QQBot 已有维护循环每小时筛选最多 500 个过期候选，过期话题及其子消息同事务删除。关闭采集及长期标签记忆不影响清理。失败记录脱敏数据库错误类型和代码，本轮不重试；仍使用原有维护周期。未启用 QQBot 时，该循环不运行。
+- 验证结果：两仓分别设 `PYTHONPATH=src` 后运行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_qqbot_plugin.py tests/unit/test_memory_buffer.py tests/unit/test_memory_context.py tests/unit/test_core_runtime.py`，各 **23 项通过**；目标文件 Ruff 和定向差异检查均通过。未处理部署数据库，也未执行真实 MySQL 清理。
+
+### 2026-11-24（记忆漏斗回复检索：实现已同步，回归验证部分通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：在已授权 QQ 回复请求中读取当前机器人、场景、群组、发言者和租户作用域的未过期缓冲内容，作为不可信动态资料注入当前模型上下文；当前请求的原话不在检索结果中，避免分类写入后立即自引用。本轮只接回复检索，定时物理清理另行接入。
+- 影响：仅影响已开启语境记忆缓冲且已通过现有 QQ/租户权限的请求；不改变现有标签记忆工具权限，不连接 Hindsight，不新增身份确认。
+- 验证：两仓使用临时 SQLite 和模型替身覆盖命中、作用域隔离、到期不可见和提示词注入边界；运行定向 pytest、Ruff 与差异检查。
+- 实际结果：普通文本和 Agent 回复共用一条本地召回路径，以真实 QQ 原话匹配同作用域内最近 64 条有效消息的正文或话题标题，实时内容同样须命中。排除本轮事件和事件时间晚于本轮的消息；读取不续期。按匹配词数排序，同分优先较新的消息，正文去重，最多注入 5 条，总长最多 1200 字符并受现有输入字符预算约束。内容位于历史之后、当前问题之前的独立用户消息中，带不可信提示和来源时间。
+- 验证结果：两仓设 `PYTHONPATH=src`，运行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_memory_context.py tests/unit/test_memory_buffer.py tests/unit/test_memory_vectors.py tests/ai/test_routing.py tests/agent/test_system_prompt.py`。租户 **72 通过**；主仓 **79 通过、2 失败**，两仓新增召回用例通过。主仓失败用例是 `test_named_qq_agent_replaces_global_prompt_and_keeps_context` 的两个参数；仅在测试执行时换回主仓 `HEAD` 路由，两项仍报 `AGENT_INTERNAL_ERROR`，定位到既有测试工具替身 `Tools` 缺少 `usage_contexts`。未在本轮修改该夹具。
+- 静态验证：两仓目标文件 Ruff 和定向空白检查通过。未连接真实 QQ、模型供应商、MySQL 或 Hindsight。
+- 边界：关键词暂不支持语义近义词；到期后不会再次从缓冲召回，已进入模型输入的副本仍遵循现有调用归档保留规则。定时物理清理、晋级运行接线和 Hindsight 增强尚未接入。
+
+
+### 2026-11-24（记忆漏斗 QQ 语境入库：双仓定向验证通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：在真实 QQ 会话队列复用平台消息来源；语境模型根据同作用域话题判断丢弃、实时 TTL、追加或新建，并按原事件时间写入缓冲。新建话题与首条消息同事务，已写入的事件再次执行时不再分类或续期。
+- 影响：新增独立的语境缓冲开关，默认关闭，开启需配置现有统一决策模型。复用管理设置分类，不更改页面代码和数据库结构；不接入回复检索、定时清理、晋级和 Hindsight。
+- 实际结果：复用真实 QQ 队列绑定的请求 ID、会话 ID、原文和平台时间。不增加身份确认；只把本人原话交给分类模型。已持久化事件重放不续期，丢弃动作不留去重记录。实时内容从 QQ 事件时间起算保留 2 小时；话题由同范围新消息延长至该消息时间后 24 小时，且不超过话题创建后 72 小时。分类协议无效会停止本轮生成。租户版先执行既有额度与权限检查，以读出人设与设置时核实的租户归属隔离记忆，尊重关闭会话记忆的设置。
+- Python 验证：两仓设 `PYTHONPATH=src`，运行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_memory_context.py tests/unit/test_memory_buffer.py tests/ai/test_routing.py tests/unit/test_conversation_queue.py`；租户仓另含 `tests/integration/test_tenant_persona.py tests/integration/test_tenant_token_quota.py`。首轮主仓 115 项、租户 131 项通过；主仓 3 项及租户 4 项因新增测试未提供必填路由参数失败。补齐后用各仓 `tests/unit/test_memory_context.py -k routing`（租户 `-k 'routing or tenant_routes'`）复验，分别 3 项、4 项通过。
+- 静态验证：修正首轮 Ruff 报出的行长和全角括号后，两仓目标文件 `.venv/Scripts/ruff.exe check <本轮 Python 文件>` 均通过；跟踪文件 `git diff --check` 与新增文件空白检查均通过。未连接真实 QQ、MySQL、模型或 Hindsight。
+- 未完成：当前仅接入进入回复生成的真实 QQ 队列消息。临时记录到期后查询不可见，尚未挂接定时物理清理；回复检索、晋级策略运行接线、知识库复用、人格演变扩展与可替换的 Hindsight REST 增强均待接入。
+
+### 2026-11-24（视频任务按原上游 ID 恢复：已同步，历史任务待处理）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：队列视频任务在提交 Comfy 后中断且尚未保存成功回执时，从任务元数据中读取原 `prompt_id` 和端点，按原工作流输出节点查询并校验结果，再沿原有媒体保存与 QQ 投递路径完成；不再次 POST `/prompt`，提交中但没有上游 ID 时明确报错。
+- 影响：仅视频任务恢复路径与 Comfy 视频读取；已经清理的历史死信暂不自动重投，也不修改普通任务。
+- 验证：两仓库视频协议和后台任务定向离线测试、目标文件 Ruff 与差异检查；只读核对已完成的原视频记录。
+- 实际结果：为视频生成加入已提交 prompt 的读取、原工具执行权复用、原工作流摘要与输出节点校验，以及 Comfy history/view 原产物下载。端点变化、记录缺失、签名不符及提交中无 ID 均明确失败；结果仍沿原媒体保存和 QQ 投递路径发送，不再 POST `/prompt`。
+- 验证结果：两仓分别运行 `uv run pytest --no-cov -q tests/unit/test_comfy_video.py tests/unit/test_tool_operations.py tests/unit/test_sqlite_task_stores.py tests/unit/test_image_tasks.py tests/unit/test_conversation_queue.py tests/media/test_h3_tools.py -k 'not admin_h3_requires_owned_image_and_saves_video_attachment'`：主仓库 **129 passed、1 deselected**，租户仓库 **127 passed、1 deselected**。两仓目标文件 Ruff 和改动文件定向 `git diff --check` 均通过；排除项在租户仓库仍有既有必填参数缺失，主仓库本轮为对等过滤。
+- 风险：原实例 `image-396b7755ec652784b4857b6fcbe71689` 的 Comfy history 已只读核对为 success、completed，但其本地任务已 settled/failed，原队列条目和工具执行权已失效。本次不会自动重投该死信、也未真实下载或 QQ 发送；需要单独从原 prompt 安全恢复并登记投递。
+
+### 2026-11-24（记忆漏斗缓冲存储：双仓定向验证通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：在现有 `chat_memory_buffer` 表实现话题、消息和 TTL 的异步读写；用新来源事件触发话题续期，受创建时间和最大保留期限制；分批回收过期记录。
+- 影响：新增本地存储模块；不改表结构、身份确认、页面或对话装配。实时 TTL 固定到期，过期内容不进入读取结果。
+- 验证：双仓执行缓冲存储 SQLite 回归、定向 Ruff 和差异检查；核对两仓实现一致。
+- 实际结果：双仓同步 `src/agent_bot/memory/buffer.py`；提供话题创建、同作用域消息追加、实时 TTL 写入及有效记录读取。话题由新来源事件续期，受创建时刻加最大保留期限制；到期后不读、不续。每次清理限制到期候选数，过期话题及其消息在一笔事务内删除。未改 DDL。
+- 验证结果：两仓分别设置 `PYTHONPATH=src` 执行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_memory_buffer.py`，各 3 项通过；定向 Ruff、差异及双仓源码一致性检查通过。
+- 验证边界：测试使用独立 SQLite，不连接真实 MySQL。尚未装配消息入口、定时清理、语境和晋级。
+
+### 2026-11-24（移除验证失败即停协作规则：已同步）
+
+- 仓库：`agentBot` 与 `taobot-tenant`；按用户要求同步修改两仓库根目录 `AGENTS.md`。
+- 计划：删除要求一旦验证失败就停止后续修改的协作条款；继续如实记录验证失败及两仓库同步状态，不改应用运行时的错误处理或数据库启动失败行为。
+- 影响：协作验证流程；失败时可定位和修复相关问题并继续验证。
+- 验证：核对两仓库 `AGENTS.md` 已无验证失败即停条款，检查本次修改的文档差异。
+- 结果：两仓库 `AGENTS.md` 同步删除验证失败后必须停止扩展修改的要求；继续保留失败原因及未同步状态的如实记录。历史变更记录中的旧流程描述仍按发生时的事实保留。
+- 验证结果：两仓库 `rg` 核对现行协作条款、`git diff --check -- AGENTS.md VERSION_DIFFERENCES.md` 均通过；无需运行应用测试。
+- 风险：本次仅改协作规则，原视频任务尚未恢复。
+
+### 2026-11-24（记忆漏斗缓冲单表：双仓定向验证通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：修正缓冲迁移回归测试在租户版的无版本旧库准备和双仓空行，核对直接受影响的迁移断言。
+- 影响：本轮只收尾缓冲表迁移，不修改消息处理或存储逻辑。
+- 验证：双仓运行缓冲表 SQLite 回归测试、MySQL 离线迁移与发布清单检查、定向 Ruff 和差异检查。
+- 实际结果：修正两仓测试空行和租户无版本测试准备，加入上一版本升级场景。未改变迁移 DDL 或运行时代码。
+- SQLite：两仓分别用 `PYTHONPATH=src` 执行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_database_upgrade.py -k memory_buffer`，各 3 项通过。覆盖无版本、上一版本、同版本缺流水、旧数据保留、二次启动及缓冲约束。
+- 静态检查：两仓定向执行 Ruff 与 `git diff --check` 均通过；MySQL 初始化与迁移 DDL 一致，发布清单映射正确，租户合集保留原始 SQL 前缀。
+- MySQL：两仓通过前台 Python 脚本及 `MagicMock` 验证迁移登记。使用实际 SQL，注入只有 `memory-buffer-v1` 的清单；覆盖同版本缺流水时执行建表、已有流水时跳过及连接关闭。首次租户替身遗漏版本元数据；使用租户版本脚本补齐替身后验证通过。
+- 验证边界：未运行真实 MySQL、全量测试或 wheel 构建。缓冲存储的写入、读取、续期和清理仍未接入。
+
+### 2026-11-24（记忆漏斗缓冲单表：部分同步，验证失败）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：为 MySQL 和 SQLite 增加 `chat_memory_buffer`，统一保存话题、消息和 TTL 内容，限制跨作用域关联及重复来源，索引支持话题读取和到期清理。同步更新完整初始化、当前版本增量、启动登记、发布资源和升级说明。
+- 影响：仅新增空表及其约束与索引。无历史数据回填，无页面或对话行为变化；本轮不装配存储服务、语境模型及 Hindsight。
+- 验证：两仓库分别验证正式升级、新库与升级结构一致、重复启动，以及 SQLite 约束和 MySQL 替身与资源登记；运行定向 Ruff 和差异检查。
+- 实际结果：两仓库已加入双后端完整初始化和 `memory-buffer-v1` 增量、启动登记与升级说明；主仓显式登记新增发布资源，租户版在合并资源末尾追加片段。
+- SQLite 验证：两仓分别设置 `PYTHONPATH=src`，运行 `.venv/Scripts/python.exe -m pytest --no-cov -q tests/unit/test_database_upgrade.py -k memory_buffer`。主仓 2 项通过；租户 1 项通过、1 项失败：无版本用例尝试删除完整初始化从未创建的 `agent_bot_schema_migration`，在执行升级前即失败。
+- 静态验证：两仓分别运行 `.venv/Scripts/ruff.exe check src/agent_bot/database_upgrade.py tests/unit/test_database_upgrade.py`（主仓另查 `tools/check_package.py`），均通过。定向 `git diff --check -- <本轮修改的跟踪文件>` 均因测试文件末尾多一个空行失败。
+- 未解决：按验证失败即停规则结束扩展，未完成租户无版本用例、MySQL 替身、旧迁移测试及发布包验证。缓冲表只提供结构，消息写入、续期和晋级尚未接入。
+
+### 2026-11-24（视频生成任务期限覆盖 ComfyUI 执行：部分同步，验证失败）
+
+- 仓库：`agentBot` 与 `taobot-tenant`；共同队列行为先在两仓库登记。
+- 计划：只调整图生视频后台任务的总期限，使其覆盖原队列等待和已配置的 ComfyUI 生成期限；非视频任务继续使用原有期限，不改变生成次数与投递路径。
+- 影响：未来图生视频任务在 ComfyUI 正常完成后仍有时间下载、校验并发送视频，任务查询随既有成功投递记录更新；已经过期并进入死信的任务不会自动重新生成或补发。
+- 验证：两仓库定向运行视频与队列相关离线测试、Ruff 和 `git diff --check`，如失败则停止并记录。
+- 实际结果：两仓库已同步修改 `conversation_queue.py`、Redis/SQLite 队列装配和一项定向回归测试；仅未来视频任务改用额外预算。原有已过期任务未恢复；未执行真实 ComfyUI 下载或 QQ 发送。
+- 验证结果：两仓库分别执行 `uv run pytest --no-cov -q tests/unit/test_conversation_queue.py -k video_finishes_after_ordinary_deadline_and_delivers_once`，各 1 项通过。随后修正本次新增条件的超长行和测试导入顺序，定向 Ruff 在两仓库均通过。执行 `uv run pytest --no-cov -q tests/unit/test_conversation_queue.py tests/unit/test_image_tasks.py tests/media/test_h3_tools.py`：主仓库 112 通过；租户仓库 109 通过、1 失败，失败项 `test_admin_h3_requires_owned_image_and_saves_video_attachment` 在调用 `AdminMediaTools.bind()` 时缺少必填 `model` 参数，尚未进入本次队列期限逻辑。按失败即停规则未修改该范围外测试或接口，未运行 `git diff --check`；仍为部分同步、未完成验证。
+- 风险：历史死信中的视频依旧为 failed，Bot 无法感知其上游成功，也不会自动补发；需另行按原上游标识安全核验与回收，不能重新提交生成。
+
+#### 2026-11-24 视频任务期限验证续查（部分同步，验证失败即停）
+
+- 核对租户仓库 HEAD 版本的 `tests/media/test_h3_tools.py`：缺少 `bind()` 必填 `model` 的调用原本已存在，不属于本次队列期限修改。排除这一项后，租户仓库视频、图片任务与队列定向回归 **109 passed、1 deselected**；此前主仓库同组 **112 passed**，两仓库目标文件 Ruff 均通过。
+- 两仓库执行 `git diff --check` 均失败：各自已有改动的 `tests/unit/test_database_upgrade.py` 文件末尾新增空行（主仓库第 623 行、租户仓库第 595 行）。该文件不在本次视频队列修复范围内，未改动；按失败即停规则未继续扩大修改或验证。
+- 只读核对本地 `data/queue.sqlite3`：`image-396b7755ec652784b4857b6fcbe71689` 有已记录的原上游 `prompt_id`，本地任务为 `failed`、`settled=true`、`delivered_parts=0`，队列项已不存在且有死信。当前修改仅影响未来入队的视频任务，尚未回收或发送这条已完成的历史视频。
+- 状态：**部分同步，验证失败**；历史任务恢复仍待沿原 `prompt_id` 核验上游产物并受控投递，不能重新提交生成。
+
+### 2026-11-24（记忆漏斗晋级策略：已同步并离线验证）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：实现可配置的本地晋级策略，支持按独立消息数、或按消息数与明确自述择一晋级。仅对话题候选做判定，并返回命中条件和真实来源引用。
+- 影响：新增本地规则及参数校验，不涉及数据库、页面、消息入口或 Hindsight 调用。运行配置装配与保存随缓冲链路接入。
+- 实际结果：两仓库均新增 `src/agent_bot/memory/promotion.py` 和 `tests/unit/test_memory_promotion.py`。只评估话题，事件重放不增加计数，提前晋级的自述要在当前话题有来源，TTL 不晋级。
+- 验证：两仓库各运行 `python -m pytest --no-cov -q tests/unit/test_memory_promotion.py`（各 5 项通过）、`ruff check src/agent_bot/memory/promotion.py tests/unit/test_memory_promotion.py`（均通过）、`git diff --check -- VERSION_DIFFERENCES.md`（均通过）。
+- 状态与风险：已同步独立规则；单表缓冲、语境模型、策略的管理配置和运行链路尚未实现。
+
+### 2026-11-24（Hindsight 独立 API 增强模块：已同步并离线验证）
+
+- 仓库：`agentBot` 与 `taobot-tenant`。
+- 计划：同步新增独立 Hindsight HTTP 集成模块。模块接收外发范围和本地文档引用，支持批量索引及按作用域召回，只返回本地候选引用。
+- 影响：仅增加可替换的外部记忆增强接口；当前会话、晋级策略、长期记忆、知识、人格演变、页面和数据库结构不变。本次不装配运行入口、不连接真实 Hindsight。
+- 实际结果：两仓库已同步 `src/agent_bot/integrations/hindsight.py` 和 `tests/unit/test_hindsight.py`。HTTP 写入仅接受已完成回执；召回过滤作用域并仅返回本地候选引用。未修改应用装配、配置和 SQL。
+- 验证：两仓库在各自虚拟环境、`PYTHONPATH` 指向各自 `src` 的条件下运行 `python -m pytest --confcutdir=tests/unit --no-cov -q tests/unit/test_hindsight.py`。租户仓库 3 项通过；主仓库 3 项均在 NoneBug 初始化阶段报错（`session_expire_timeout` 的 `120.0` 未被解析为时长），测试主体未执行。`ruff check src/agent_bot/integrations/hindsight.py tests/unit/test_hindsight.py` 两仓库均通过。
+- 补验：保留项目标准 `tests/conftest.py` 执行 `python -m pytest --no-cov -q tests/unit/test_hindsight.py`，两仓库各 3 项通过。原命令跳过了隔离开发环境配置的测试夹具；未改启动配置或产品代码。
+- 状态与风险：模块已同步并通过离线验证；尚未验证真实服务，也未接入记忆漏斗。
+
 ### 2026-11-24（CI 仅按当前版本推送 HAR 镜像：本地验证通过）
 
 - 仓库：`agentBot` 与 `taobot-tenant`，两仓库先登记再同步修改 CI。
@@ -94,6 +382,7 @@
 - 实际结果：两仓库删除 `deploy-production`、`deployment-check` 和镜像摘要 artifact；镜像作业从 wheel 构建 artifact 的 `pyproject.toml` 读取版本，继续自动向 HAR 推送；`package` 保留 wheel 构建并只等待 Python 与前端检查。
 - 验证结果：两仓库 YAML 解析和 CI 依赖断言通过；Git Bash 实际执行镜像作业的版本提取命令，主仓库得到 `har.loserbai.cn/dispatch/taobot:0.7.0`，租户版得到 `har.loserbai.cn/dispatch/taobot-tenant:0.7.0.1`；`git diff --check` 通过。
 - 未解决风险：HAR 凭据及真实 Docker 构建/推送须由受保护 `master` 的 GitLab 作业验证；本地未触发生产部署。
+- 推送后验证受阻：租户 CI 修改已推送至 `lab/master`（`8b22b7b`）；只读 GitLab Rails 状态查询因 `undefined method 'pipelines' for Project` 失败。按规则停止进一步查询；尚未确认本次 HAR 镜像推送结果。主仓库同步修改已本地提交（`2df015e`）。
 
 ### 2026-11-24（补齐 HAR 主机默认配置：已完成）
 

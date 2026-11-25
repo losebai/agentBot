@@ -16,6 +16,7 @@ import { PluginConfiguration } from './pages/PluginConfiguration';
 import { PluginMenu } from './components/PluginMenu';
 import { hasPluginConfiguration, useRunningPlugins } from './plugin-runtime';
 import { Knowledge } from './pages/Knowledge';
+import { MemoryCenter } from './components/MemoryCenter';
 import { AutomaticTasks } from './pages/AutomaticTasks';
 import { Autonomy } from './pages/Autonomy';
 
@@ -47,7 +48,7 @@ const titles: Record<string, string> = {overview:'运行概览', settings:'机�
   chat:'对话测试', providers:'供应商与模型', sessions:'会话记录', agents:'角色配置',
   'agent-evolution':'自我演进',
   autonomy: '持续智能体', 'automatic-tasks': '自动任务',
-  'remote-services':'远程服务', knowledge:'标签与知识库'};
+  'remote-services':'远程服务', knowledge:'标签与知识库', memory:'记忆中心'};
 
 const mobilePrimaryItems = [
   { key: 'overview', label: '概览', icon: <DashboardOutlined aria-hidden /> },
@@ -60,6 +61,7 @@ const mobileMoreItems = [
   { key: 'settings', label: '机器人配置', icon: <SettingOutlined aria-hidden /> },
   { key: 'providers', label: '供应商与模型', icon: <ApiOutlined aria-hidden /> },
   { key: 'knowledge', label: '标签与知识库', icon: <TagsOutlined aria-hidden /> },
+  { key: 'memory', label: '记忆中心', icon: <TagsOutlined aria-hidden /> },
   { key: 'sessions', label: '会话记录', icon: <HistoryOutlined aria-hidden /> },
   { key: 'remote-services', label: '远程服务', icon: <ApiOutlined aria-hidden /> },
 ];
@@ -192,6 +194,7 @@ export function App() {
         { key: 'settings', label: '机器人配置', icon: <SettingOutlined /> },
         { key: 'providers', label: '供应商与模型', icon: <ApiOutlined /> },
         { key: 'knowledge', label: '标签与知识库', icon: <TagsOutlined /> },
+        { key: 'memory', label: '记忆中心', icon: <TagsOutlined /> },
         { key: 'chat', label: '对话测试', icon: <MessageOutlined /> },
         { key: 'sessions', label: '会话记录', icon: <HistoryOutlined /> },
         { key: 'remote-services', label: '远程服务', icon: <ApiOutlined /> },
@@ -222,6 +225,7 @@ export function App() {
           <section hidden={page !== 'providers'}>{visited.includes('providers') && <Providers token={token} />}</section>
           <section hidden={page !== 'sessions'}>{page === 'sessions' && <Sessions token={token} />}</section>
           <section hidden={page !== 'knowledge'}>{page === 'knowledge' && <Knowledge token={token} />}</section>
+          {page === 'memory' && <MemoryCenter token={token} />}
           <section hidden={page !== 'agents'}>{visited.includes('agents') && <AgentManagement token={token}
             active={page === 'agents'} />}</section>
           {page === 'agent-evolution' && <AgentEvolutionPage token={token} />}

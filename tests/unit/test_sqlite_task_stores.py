@@ -43,7 +43,11 @@ async def test_video_receipt_reopens_without_video_bytes(database):
     original = tool_store(database)
     effect = VideoEffect(workflow_key="h3", asset_id="a" * 32)
     assert await original.begin("video-job", "local_workflow_generate_video", "b" * 64) is None
+    assert await tool_store(database).resume_video("video-job", "b" * 64) is None
+    with pytest.raises(ToolOperationConflict):
+        await tool_store(database).resume_video("video-job", "c" * 64)
     await original.complete("video-job", "local_workflow_generate_video", "b" * 64, effect)
+    assert await tool_store(database).resume_video("video-job", "b" * 64) == effect
     restored = await tool_store(database).begin(
         "video-job", "local_workflow_generate_video", "b" * 64
     )

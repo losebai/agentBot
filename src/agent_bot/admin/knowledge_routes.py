@@ -1,5 +1,6 @@
 """已认证管理入口的知识维护和记忆版本、来源与预览批次管理。"""
 
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Path, Query
@@ -22,6 +23,7 @@ from agent_bot.knowledge.contracts import (
     TagCount,
 )
 from agent_bot.knowledge.errors import KnowledgeError
+from agent_bot.memory.buffer import BufferTopic, BufferTopicDetail
 from agent_bot.memory.contracts import (
     MemoryCleanup,
     MemoryCleanupPreview,
@@ -188,6 +190,20 @@ def install_knowledge_routes(router: APIRouter, runtime) -> None:
     ):
         """复盘只向已认证管理员提供，日期游标支持逐页追踪历史快照。"""
         return await memory("admin_reviews", limit=limit, before=before)
+
+    @router.get("/memory-buffer/topics", response_model=CatalogPage[BufferTopic])
+    async def buffer_topics(page: int = Query(1, ge=1), limit: int = Query(10, ge=1, le=100)):
+        """只分页读取未到期的话题元数据。"""
+        async with runtime.lease(read_only=True):
+            return await runtime.buffer_inspection.topics(
+                now=datetime.now(timezone.utc), page=page, limit=limit,
+            )
+
+    @router.get("/memory-buffer/topics/{id}", response_model=BufferTopicDetail)
+    async def buffer_topic(id: int = Path(ge=1)):
+        """沿活动话题及其可信回执追溯；读取不产生续期或审批。"""
+        async with runtime.lease(read_only=True):
+            return await runtime.buffer_inspection.topic(id, now=datetime.now(timezone.utc))
 
     @router.post("/memories/merge-preview")
     async def preview_memory_merge(body: MemoryMerge):

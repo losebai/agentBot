@@ -353,6 +353,22 @@ class ComfyClient:
         """复用单次提交、定点取消和总预算，输出改用 MP4 校验与独立大小上限。"""
         return await self.generate(workflow, output_node_id=output_node_id, _video=True)
 
+    async def resume_video(
+        self, prompt_id: str, *, endpoint: str, output_node_id: str,
+    ) -> GeneratedWorkflowVideo:
+        """只查询原任务并下载已完成的 MP4；地址变化或标识异常时拒绝重新生成。"""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", prompt_id):
+            raise ComfyWorkflowError("INVALID_ARGUMENT", "视频任务标识无效", stage="history_poll")
+        if endpoint != str(self._http.base_url):
+            raise ComfyWorkflowError("INVALID_ARGUMENT", "视频上游地址已变化", stage="history_poll")
+        deadline = time.monotonic() + self._timeout_seconds
+        descriptor = await self._wait_for_image(
+            prompt_id, output_node_id=output_node_id, deadline=deadline, _video=True,
+        )
+        from agent_bot.integrations.comfy_video import download_video
+
+        return await download_video(self, descriptor, deadline=deadline)
+
     async def _wait_for_image(
         self,
         prompt_id: str,

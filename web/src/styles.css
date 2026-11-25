@@ -282,6 +282,8 @@ h1 { font-size: 26px; line-height: 1.4; letter-spacing: -.4px; margin: 0 0 7px; 
 
 /* 页签使用文本与细下划线，让不同管理页保持一致。 */
 .mode-tabs { display: flex; flex-wrap: wrap; gap: 20px; padding: 16px 32px 0; max-width: 1280px; margin: auto; }
+/* 记忆中心的栏目由页面容器对齐，避免窄屏和桌面重复缩进。 */
+.mode-tabs.memory-center-tabs { padding: 0; margin: 0 0 20px; border-bottom: 1px solid var(--border); }
 .mode-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 10px 0; color: var(--text-secondary); font-size: 14px; }
 .mode-tabs button[aria-selected=true] { border-bottom-color: #2563eb; color: var(--text); }
 .agent-management > .ant-tabs-nav { margin: 0; padding: 16px 32px 0; }

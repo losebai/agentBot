@@ -8,7 +8,7 @@ from jsonschema.exceptions import ValidationError as SchemaValidationError
 from pydantic import ValidationError as ModelValidationError
 
 from agent_bot.agent.contracts import ToolCall, ToolResult
-from agent_bot.agent.errors import AgentError
+from agent_bot.ai.errors import AiError
 
 
 class ValidationIssue(TypedDict):
@@ -59,7 +59,7 @@ def _schema_issue(error: SchemaValidationError) -> ValidationIssue:
     return {"field": _field(path), "rule": rule, "message": message[:400]}
 
 
-def argument_issues(error: AgentError) -> list[ValidationIssue]:
+def argument_issues(error: Exception) -> list[ValidationIssue]:
     """沿显式异常原因提取 schema 或本地业务校验，最多公开八项且不保留输入。"""
     cause: BaseException | None = error
     while cause is not None:
@@ -74,16 +74,21 @@ def argument_issues(error: AgentError) -> list[ValidationIssue]:
     return [{"field": "$", "rule": "arguments", "message": "参数不符合工具定义"}]
 
 
-def rejected_call(call: ToolCall, error: AgentError | None = None) -> ToolResult:
-    """校验失败与同批未执行分别反馈，不把任何拒绝结果描述为执行成功。"""
-    code = "AGENT_TOOL_ARGUMENTS_INVALID" if error else "AGENT_TOOL_BATCH_REJECTED"
-    message = (
-        "参数校验失败，工具未执行。请根据字段错误和工具定义修正后重新调用。"
-        if error else "同批其他调用参数校验失败，本工具未执行。需要时在新批次重新调用。"
-    )
+def rejected_call(call: ToolCall, error: Exception | None = None) -> ToolResult:
+    """所有校验失败均反馈模型；权限拒绝仍阻止整批执行，不回显异常原始参数。"""
+    code = "AGENT_TOOL_BATCH_REJECTED"
+    message = "同批其他调用校验失败，本工具未执行。需要时在新批次重新调用。"
+    issues: list[ValidationIssue] = []
+    if error is not None:
+        code = error.code if isinstance(error, AiError) else "AGENT_TOOL_VALIDATION_FAILED"
+        message = "工具校验失败，本工具未执行。请按错误信息和已有授权继续处理。"
+        if code == "AGENT_TOOL_ARGUMENTS_INVALID":
+            message = "参数校验失败，工具未执行。请根据字段错误和工具定义修正后重新调用。"
+            issues = argument_issues(error)
     return ToolResult(
         name=call.name, call_id=call.call_id, is_error=True,
-        content=json.dumps({"error": {"code": code, "message": message,
-                                      "issues": argument_issues(error) if error else []}},
-                           ensure_ascii=False),
+        content=json.dumps({"error": {
+            "code": code, "message": message, "issues": issues,
+            "type": type(error).__name__ if error is not None else None,
+        }}, ensure_ascii=False),
     )

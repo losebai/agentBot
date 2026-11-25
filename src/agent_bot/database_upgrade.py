@@ -101,6 +101,8 @@ MIGRATIONS = (
               'sqlite/v0.6.5.sql#mcp-usage-prompt', True),
     Migration("0.6.7", "agent-media-models-v1", "mysql/v0.6.7.sql#agent-media-models",
               "sqlite/v0.6.7.sql#agent-media-models", True),
+    Migration("0.7.1", "memory-buffer-v1", "mysql/v0.7.1.sql#memory-buffer-v1",
+              "sqlite/v0.7.1.sql#memory-buffer-v1", True),
 )
 
 
@@ -811,7 +813,8 @@ def upgrade_database(
                         actual, baseline,
                         exclude=(METADATA_TABLES | BILIBILI_TABLES | MATERIAL_CLASSIFICATION_TABLES
                                  | STICKER_TABLES | EVOLUTION_TABLES | AUTONOMY_TABLES
-                                 | {"agent_bot_job_attempt", "agent_bot_agent_portrait"}),
+                                 | {"agent_bot_job_attempt", "agent_bot_agent_portrait",
+                                    "chat_memory_buffer"}),
                     )
                     _validate_model_baseline(connection, params.backend)
                 if not METADATA_TABLES <= actual.keys():
@@ -917,6 +920,9 @@ def upgrade_database(
                         connection.commit()
                     current_step = None
                     applied.append(item.name)
+                # 历史目标和测试传入的旧清单不要求创建后续版本的缓冲表。
+                if not any(item.name == "memory-buffer-v1" for item in active):
+                    expected.pop("chat_memory_buffer", None)
                 _validate(_schema(connection, params.backend), expected)
                 if any(item.name == "agent-media-models-v1" for item in active):
                     _upgrade_agent_media_models(connection, params.backend, "")

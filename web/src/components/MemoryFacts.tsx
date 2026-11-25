@@ -1,4 +1,4 @@
-import { Tag } from 'antd';
+import { Tag, Timeline } from 'antd';
 import type { MemoryEntry, MemoryKind, MemoryScope, MemoryStatus } from '../knowledge-types';
 
 export const memoryScopeNames: Record<MemoryScope, string> = {global: '全局', session: '会话', user: '用户', group: '群聊'};
@@ -37,13 +37,14 @@ export function MemoryFacts({memory}: {memory: MemoryEntry}) {
     <h4>来源证据</h4>
     {(!memory.source_kind || memory.source_kind === 'legacy_unknown') && <p>来源未知，不能视为本人已确认。</p>}
     {memory.source_kind && memory.source_kind !== 'legacy_unknown' && <p>{memorySourceNames[memory.source_kind] || '未识别来源'}</p>}
-    {memory.sources?.length ? <ul>{memory.sources.map(source => <li key={source.id}>
+    {/* 沿用服务端证据顺序，分别标明事件时间与入库时间。 */}
+    {memory.sources?.length ? <Timeline items={memory.sources.map(source => ({key: source.id, children: <>
       <strong>{memorySourceNames[source.source_kind] || '未识别来源'}</strong>
       <p>来源时间：{timeLabel(source.source_time)}</p>
       {source.source_actor_id && <p>来源主体：{source.source_actor_id}</p>}
       {source.source_ref && <p>来源引用：{source.source_ref}</p>}
       {source.recorded_at && <p>记录时间：{timeLabel(source.recorded_at)}</p>}
       {source.excerpt && <blockquote>{source.excerpt}</blockquote>}
-    </li>)}</ul> : <p>没有可核验的原始片段。</p>}
+    </>}))} /> : <p>没有可核验的原始片段。</p>}
   </>;
 }

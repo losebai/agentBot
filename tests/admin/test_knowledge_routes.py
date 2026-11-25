@@ -1,16 +1,25 @@
 """知识只增只读，记忆修订与遗忘遵循管理员认证和版本边界。"""
 
 import sqlite3
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
+from agent_bot.admin.application_runtime import ApplicationRuntimeProvider
 from agent_bot.admin.config import AdminConfig
 from agent_bot.admin.routes import install_admin
+from agent_bot.core.lifecycle import RuntimeLeaseGate
 from agent_bot.database import database_connector, initialize_database
 from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
+from agent_bot.knowledge.review import KnowledgeReviewStore
 from agent_bot.knowledge.store import KnowledgeStore
+from agent_bot.memory.buffer import MemoryBufferStore
+from agent_bot.memory.promotion import PromotionPolicy
+from agent_bot.plugins.manager import PluginManager
+from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity
 from agent_bot.settings import DatabaseParams
 
 TOKEN = "offline-knowledge-admin-password"
@@ -19,13 +28,21 @@ HEADERS = {"Authorization": "Bearer " + TOKEN}
 
 @pytest.fixture
 async def knowledge_api(tmp_path, admin_store, admin_runtime):
-    """管理接口使用隔离真实数据库，QQ 连接仍是现有运行时替身。"""
+    """通过正式管理适配器访问隔离数据库，验证路由所需能力确实由适配器提供。"""
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "admin.db"))
     initialize_database(params)
-    admin_runtime.knowledge_store = KnowledgeStore(params, connect=database_connector(params))
-    admin_runtime.tagged_memory_store = TaggedMemoryStore(params, secret="offline-memory")
+    connect = database_connector(params)
+    host = SimpleNamespace(
+        config=admin_runtime.config, revision=admin_runtime.revision,
+        database_params=params, database_pool=SimpleNamespace(connect=connect),
+        lease=RuntimeLeaseGate().lease, is_ready=admin_runtime.is_ready,
+        state=SimpleNamespace(ai_client=SimpleNamespace(python_service=None, agent_service=None)),
+        media_resources=None, knowledge_store=KnowledgeStore(params, connect=connect),
+        tagged_memory_store=TaggedMemoryStore(params, secret="offline-memory"),
+    )
     app = FastAPI()
-    install_admin(app, admin_store, admin_runtime, AdminConfig(token=TOKEN))
+    runtime = ApplicationRuntimeProvider(host, PluginManager([], []))
+    install_admin(app, admin_store, runtime, AdminConfig(token=TOKEN))
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://offline"
     ) as api:
@@ -37,10 +54,77 @@ async def test_knowledge_and_memory_routes_require_admin_auth(knowledge_api):
     api, _ = knowledge_api
     for path in (
         "knowledge", "knowledge/count", "knowledge-tags",
-        "memories", "memory-tags", "memory-scopes",
+        "memories", "memory-tags", "memory-scopes", "memory-buffer/topics",
     ):
         assert (await api.get("/api/v1/" + path)).status_code == 401
         assert (await api.get("/api/v1/" + path, headers=HEADERS)).status_code == 200
+
+
+async def test_buffer_topic_only_exposes_verified_live_archive_targets(knowledge_api):
+    """实际凭证与相同原话分开，过期或已删除目标不会重新开放。"""
+    api, params = knowledge_api
+    endpoint = "/api/v1/memory-buffer/topics"
+    empty = await api.get(endpoint, params={"page": 1, "limit": 1}, headers=HEADERS)
+    assert empty.status_code == 200, empty.text
+    assert empty.json() == {"items": [], "next_cursor": None, "total": 0}
+    now = datetime.now(timezone.utc)
+    buffer = MemoryBufferStore(params)
+    policy = PromotionPolicy(strategy="message_count", min_messages=1)
+    old = await buffer.create_topic("c" * 64, "过期话题", now=now - timedelta(days=2))
+    event, quote = "qq:10001:1", "我一直使用中文回答"
+    first = await buffer.append_message(
+        "a" * 64, None, event, quote, observed_at=now, now=now,
+        new_title="有回执的话题", promotion_policy=policy,
+    )
+    duplicate = await buffer.append_message(
+        "b" * 64, None, event, quote, observed_at=now, now=now,
+        new_title="另一范围的同源事件", promotion_policy=policy,
+    )
+    assert first.promoted is not None and duplicate.promoted is not None
+    topic_id = first.promoted.id
+    assert (await api.get(f"{endpoint}/{topic_id}")).status_code == 401
+    assert (await api.get(f"{endpoint}/{old}", headers=HEADERS)).status_code == 404
+    response = await api.get(endpoint, params={"page": 1, "limit": 1}, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    listing = response.json()
+    assert listing["total"] == 2 and len(listing["items"]) == 1
+    assert "content" not in listing["items"][0] and "scope_id" not in listing["items"][0]
+    identity = MemoryIdentity(
+        bot_id="10001", user_id="10002", session_id="offline", source_event_id=event,
+        source_text=quote, source_time=now,
+    )
+    memories = TaggedMemoryStore(params, secret="offline-memory")
+    (saved,) = memories.execute(identity, MemoryArguments(
+        action="save", scope="user", kind="preference", key="中文",
+        content=quote, tags=("语言",), source_excerpt=quote, observed_at=now,
+        retention_reason="stable_preference", operation_id=f"topic-admission:{topic_id}",
+    )).records
+    review = KnowledgeReviewStore(params, connect=database_connector(params))
+    await review.enqueue_topic(first.promoted, session_id="offline", tenant_id=None)
+    detail = (await api.get(f"{endpoint}/{topic_id}", headers=HEADERS)).json()
+    assert detail["topic"]["promoted_at"] is not None
+    assert detail["messages"][0]["source_event_id"] == event
+    assert detail["memory_ids"] == [saved.id]
+    assert detail["knowledge_status"] == "pending" and detail["knowledge_id"] is None
+    other = (await api.get(f"{endpoint}/{duplicate.promoted.id}", headers=HEADERS)).json()
+    assert other["memory_ids"] == [] and other["knowledge_status"] is None
+
+    result = await api.post("/api/v1/knowledge", headers=HEADERS, json={
+        "title": "可信目标", "content": "通用方法", "tags": ["方法"],
+    })
+    knowledge_id = result.json()["id"]
+    with sqlite3.connect(params.sqlite_path) as connection:
+        connection.execute(
+            "UPDATE agent_bot_call_record SET data=json_set(data,'$.knowledge_review.status',"
+            "'accepted','$.knowledge_review.knowledge_id',?) WHERE source_id=?",
+            (knowledge_id, str(topic_id)),
+        )
+    detail = (await api.get(f"{endpoint}/{topic_id}", headers=HEADERS)).json()
+    assert detail["knowledge_status"] == "accepted" and detail["knowledge_id"] == knowledge_id
+    deleted = await api.delete(f"/api/v1/knowledge/{knowledge_id}", headers=HEADERS)
+    assert deleted.status_code == 204
+    detail = (await api.get(f"{endpoint}/{topic_id}", headers=HEADERS)).json()
+    assert detail["knowledge_status"] == "accepted" and detail["knowledge_id"] is None
 
 
 async def test_knowledge_direct_page_and_independent_filtered_count(knowledge_api):

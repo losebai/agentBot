@@ -11,8 +11,8 @@ import { RecordPagination } from './RecordPagination';
 
 const operationNames: Record<string, string> = {create: '新增', revise: '修订', confirm: '确认来源', dispute: '标记冲突', resolve: '解决冲突', expire: '失效', merge: '合并', forget: '遗忘', migrate: '历史迁入'};
 
-/** 当前事实与历史独立读取，关闭或切换版本分页时取消旧请求。 */
-export function MemoryDetail({api, id, onClose, onChanged}: {api: KnowledgeApi; id: number; onClose: () => void; onChanged: () => void}) {
+/** 当前事实与历史独立读取，只读入口不提供冲突处置。 */
+export function MemoryDetail({api, id, onClose, onChanged, readOnly = false}: {api: KnowledgeApi; id: number; onClose: () => void; onChanged: () => void; readOnly?: boolean}) {
   const [memory, setMemory] = useState<MemoryEntry>();
   const [loading, setLoading] = useState(true), [error, setError] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false), [pageNumber,setPageNumber]=useState(1), [pageSize,setPageSize]=useState(10);
@@ -51,7 +51,7 @@ export function MemoryDetail({api, id, onClose, onChanged}: {api: KnowledgeApi; 
     {memory && <MemoryFacts memory={memory} />}
     {/* 遗忘的普通详情会返回 404，但管理员仍应能独立进入授权历史审计。 */}
     {!loading && <Button onClick={() => setHistoryOpen(value => !value)}>{historyOpen ? '收起历史' : '版本历史'}</Button>}
-    {memory?.conflict_set_id && ['pending', 'disputed'].includes(memory.status) && <>
+    {!readOnly && memory?.conflict_set_id && ['pending', 'disputed'].includes(memory.status) && <>
       <Button onClick={() => setConflictsOpen(value => !value)}>{conflictsOpen ? '收起冲突' : '查看冲突'}</Button>
       {conflictsOpen && <MemoryConflicts api={api} id={id} onResolved={onChanged} />}
     </>}

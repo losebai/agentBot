@@ -761,18 +761,31 @@ class ConversationQueueProcessor:
             raise RuntimeError("video workflow storage or service is unavailable")
         operations = self._operation_store_provider()
         signature = hashlib.sha256(request.model_dump_json(exclude_none=True).encode()).hexdigest()
-        saved = await operations.begin(job.job_id, "local_workflow_generate_video", signature)
+        execution = active_image_task.get()
+        submitted = await execution.submitted_prompt() if execution is not None else None
+        saved = (
+            await operations.resume_video(job.job_id, signature) if submitted is not None
+            else await operations.begin(job.job_id, "local_workflow_generate_video", signature)
+        )
         if saved is None:
-            duration_options = (
-                {"duration_seconds": request.duration_seconds}
-                if request.duration_seconds is not None else {}
-            )
-            video = await service.generate_video(
-                workflow_key=request.workflow_key, positive_prompt=request.positive_prompt,
-                negative_prompt=request.negative_prompt, input_image=request.input_image,
-                workflow_sha256=request.workflow_sha256,
-                **duration_options,
-            )
+            if submitted is not None:
+                prompt_id, endpoint = submitted
+                video = await service.resume_video(
+                    workflow_key=request.workflow_key,
+                    workflow_sha256=request.workflow_sha256,
+                    prompt_id=prompt_id, endpoint=endpoint,
+                )
+            else:
+                duration_options = (
+                    {"duration_seconds": request.duration_seconds}
+                    if request.duration_seconds is not None else {}
+                )
+                video = await service.generate_video(
+                    workflow_key=request.workflow_key, positive_prompt=request.positive_prompt,
+                    negative_prompt=request.negative_prompt, input_image=request.input_image,
+                    workflow_sha256=request.workflow_sha256,
+                    **duration_options,
+                )
             if (execution := active_image_task.get()) is not None:
                 await execution.check_cancelled()
             owner = MediaOwner(entry="qq", session_id=job.session_id)

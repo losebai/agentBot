@@ -3,7 +3,6 @@
 import pytest
 
 from agent_bot.agent.contracts import ToolCall, ToolDefinition, ToolResult
-from agent_bot.agent.errors import AgentError
 from agent_bot.agent.tools.runtime import BoundTools
 
 
@@ -48,14 +47,13 @@ async def test_later_invalid_call_prevents_entire_batch():
 
     definition = ToolDefinition(name="lookup", source="builtin", input_schema={"type": "object"})
     tools = LangChainTools(BoundTools((definition,), {"lookup": handle}))
-    with pytest.raises(AgentError):
-        tools.validate_batch(
-            (
-                ToolCall(call_id="1", name="lookup", arguments={}),
-                ToolCall(call_id="2", name="forbidden", arguments={}),
-            )
-        )
+    rejected = tools.validate_batch((
+        ToolCall(call_id="1", name="lookup", arguments={}),
+        ToolCall(call_id="2", name="forbidden", arguments={}),
+    ))
     assert calls == []
+    assert set(rejected) == {"1", "2"} and all(item.is_error for item in rejected.values())
+    assert "AGENT_TOOL_UNAUTHORIZED" in rejected["2"].content
 
 
 @pytest.mark.parametrize("field", ["config", "self", "callbacks", "run_manager", "arguments"])

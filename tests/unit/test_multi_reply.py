@@ -24,6 +24,26 @@ def test_multi_reply_decodes_only_nonempty_string_messages():
     )
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ('["第一条"]["第二条"]', ("第一条", "第二条")),
+    ('  ["第一条"] \n\t["第二条", "第三条"]  ', ("第一条", "第二条", "第三条")),
+    ('{"消息内容":"第一条"}\n{"消息内容":"第二条"}', ("第一条", "第二条")),
+    ('"第一条"\n"第二条"', ("第一条", "第二条")),
+    ('{"消息内容":"正文"}', ("正文",)),
+    ('[] ["正文"] []', ("正文",)),
+    ('[] []', ()),
+    (r'["代码 ```json\n[1]\n```", "保留 ][ 和 }{"] ["转义 \"引用\" 与 C:\\new"]',
+     ("代码 ```json\n[1]\n```", "保留 ][ 和 }{", '转义 "引用" 与 C:\\new')),
+])
+def test_multi_reply_expands_complete_json_documents_in_order(
+    text: str, expected: tuple[str, ...],
+) -> None:
+    """连续 JSON 保持消息顺序，字符串中的括号、代码和转义不能成为分隔符。"""
+    from agent_bot.services.multi_reply import parse_multi_reply
+
+    assert parse_multi_reply(text, 3) == expected
+
+
 def test_multi_reply_cleans_internal_at_markers_before_building_delivery_parts() -> None:
     """分条正文与持久化正文必须使用相同的清理结果，不能在实际发送时才改写。"""
     from agent_bot.services.multi_reply import parse_multi_reply
@@ -99,10 +119,11 @@ def test_disabled_multi_reply_decodes_message_json_only(text, expected):
 
 @pytest.mark.parametrize("text", [
     '{}', '[null]', '[1]', '[true]', '["有效", "   "]', '["一", "二", "三", "四"]',
-    '{"消息内容":"正文"}',
+    '{"消息内容":null}', '{"消息内容":"正文","状态":"成功"}',
+    '["一", "二"]["三", "四"]',
 ])
 def test_valid_json_with_invalid_multi_reply_schema_is_rejected(text):
-    """已解析的 JSON 仍须符合字符串数组协议，不能投递非消息结构。"""
+    """展开后的消息仍受条数和非空字符串约束，不猜测其他对象字段。"""
     from agent_bot.services.multi_reply import parse_multi_reply
 
     with pytest.raises(ChatAiProtocolError, match="多条回复"):
@@ -111,6 +132,7 @@ def test_valid_json_with_invalid_multi_reply_schema_is_rejected(text):
 
 @pytest.mark.parametrize(("text", "expected"), [
     ("普通正文", "普通正文"),
+    ('["第一条"]尾部正文', '["第一条"]尾部正文'),
     ('["未完成"', '["未完成"'),
     ('```json\n["正文"]\n```', '```json\n["正文"]\n```'),
     ("[AT 3616076808] 你好", "你好"),

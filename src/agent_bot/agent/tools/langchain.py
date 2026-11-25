@@ -54,14 +54,12 @@ class LangChainTools:
         )
 
     def validate_batch(self, calls: tuple[ToolCall, ...]) -> dict[str, ToolResult]:
-        """参数错误反馈整批未执行；权限、配置和其他错误仍立即终止且不触发副作用。"""
+        """校验错误反馈整批未执行，模型可继续回答，但不能绕过权限触发副作用。"""
         rejected: dict[str, ToolResult] = {}
         for call in calls:
             try:
                 self.bound.validate(call)
-            except AgentError as error:
-                if error.code != "AGENT_TOOL_ARGUMENTS_INVALID":
-                    raise
+            except Exception as error:
                 rejected[call.call_id] = rejected_call(call, error)
         return {call.call_id: rejected.get(call.call_id) or rejected_call(call)
                 for call in calls} if rejected else {}

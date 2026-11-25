@@ -72,3 +72,25 @@ async def test_completed_tool_effect_restores_media_from_persistent_result() -> 
         assert await store.completed("different-job", "local_workflow_generate_image") is None
     finally:
         await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_video_resume_reuses_only_matching_original_operation() -> None:
+    """Redis 跨实例复用已占位的视频任务，参数变化和缺失占位不得新建任务。"""
+    from agent_bot.integrations.tool_operations import RedisToolOperationStore
+    from agent_bot.services.tool_operations import ToolOperationConflict, VideoEffect
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    try:
+        store = RedisToolOperationStore(redis, key_prefix="test:video", ttl_seconds=60)
+        with pytest.raises(ToolOperationConflict):
+            await store.resume_video("missing", "a" * 64)
+        assert await store.begin("job", "local_workflow_generate_video", "a" * 64) is None
+        assert await store.resume_video("job", "a" * 64) is None
+        with pytest.raises(ToolOperationConflict):
+            await store.resume_video("job", "b" * 64)
+        result = VideoEffect(workflow_key="h3", asset_id="a" * 32)
+        await store.complete("job", "local_workflow_generate_video", "a" * 64, result)
+        assert await store.resume_video("job", "a" * 64) == result
+    finally:
+        await redis.aclose()

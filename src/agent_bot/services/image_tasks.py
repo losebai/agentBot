@@ -298,6 +298,17 @@ class _ImageTaskExecution:
                 await self.manager._cancel_upstream(record)
                 raise ImageTaskCancelled()
 
+    async def submitted_prompt(self) -> tuple[str, str] | None:
+        """上游提交状态已持久化时只恢复原任务；提交结果不明时禁止重新提交。"""
+        record = await self._record()
+        if record.prompt_id is not None:
+            if record.endpoint is None:
+                raise ImageTaskError("image_task_invalid", "视频任务缺少上游地址")
+            return record.prompt_id, record.endpoint
+        if record.submitting:
+            raise ImageTaskError("image_task_unknown", "视频上游提交结果不明，不能重复生成")
+        return None
+
     @asynccontextmanager
     async def delivery(self) -> AsyncIterator[None]:
         """取消返回后不再开始新的平台发送，包括等待模型的发送。"""

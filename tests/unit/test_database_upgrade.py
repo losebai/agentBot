@@ -3,12 +3,19 @@
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from agent_bot import __version__
-from agent_bot.database_upgrade import Migration, UpgradeError, _version, upgrade_database
+from agent_bot.database_upgrade import (
+    MIGRATIONS,
+    Migration,
+    UpgradeError,
+    _version,
+    upgrade_database,
+)
 from agent_bot.settings import DatabaseParams
 from agent_bot.sql_scripts import read_sql_file
 
@@ -141,8 +148,8 @@ def legacy_database(tmp_path):
 
 
 def query(params, statement):
-    """仅用于读取测试创建的独立数据库。"""
-    with sqlite3.connect(params.sqlite_path) as connection:
+    """只读取测试独立数据库并关闭连接，避免 Windows 清理临时库时被占用。"""
+    with closing(sqlite3.connect(params.sqlite_path)) as connection:
         return connection.execute(statement).fetchall()
 
 
@@ -557,3 +564,71 @@ def test_job_execution_wrong_existing_column_stops_startup(legacy_database):
         connection.execute("ALTER TABLE agent_bot_job ADD COLUMN agent_code INTEGER NULL")
     with pytest.raises(UpgradeError, match="Job Agent 执行字段结构不匹配"):
         upgrade_database(legacy_database, read_resource=resource)
+
+
+@pytest.mark.parametrize("previous_version", [None, "0.6.7", "0.7.0", __version__])
+def test_memory_buffer_upgrade_preserves_data_and_matches_fresh_schema(
+    tmp_path: Path, previous_version: str | None,
+) -> None:
+    """已发布旧版及同版本库升级到 0.7.1，保留历史流水和业务数据且不重复迁移。"""
+    path = tmp_path / "memory-buffer.sqlite3"
+    init = resource("agent_bot_init.sqlite.sql")
+    with closing(sqlite3.connect(path)) as old, old:
+        old.executescript(init)
+        old.execute("DROP TABLE chat_memory_buffer")
+        old.execute("CREATE TABLE private_business (value TEXT)")
+        old.execute("INSERT INTO private_business VALUES ('must-preserve')")
+    params = DatabaseParams(backend="sqlite", sqlite_path=str(path))
+    if previous_version is not None:
+        prior = tuple(item for item in MIGRATIONS if item.name != "memory-buffer-v1")
+        upgrade_database(params, target_version=previous_version, migrations=prior,
+                         read_resource=resource)
+    else:
+        with closing(sqlite3.connect(path)) as old, old:
+            old.execute("DROP TABLE agent_bot_schema_migration")
+            old.execute("DROP TABLE agent_bot_schema_version")
+    assert not query(params, "SELECT name FROM sqlite_master WHERE name='chat_memory_buffer'")
+    history = "SELECT migration_id,target_version,checksum,status FROM agent_bot_schema_migration"
+    before = query(params, history) if previous_version is not None else []
+
+    result = upgrade_database(params, read_resource=resource)
+    assert result.previous_version == previous_version
+    assert result.current_version == __version__ == "0.7.1"
+    assert "memory-buffer-v1" in result.applied
+    if previous_version == __version__:
+        assert result.applied == ("memory-buffer-v1",)
+    assert set(before) <= set(query(params, history))
+    assert query(
+        params, "SELECT target_version,status FROM agent_bot_schema_migration "
+        "WHERE migration_id='memory-buffer-v1'",
+    ) == [("0.7.1", "applied")]
+    assert query(params, "SELECT value FROM private_business") == [("must-preserve",)]
+    assert upgrade_database(params, read_resource=resource).applied == ()
+
+    schema_query = ("SELECT type,name FROM sqlite_master "
+                    "WHERE tbl_name='chat_memory_buffer' ORDER BY type,name")
+    with closing(sqlite3.connect(path)) as upgraded, closing(sqlite3.connect(":memory:")) as fresh:
+        fresh.executescript(init)
+        assert upgraded.execute(schema_query).fetchall() == fresh.execute(schema_query).fetchall()
+        for name in ("idx_memory_buffer_active", "idx_memory_buffer_topic",
+                     "idx_memory_buffer_expiry"):
+            assert upgraded.execute(f"PRAGMA index_info({name})").fetchall() == (
+                fresh.execute(f"PRAGMA index_info({name})").fetchall()
+            )
+        upgraded.execute("PRAGMA foreign_keys=ON")
+        upgraded.execute(
+            "INSERT INTO chat_memory_buffer(id,scope_id,buffer_type,title,created_at,expires_at) "
+            "VALUES (1,'scope-a','topic','话题','2026-11-24','2026-11-25')"
+        )
+        insert = (
+            "INSERT INTO chat_memory_buffer(scope_id,buffer_type,topic_id,source_event_id,"
+            "content,observed_at,created_at,expires_at,promoted_at) "
+            "VALUES (?,?,?,?,'内容','2026-11-24','2026-11-24','2026-11-25',?)"
+        )
+        upgraded.execute(insert, ("scope-a", "message", 1, "event", None))
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            upgraded.execute(insert, ("scope-b", "message", 1, "event", None))
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            upgraded.execute(insert, ("scope-a", "ttl", None, "event", None))
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            upgraded.execute(insert, ("scope-a", "ttl", None, "other", "2026-11-24"))

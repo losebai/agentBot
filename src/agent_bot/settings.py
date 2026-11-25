@@ -45,6 +45,7 @@ SECRET_SETTING_NAMES = frozenset(
         "onebot_v11_account_tokens",
         "onebot_v11_accounts",
         "chat_session_secret",
+        "chat_memory_hindsight_api_key",
         "chat_tts_token",
         "chat_naraka_cookie",
         "chat_naraka_heybox_id",

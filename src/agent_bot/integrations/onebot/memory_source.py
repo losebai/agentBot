@@ -75,6 +75,7 @@ def queued_evolution_source(
     source['source_event_id'] = f'qq:{job.bot_id}:{job.source_message_id}'
     return ConversationSourceBinding(
         job.session_id, source, datetime.fromtimestamp(job.source_message_time, UTC),
+        request_id=job.request_id, user_id=job.user_id,
     )
 
 
@@ -95,6 +96,7 @@ def direct_memory_source(
         source["group_id"] = group_id
     token = current_conversation_source.set(ConversationSourceBinding(
         session_id, source, datetime.fromtimestamp(created_at, UTC),
+        user_id=user_id,
     ))
     try:
         yield

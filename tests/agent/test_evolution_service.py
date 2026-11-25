@@ -121,7 +121,9 @@ def test_queue_evolution_uses_platform_identity_and_original_time():
     replay = queued_evolution_source(job.model_copy(update={
         'job_id': 'second', 'request_id': 'qq-second', 'created_at': 1809000000,
     }), 'secret')
-    assert original == replay
+    assert original.source == replay.source and original.created_at == replay.created_at
+    assert original.user_id == replay.user_id == job.user_id
+    assert original.request_id != replay.request_id
     assert original.source['source_event_id'] == 'qq:90001:78'
     assert original.created_at.timestamp() == 1700000000
     assert queued_evolution_source(job.model_copy(update={'source_message_id': None}),

@@ -15,7 +15,7 @@ from agent_bot.settings_errors import SettingsValidationError
 # 根级组合校验没有 loc，必须按服务端声明的规则定位，不能解析或回显任意异常文本。
 _RULES: dict[str, tuple[tuple[str, ...], str]] = {
     "automatic decision requires an independent decision model": (
-        ("chat_auto_decision_model",), "启用统一自动决策必须选择决策模型"),
+        ("chat_auto_decision_model",), "启用自动决策、知识收录或语境记忆缓冲必须选择决策模型"),
     "Job requires chat MCP sessions": (("chat_job_enabled", "chat_mcp_enabled"),
                                        "开启后台任务需要同时开启 MCP"),
     "auto-speak interval must be at least 60 seconds": (

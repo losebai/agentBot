@@ -155,6 +155,10 @@ class ToolOperationStore(Protocol):
         self, job_id: str, tool: EffectToolName, signature: str,
     ) -> ToolEffect | None: ...
 
+    async def resume_video(self, job_id: str, signature: str) -> VideoEffect | None:
+        """仅在上游 ID 已持久化后读取相同请求的执行权或完成回执。"""
+        ...
+
     async def complete(
         self, job_id: str, tool: EffectToolName, signature: str, result: ToolEffect,
     ) -> None: ...

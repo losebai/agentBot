@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from nonebot import (
@@ -24,6 +25,7 @@ from nonebot.adapters.onebot.v11 import (
 from nonebot.matcher import Matcher, current_bot, current_event
 from nonebot.plugin import PluginMetadata
 from nonebot.typing import T_State
+from pymysql.err import DatabaseError, InterfaceError
 
 from agent_bot.bootstrap import (
     database_params,
@@ -32,6 +34,7 @@ from agent_bot.bootstrap import (
     load_redis_bootstrap_config,
 )
 from agent_bot.config import PluginConfig, RuntimeConfig
+from agent_bot.database_errors import DatabaseFailure
 from agent_bot.database_pool import create_database_pool, finish_database_write
 from agent_bot.group_members import (
     GroupMemberStore,
@@ -64,6 +67,7 @@ from agent_bot.media.config import MediaConfig
 from agent_bot.media.receiver import VideoAssetReceiver
 from agent_bot.media.resources import MediaResources
 from agent_bot.media.speech import SpeechService
+from agent_bot.memory.buffer import MemoryBufferStore
 from agent_bot.memory_store import (
     ChatMemoryStoreError,
     GroupContextPolicy,
@@ -195,6 +199,7 @@ _group_member_store = GroupMemberStore(_database_params, connect=_database_pool.
 _workflow_store = (_context.runtime.workflow_store if _context is not None else
                    WorkflowStore(_database_params, connect=_database_pool.connect))
 _memory_schema = SessionContextSchema(_database_params, connect=_database_pool.connect)
+_memory_buffer_store = MemoryBufferStore(_database_params)
 _tagged_memory_store = TaggedMemoryStore(
     _database_params, connect=_database_pool.connect,
     secret=plugin_config.chat_session_secret.get_secret_value(),
@@ -648,7 +653,7 @@ async def initialize_chat_memory() -> None:
 
 
 async def _memory_cleanup_loop() -> None:
-    """清理临时群背景并推进长期事实的到期状态，整理不调用模型。"""
+    """清理临时群背景和记忆缓冲，推进长期事实的到期状态。"""
 
     last_review_date = None
     while True:
@@ -689,6 +694,16 @@ async def _memory_cleanup_loop() -> None:
                 raise
             except TaggedMemoryStoreError as exc:
                 logger.warning("长期记忆整理失败：{}", type(exc).__name__)
+        # 停止采集后仍按原到期时间清理，不能让已有缓冲失去保留期限。
+        try:
+            buffer_deleted = await _memory_buffer_store.purge_expired(
+                now=datetime.now(UTC), limit=_MEMORY_CLEANUP_BATCH_SIZE,
+            )
+        except (DatabaseError, InterfaceError) as exc:
+            logger.error("过期记忆缓冲清理失败：{}", DatabaseFailure.from_error(exc))
+        else:
+            if buffer_deleted:
+                logger.info("过期记忆缓冲清理完成：records={}", buffer_deleted)
 
 
 @_legacy_startup

@@ -53,6 +53,21 @@ class RedisToolOperationStore:
         self._validate_result(tool, record.result)
         return record.result
 
+    async def resume_video(self, job_id: str, signature: str) -> VideoEffect | None:
+        """复用原视频占位，失效或参数不一致时禁止新建生成执行权。"""
+        key = self._key(job_id, "local_workflow_generate_video")
+        raw = await self._redis.get(key)
+        if raw is None:
+            raise ToolOperationConflict("视频执行状态已失效，不能自动恢复")
+        record = ToolOperation.model_validate_json(raw)
+        if record.signature != signature:
+            raise ToolOperationConflict("视频执行参数已变化，不能自动恢复")
+        if record.status == "RUNNING":
+            return None
+        if not isinstance(record.result, VideoEffect):
+            raise ToolOperationConflict("视频回执类型无效")
+        return record.result
+
     async def complete(
         self, job_id: str, tool: EffectToolName, signature: str, result: ToolEffect,
     ) -> None:

@@ -142,6 +142,26 @@ def test_unified_decision_missing_model_does_not_consume_revision(admin_store, a
     assert not admin_store.load().config.chat_auto_decision_enabled
 
 
+def test_hindsight_settings_are_runtime_and_hide_the_api_key(admin_store, admin_runtime):
+    """未配置时可以输入 URL，只有完整端点可启用，且读回不含凭据。"""
+    manager = service(admin_store, admin_runtime)
+    initial = {field.name: field for field in manager.read().fields}
+    address = initial["chat_memory_hindsight_url"]
+    assert address.kind == "string" and address.nullable and address.value is None
+    url = "https://hindsight.example.invalid/"
+    with pytest.raises(ValidationError):
+        manager.update(update(1, chat_memory_hindsight_url=url))
+    result = manager.update(update(1, chat_memory_hindsight_url=url,
+                                   chat_memory_hindsight_bank="memory",
+                                   chat_memory_hindsight_api_key="offline-secret"))
+    fields = {field.name: field for field in result.fields}
+    assert fields["chat_memory_hindsight_url"].value == url
+    secret = fields["chat_memory_hindsight_api_key"]
+    assert secret.kind == "secret" and secret.value is None and secret.secret_is_set
+    assert secret.scope == "runtime" and not secret.restart_required
+    assert "offline-secret" not in result.model_dump_json()
+
+
 @pytest.mark.parametrize("maximum", [1, 120_000, 500_000, 2_000_000])
 def test_context_budget_is_saved_as_runtime_setting(admin_store, admin_runtime, maximum):
     """上下文正整数预算可超过旧硬编码值，保存后等待现有热刷新而非进程重启。"""

@@ -1,5 +1,6 @@
 """选择本地 AI 能力并保留请求授权和资源释放边界。"""
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -21,6 +22,7 @@ from agent_bot.ai.contracts import TextRequest
 from agent_bot.ai.errors import AiError
 from agent_bot.ai.service import AiService
 from agent_bot.media.contracts import MediaOwner
+from agent_bot.memory.context import MemoryContext
 from agent_bot.model_guard import ModelGuardUnavailableError, ModelNotAvailableError
 from agent_bot.models import (
     ChatContext,
@@ -31,6 +33,7 @@ from agent_bot.models import (
     LlmRequestOptions,
     MediaOutputType,
 )
+from agent_bot.state import current_conversation_source
 
 # 独立失败说明只表达已知事实，不能沿用普通聊天的长输出额度。
 FAILURE_EXPLANATION_MAX_TOKENS = 512
@@ -148,6 +151,7 @@ class RoutingAiClient:
         media_service=None,
         job_service=None,
         automatic_decision=None,
+        memory_context: MemoryContext | None = None,
         legacy_system_prompt: str | None = None,
     ) -> None:
         """服务随运行时快照更新，媒体存储由进程负责释放。"""
@@ -159,6 +163,7 @@ class RoutingAiClient:
         self.media_service = media_service
         self.job_service = job_service
         self.automatic_decision = automatic_decision
+        self.memory_context = memory_context
         self.legacy_system_prompt = legacy_system_prompt
 
     async def current_system_prompt(self) -> str | None:
@@ -296,7 +301,7 @@ class RoutingAiClient:
         allow_knowledge: bool = True,
         allow_tools: bool = True,
     ) -> str:
-        """Agent 事实表达关闭工具，失败说明收紧输出额度且不修改普通聊天参数。"""
+        """记忆失败交给回复模型继续处理；事实表达仍关闭工具并保留原调用授权。"""
         route = AiRouteRequest(
             agent=use_agent,
             web=use_web_search,
@@ -318,10 +323,47 @@ class RoutingAiClient:
                     FAILURE_EXPLANATION_MAX_TOKENS,
                 ),
             })
+        memory_context = self.memory_context
+        binding = current_conversation_source.get()
+        if binding is not None and (
+            binding.request_id != request_id or binding.session_id != session_id
+        ):
+            binding = None
         try:
             messages = tuple(messages) or (ChatMessage(role="user", content=prompt),)
             if decision.capability in {"ordinary-text", "media"}:
                 messages = await self._system_messages(messages)
+            elif decision.capability == "agent" and self.agent_code:
+                # 命名 Agent 自行注入人设；移除旧全局人设后再添加本轮资料。
+                messages = self._without_legacy_system_prompt(messages)
+            messages = format_qq_context(
+                messages or (ChatMessage(role="user", content=prompt),), chat_context,
+            )
+            if memory_context is not None and binding is not None:
+                stage = "memory_ingest"
+                try:
+                    await memory_context.ingest(
+                        binding, request_id=request_id, allow_knowledge=allow_knowledge,
+                    )
+                    stage = "memory_recall"
+                    messages = await memory_context.with_reply_context(messages, binding)
+                except Exception as error:
+                    # 错误作为本轮资料留给回复模型；不重试分类，也不把失败伪装为空记忆。
+                    failure = ChatMessage(
+                        role="user", current_context=True,
+                        content=(
+                            "## 记忆处理错误\n"
+                            "本轮记忆处理失败，请依据当前问题和已有有效资料继续回复。"
+                            "不要声称记忆处理成功或编造缺失的记忆。错误信息：\n"
+                            + json.dumps({
+                                "stage": stage,
+                                "code": error.code if isinstance(error, AiError)
+                                else "MEMORY_CONTEXT_ERROR",
+                                "type": type(error).__name__,
+                            }, ensure_ascii=False)
+                        ),
+                    )
+                    messages = (*messages[:-1], failure, messages[-1])
             if decision.capability in {"agent", "media"}:
                 if self.agent_service is None:
                     raise AiError("AGENT_NOT_INITIALIZED", status_code=503)
@@ -332,9 +374,6 @@ class RoutingAiClient:
                     else tuple(chat_tools) + (("read_url",) if use_web_search else ())
                 )
                 agent_code = None if vision_only else self.agent_code
-                if agent_code:
-                    # 人设由 Agent 同一执行快照注入；先移除全局人设，再追加 QQ 来源边界。
-                    messages = self._without_legacy_system_prompt(messages)
                 # None 从同一 Agent 快照继承绑定；空元组仍表示明确关闭全部远程服务。
                 # 命名 Agent 不读取全局名单，避免远程服务在 QQ 入口被再次过滤。
                 services = None if agent_code and use_agent and allow_tools else (
@@ -355,9 +394,7 @@ class RoutingAiClient:
                     session_id=session_id,
                     prompt=prompt,
                     request_id=request_id,
-                    messages=format_qq_context(
-                        messages or (ChatMessage(role="user", content=prompt),), chat_context
-                    ),
+                    messages=messages,
                     mcp_services=services,
                     # 普通聊天与联网工具共用设置预算，不再读取旧联网轮次字段。
                     max_steps=self.agent_max_steps,
@@ -376,9 +413,7 @@ class RoutingAiClient:
                 session_id=session_id,
                 prompt=prompt,
                 request_id=request_id,
-                messages=format_qq_context(
-                    messages or (ChatMessage(role="user", content=prompt),), chat_context
-                ),
+                messages=messages,
                 options=options,
                 timeout_seconds=self.timeout_seconds,
             )

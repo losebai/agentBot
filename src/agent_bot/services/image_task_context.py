@@ -23,6 +23,10 @@ class ImageTaskExecution(Protocol):
         """记录上游任务 ID；若已取消，则尝试取消上游后停止处理。"""
         ...
 
+    async def submitted_prompt(self) -> tuple[str, str] | None:
+        """读取本次任务已经提交的上游标识与固定服务地址。"""
+        ...
+
 
 active_image_task: ContextVar[ImageTaskExecution | None] = ContextVar(
     "active_image_task", default=None,

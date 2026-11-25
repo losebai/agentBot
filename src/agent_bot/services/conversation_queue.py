@@ -423,12 +423,15 @@ class QueuedConversation:
 
 @dataclass(frozen=True, slots=True)
 class QueuePolicy:
+    """普通对话和视频生成分别使用由运行配置确定的总存活期限。"""
+
     workers: int
     max_attempts: int
     retry_initial_seconds: float
     retry_max_seconds: float
     job_ttl_seconds: float
     media_workers: int = 1
+    video_job_ttl_seconds: float | None = None
 
     def __post_init__(self) -> None:
         """拒绝不可执行的并发、重试或存活时间配置。"""
@@ -438,6 +441,9 @@ class QueuePolicy:
             or self.max_attempts <= 0 or self.job_ttl_seconds <= 0
         ):
             raise ValueError("queue policy limits must be positive")
+        if (self.video_job_ttl_seconds is not None
+                and self.video_job_ttl_seconds <= self.job_ttl_seconds):
+            raise ValueError("video job lifetime must cover the queue and workflow timeout")
         if (
             self.retry_initial_seconds <= 0
             or self.retry_max_seconds < self.retry_initial_seconds
@@ -899,11 +905,17 @@ class ConversationQueue:
             await self._fail_and_notify(entry, await self.store.load_state(entry.stream_id), exc)
 
     def _remaining_seconds(self, entry: QueuedConversation) -> float:
-        """普通请求使用绝对期限；持久定时结果每轮限时，暂停和离线不丢结果。"""
+        """视频任务保留 Comfy 执行及投递时间；普通请求仍使用原绝对期限。"""
 
+        ttl = self.policy.job_ttl_seconds
+        if (entry.job.workflow_request is not None
+                and entry.job.workflow_request.output_kind == "video"):
+            if self.policy.video_job_ttl_seconds is None:
+                raise ValueError("video job lifetime is not configured")
+            ttl = self.policy.video_job_ttl_seconds
         remaining = (
-            self.policy.job_ttl_seconds if entry.job.ai_job_id is not None
-            else entry.job.created_at + self.policy.job_ttl_seconds - self._clock()
+            ttl if entry.job.ai_job_id is not None
+            else entry.job.created_at + ttl - self._clock()
         )
         if remaining <= 0:
             raise ConversationJobExpiredError("conversation job expired")

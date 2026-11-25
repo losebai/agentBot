@@ -6,6 +6,18 @@ export type MemoryKind = 'relationship' | 'preference' | 'agreement' | 'task' | 
 export type MemoryStatus = 'active' | 'pending' | 'disputed' | 'expired' | 'merged' | 'deleted';
 export interface KnowledgeDraft { title: string; content: string; tags: string[] }
 export interface KnowledgeEntry extends KnowledgeDraft { id: number; created_at: string }
+/** 缓冲时间由服务端按 UTC 返回；晋级资格与归档收录分别呈现。 */
+export interface BufferTopic {
+  id: number; title: string; created_at: string; expires_at: string; promoted_at: string | null;
+}
+export interface BufferTopicDetail {
+  topic: BufferTopic;
+  messages: { source_event_id: string; content: string; observed_at: string }[];
+  message_total: number;
+  memory_ids: number[];
+  knowledge_id: number | null;
+  knowledge_status: 'pending' | 'reviewing' | 'accepted' | 'rejected' | 'failed' | null;
+}
 export interface MemoryDraft {
   scope: MemoryScope; key: string; content: string; tags: string[];
   scope_id?: string; bot_id?: string; target?: string;

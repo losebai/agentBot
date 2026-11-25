@@ -453,7 +453,7 @@ def build_agent_graph(
         ]
         total = state.get("total", 0)
         async def invoke(call: ToolCall, exhausted: bool) -> ToolResult:
-            """单个调用独立保存开始和结果，错误、额度与总期限不因并发而放宽。"""
+            """单项失败作为真实错误回执交回模型，取消、额度与总期限保持原边界。"""
             remaining_timeout(prepared.request.timeout_seconds)
             started = time.monotonic()
             result = state["rejections"].get(call.call_id)
@@ -480,18 +480,28 @@ def build_agent_graph(
                 remaining_timeout(prepared.request.timeout_seconds)
                 try:
                     result = await tools.call(call)
-                except ToolResultRejectedError as error:
-                    # 已收到但被拒绝的响应独立归档，其他在途调用不能因此冒领失败结论。
-                    await emit(
-                        "tool_result", turn, tool=call.name, call_id=call.call_id,
-                        code=error.code, message="工具返回校验失败", arguments=call.arguments,
-                        duration_ms=int((time.monotonic() - started) * 1000),
-                        result={"error_code": error.code, "outcome": "result_rejected"},
+                except Exception as error:
+                    # 只转换当前工具的失败，不吞取消，不重放工具，也不取消同批其他调用。
+                    code = error.code if isinstance(error, AiError) else (
+                        "AGENT_TOOL_TIMEOUT" if isinstance(error, TimeoutError)
+                        else "AGENT_TOOL_FAILED"
                     )
-                    raise
-                code = "AGENT_TOOL_FAILED" if result.is_error else None
-                message = "工具执行失败" if result.is_error else "工具执行完成"
-                details = {}
+                    message = "工具调用失败，不能确认操作已完成；请根据已有结果继续处理。"
+                    result = ToolResult(
+                        call_id=call.call_id, name=call.name, is_error=True,
+                        content=json.dumps({"error": {
+                            "code": code, "type": type(error).__name__, "message": message,
+                        }}, ensure_ascii=False),
+                    )
+                    details = {
+                        "error_code": code,
+                        "outcome": "result_rejected"
+                        if isinstance(error, ToolResultRejectedError) else "unknown",
+                    }
+                else:
+                    code = "AGENT_TOOL_FAILED" if result.is_error else None
+                    message = "工具执行失败" if result.is_error else "工具执行完成"
+                    details = {}
             await emit(
                 "tool_result",
                 turn,

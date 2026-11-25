@@ -1,5 +1,6 @@
 """管理视频附件和 QQ 持久化引用不得退化成图片或大段 Base64。"""
 
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,6 +8,7 @@ import pytest
 
 from agent_bot.agent.contracts import ToolCall
 from agent_bot.media.contracts import MediaAssetView, MediaOwner
+from agent_bot.services.image_task_context import active_image_task
 from agent_bot.services.workflow_execution import GeneratedWorkflowVideo, WorkflowSummary
 from media.test_admin_tools import adapters
 from media.test_store import SCOPE, storage
@@ -140,4 +142,28 @@ async def test_background_video_retry_reuses_asset_and_delivers_video(
         await processor.deliver_part(job, second, 0)
         sent = bot.call_api.await_args or bot.send_private_msg.await_args
         assert sent.kwargs["message"][0].type == "video"
+        # 模拟提交已持久化但视频还没保存时重启：只能查询原 prompt。
+        resumed_job = job.model_copy(update={"job_id": "image-" + "c" * 32})
+        signature = hashlib.sha256(
+            resumed_job.workflow_request.model_dump_json(exclude_none=True).encode()
+        ).hexdigest()
+        await operations.begin(resumed_job.job_id, "local_workflow_generate_video", signature)
+        service.resume_video = AsyncMock(return_value=GeneratedWorkflowVideo("video/mp4", MP4))
+        execution = SimpleNamespace(
+            submitted_prompt=AsyncMock(return_value=("owned-prompt", "http://comfy.invalid/")),
+            check_cancelled=AsyncMock(),
+        )
+        token = active_image_task.set(execution)
+        try:
+            recovered = await processor._generate_workflow(resumed_job)
+        finally:
+            active_image_task.reset(token)
+        assert recovered.kind == "WORKFLOW_VIDEO"
+        service.generate_video.assert_awaited_once()
+        service.resume_video.assert_awaited_once_with(
+            workflow_key="h3", workflow_sha256="a" * 64,
+            prompt_id="owned-prompt", endpoint="http://comfy.invalid/",
+        )
+        await processor.deliver_part(resumed_job, recovered, 0)
+        assert bot.call_api.await_count + bot.send_private_msg.await_count == 2
     await redis.aclose()

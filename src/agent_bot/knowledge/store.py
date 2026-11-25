@@ -16,8 +16,10 @@ from agent_bot.knowledge.contracts import (
     KnowledgeView,
     TagCount,
 )
+from agent_bot.knowledge.enhancement import KnowledgeEnhancement, knowledge_version
 from agent_bot.knowledge.errors import KnowledgeError
 from agent_bot.knowledge.pagination import decode_cursor, encode_cursor, literal_like
+from agent_bot.settings import DatabaseParams
 
 T = TypeVar("T")
 
@@ -38,6 +40,14 @@ def _knowledge_conditions(query: str, tag: str) -> tuple[list[str], list[Any]]:
 
 class KnowledgeStore(AiDatabase):
     """构造仅绑定已有连接池，普通启动不创建或升级知识表。"""
+
+    def __init__(
+        self, database: DatabaseParams, *, connect: Callable[..., Any],
+        enhancement: KnowledgeEnhancement | None = None,
+    ) -> None:
+        """管理员请求使用本地条目；配置了增强的运行实例可追加外部候选。"""
+        super().__init__(database, connect=connect)
+        self._enhancement = enhancement
 
     async def run(self, operation: Callable[[Any], T], *, write: bool = False) -> T:
         """复用数据库收尾与连接释放，向外仅返回固定知识错误。"""
@@ -192,7 +202,9 @@ class KnowledgeStore(AiDatabase):
         await self.run(remove, write=True)
 
     async def search(self, arguments: KnowledgeSearchArguments) -> tuple[KnowledgeMatch, ...]:
-        """标签任一命中与关键词取交集，固定数量与截断状态限制模型上下文。"""
+        """保留本地关键词匹配，外部候选必须在相同标签范围内且正文版本仍有效。"""
+        refs = (await self._enhancement.search(arguments.query, None)
+                if self._enhancement is not None and arguments.query else {})
         conditions, args = ["k.is_deleted=0"], []
         rank = "0"
         if arguments.tags:
@@ -207,19 +219,25 @@ class KnowledgeStore(AiDatabase):
                 f"WHERE t.knowledge_id=k.id AND t.tag IN ({placeholders}))"
             )
             args.extend(arguments.tags)
-        if arguments.query:
-            conditions.append("(k.title LIKE %s ESCAPE '!' OR k.content LIKE %s ESCAPE '!')")
-            args.extend((literal_like(arguments.query), literal_like(arguments.query)))
+        conditions_sql = " AND ".join(conditions)
+        keyword_sql = " AND (k.title LIKE %s ESCAPE '!' OR k.content LIKE %s ESCAPE '!')"
 
         def read(connection: Any) -> tuple[KnowledgeMatch, ...]:
             """实际条目 ID 与标题作为引用来源，不生成虚构命中。"""
+            keyword = literal_like(arguments.query) if arguments.query else None
             rows = db_query(
                 connection,
                 f"SELECT k.*,{rank} AS matches FROM chat_knowledge k WHERE "
-                + " AND ".join(conditions)
+                + conditions_sql + (keyword_sql if keyword is not None else "")
                 + " ORDER BY matches DESC,k.id DESC LIMIT 5",
-                tuple(args),
+                (*args, keyword, keyword) if keyword is not None else tuple(args),
             )
+            if refs and len(rows) < 5:
+                extra = db_query(connection,
+                    "SELECT k.* FROM chat_knowledge k WHERE " + conditions_sql
+                    + f" AND k.id IN ({','.join('%s' for _ in refs)})",
+                    (*args[len(arguments.tags):], *refs))
+                rows = _add_verified_hits(rows, extra, refs)
             return tuple(
                 KnowledgeMatch(
                     id=item.id,
@@ -232,3 +250,18 @@ class KnowledgeStore(AiDatabase):
             )
 
         return await self.run(read)
+
+
+def _add_verified_hits(
+    rows: list[dict], extra: list[dict], refs: dict[int, set[str]],
+) -> list[dict]:
+    """按外部相关度追加本地已核对的条目，保留原有词项结果及条数限制。"""
+    known = {row["id"] for row in rows}
+    by_id = {row["id"]: row for row in extra if row["id"] not in known}
+    for id, versions in refs.items():
+        row = by_id.get(id)
+        if row is not None and knowledge_version(row["title"], row["content"]) in versions:
+            rows.append(row)
+            if len(rows) == 5:
+                break
+    return rows

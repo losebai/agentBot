@@ -1,5 +1,7 @@
 """管理 API 观察宿主公共运行时，平台连接由插件管理器聚合。"""
 
+from agent_bot.memory.buffer import BufferInspection
+
 
 class ApplicationRuntimeProvider:
     """始终读取当前快照，管理功能不依赖 QQ 模块全局变量。"""
@@ -88,6 +90,13 @@ class ApplicationRuntimeProvider:
     def tagged_memory_store(self):
         """管理访问复用宿主数据库与启动会话密钥。"""
         return self.runtime.tagged_memory_store
+
+    @property
+    def buffer_inspection(self) -> BufferInspection:
+        """话题统计和详情复用宿主连接池，由路由租约保护读取。"""
+        return BufferInspection(
+            self.runtime.database_params, connect=self.runtime.database_pool.connect,
+        )
 
     async def is_ready(self):
         """禁用平台不检查其队列，启用平台需完成启动。"""

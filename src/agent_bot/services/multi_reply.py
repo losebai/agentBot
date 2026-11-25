@@ -37,7 +37,8 @@ def build_multi_reply_prompt(config: "RuntimeConfig") -> str:
     return (
         f"{config.chat_multi_reply_prompt}\n\n"
         "[QQ 多条回复协议]\n"
-        "仅最终回复正文使用标准 JSON 字符串数组，所有数组元素都是非空消息。"
+        "最终回复正文只输出一个标准 JSON 字符串数组，每个元素对应一条非空消息。"
+        "不要为每条消息分别输出一个 JSON，也不要连续输出多个数组或对象。"
         f"消息数量为 1 至 {config.chat_multi_reply_max_messages} 条。"
         '例如：["第一条消息", "第二条消息"]；单条也使用 ["回答正文"]。'
         "决定不回复时只输出空数组 []，表示沉默，不生成空字符串消息。"
@@ -47,11 +48,27 @@ def build_multi_reply_prompt(config: "RuntimeConfig") -> str:
 
 
 def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:
-    """空数组表示沉默；非 JSON 正文发送一条，合法 JSON 保持类型和条数校验。"""
+    """连续 JSON 按顺序展开为消息；空数组沉默，非 JSON 保留原有单条处理。"""
+    messages = []
+    decoder = json.JSONDecoder()
+    remaining = text.lstrip()
     try:
-        messages = json.loads(text)
+        while True:
+            # raw_decode 保留文档边界，避免两个完整 JSON 被误当成一条普通正文。
+            value, end = decoder.raw_decode(remaining)
+            if isinstance(value, list):
+                messages.extend(value)
+            elif (isinstance(value, dict) and value.keys() == {"消息内容"}
+                  and isinstance(value["消息内容"], str)):
+                # 与单条模式已支持的模型包装一致，只识别明确的消息字段。
+                messages.append(value["消息内容"])
+            else:
+                messages.append(value)
+            remaining = remaining[end:].lstrip()
+            if not remaining:
+                break
     except (ValueError, RecursionError):
-        # 模型未按分条协议输出 JSON 时仍发送可见正文，统一经过内部标记清理和空值校验。
+        # 只有完整解析所有文档才采用分条结果，避免尾部普通正文被丢弃。
         messages = [text]
     if messages == []:
         return ()

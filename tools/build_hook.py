@@ -1,5 +1,7 @@
 """为源码及外置资源提供标准 editable 包映射，普通 wheel 沿用发布路径配置。"""
 
+import ast
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +14,26 @@ class CustomBuildHook(BuildHookInterface):
     """开发入口保留已安装资源路径，业务子模块仍直接从源码目录导入。"""
 
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
-        """校验发布资源，并为源码包和 editable 安装准备各自的资源映射。"""
+        """核验迁移按版本归档，并为源码包和 editable 安装准备资源映射。"""
         root = Path(self.root)
         project_config = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))
         wheel_inputs = project_config['tool']['hatch']['build']['targets']['wheel']['force-include']
+        source = (root / 'src/agent_bot/database_upgrade.py').read_text(encoding='utf-8')
+        catalog = next(node.value for node in ast.parse(source).body
+                       if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == 'MIGRATIONS'
+                               for target in node.targets))
+        for item in catalog.elts:
+            release = ast.literal_eval(item.args[0])
+            if not re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", release):
+                raise ValueError(f"database migration version must be stable: {release}")
+            # 片段名不增加文件；同版本必须收纳到对应后端的唯一版本文件。
+            for backend, index in (("mysql", 2), ("sqlite", 3)):
+                filename = ast.literal_eval(item.args[index]).partition('#')[0]
+                if filename != f"{backend}/v{release}.sql":
+                    raise ValueError(f"database migration resource version mismatch: {filename}")
+                if wheel_inputs.get(f"sql/{filename}") != f"agent_bot/resources/{filename}":
+                    raise ValueError(f"wheel database resource mapping missing: {filename}")
         for relative_path in wheel_inputs:
             source = root / relative_path
             if not source.exists():

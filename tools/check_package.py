@@ -1,6 +1,8 @@
 """检查 wheel 包含所需模块及 SQL/UI 资源，不夹带凭据或运行数据。"""
 
 import argparse
+import ast
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -8,12 +10,14 @@ from agent_bot.sql_scripts import read_sql_section
 
 
 def check(path: Path) -> None:
-    """核对版本合集及原迁移片段，不安装、启动服务或执行 SQL。"""
+    """只读核对 wheel 资源与迁移版本归属，不安装、启动服务或执行 SQL。"""
     with ZipFile(path) as archive:
         names = archive.namelist()
         required = {
             'agent_bot/resources/mysql/v0.6.7.sql',
             'agent_bot/resources/sqlite/v0.6.7.sql',
+            'agent_bot/resources/mysql/v0.7.1.sql',
+            'agent_bot/resources/sqlite/v0.7.1.sql',
             'agent_bot/ai/providers/mossapi.py',
             'agent_bot/resources/mysql/v0.6.4.sql',
             'agent_bot/resources/sqlite/v0.6.4.sql',
@@ -28,6 +32,7 @@ def check(path: Path) -> None:
             'agent_bot/resources/UPGRADE-0.6.6.md',
             'agent_bot/resources/UPGRADE-0.6.7.md',
             'agent_bot/resources/UPGRADE-0.7.0.md',
+            'agent_bot/resources/UPGRADE-0.7.1.md',
             'agent_bot/autonomy/worker.py',
             'agent_bot/autonomy/store.py',
             'agent_bot/resources/mysql/v0.6.2.sql',
@@ -116,6 +121,21 @@ def check(path: Path) -> None:
         missing = required - set(names)
         if missing:
             raise ValueError(f"wheel resources missing: {sorted(missing)}")
+        source = archive.read('agent_bot/database_upgrade.py').decode('utf-8')
+        catalog = next(node.value for node in ast.parse(source).body
+                       if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == 'MIGRATIONS'
+                               for target in node.targets))
+        for item in catalog.elts:
+            release = ast.literal_eval(item.args[0])
+            if not re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", release):
+                raise ValueError(f"wheel migration version must be stable: {release}")
+            for backend, index in (("mysql", 2), ("sqlite", 3)):
+                relative, _, section = ast.literal_eval(item.args[index]).partition('#')
+                if relative != f"{backend}/v{release}.sql":
+                    raise ValueError(f"wheel migration resource version mismatch: {relative}")
+                script = archive.read('agent_bot/resources/' + relative).decode('utf-8')
+                read_sql_section(script, section)
         unexpected_sql = {name for name in names if name.endswith(".sql")} - required
         if unexpected_sql:
             raise ValueError(f"wheel contains unregistered SQL: {sorted(unexpected_sql)}")
@@ -139,8 +159,6 @@ def check(path: Path) -> None:
         ):
             raise ValueError("wheel contains excluded local artifacts")
         sql = archive.read("agent_bot/resources/agent_bot_init.sql").decode("utf-8")
-        import re
-
         if re.search(r"\bDROP\b", sql, flags=re.IGNORECASE):
             raise ValueError("initialization SQL contains destructive statements")
         # 新库只使用统一建表脚本，禁止混入修改旧表或业务数据的历史迁移。

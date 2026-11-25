@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from nonebot.adapters.onebot.utils import WSUrl
 from pydantic import (
+    AnyHttpUrl,
     AnyUrl,
     BaseModel,
     ConfigDict,
@@ -29,6 +30,7 @@ from agent_bot.keyword_reply import (
     contains_disallowed_control,
     normalize_keyword,
 )
+from agent_bot.memory.promotion import DEFAULT_PROMOTION_POLICY, PromotionPolicy
 from agent_bot.models import REASONING_EFFORTS
 from agent_bot.onebot_config import OneBotAccountConnection, validate_account_connections
 from agent_bot.services.multi_reply import DEFAULT_MULTI_REPLY_PROMPT
@@ -204,6 +206,13 @@ class PluginConfig(BaseModel):
     chat_auto_decision_enabled: bool = False
     # 知识收录独立授权，开启后仅在调用或演变结束后判断可复用知识。
     chat_auto_decision_knowledge_enabled: bool = False
+    chat_auto_decision_memory_buffer_enabled: bool = False
+    chat_memory_buffer_promotion: PromotionPolicy = DEFAULT_PROMOTION_POLICY
+    chat_memory_hindsight_url: str | None = Field(default=None, max_length=2048)
+    chat_memory_hindsight_bank: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+    )
+    chat_memory_hindsight_api_key: SecretStr | None = None
     chat_auto_decision_model: str = Field(default="", max_length=200)
     chat_auto_decision_timeout_seconds: float = Field(default=30, gt=0, le=300)
     # 决策端点和凭据只从管理端 MCP 目录读取，配置中只保存 code。
@@ -436,9 +445,12 @@ class PluginConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_python_background_capabilities(self) -> "PluginConfig":
-        """统一决策替代发言单独决策依赖，其余后台授权保持独立。"""
-        if ((self.chat_auto_decision_enabled or self.chat_auto_decision_knowledge_enabled)
-                and not self.chat_auto_decision_model.strip()):
+        """各项自动行为独立授权，开启后使用所配置的决策模型。"""
+        if (
+            (self.chat_auto_decision_enabled or self.chat_auto_decision_knowledge_enabled
+             or self.chat_auto_decision_memory_buffer_enabled)
+            and not self.chat_auto_decision_model.strip()
+        ):
             raise ValueError("automatic decision requires an independent decision model")
         if self.chat_job_enabled and not self.chat_mcp_enabled:
             raise ValueError("Job requires chat MCP sessions")
@@ -471,6 +483,30 @@ class PluginConfig(BaseModel):
         """示例中留空的可选参考音频配置表示未设置。"""
         return None if isinstance(value, str) and not value.strip() else value
 
+    @field_validator("chat_memory_hindsight_url")
+    @classmethod
+    def validate_hindsight_url(cls, value: str | None) -> str | None:
+        """校验 API 根地址并保留管理页面使用的可空文本类型。"""
+        if value is None:
+            return None
+        url = AnyHttpUrl(value)
+        if (
+            url.username is not None or url.password is not None or url.query is not None
+            or url.fragment is not None or url.path not in (None, "/")
+        ):
+            raise ValueError("Hindsight API 地址须为无凭据和路径的 HTTP(S) 根地址")
+        return str(url)
+
+    @model_validator(mode="after")
+    def validate_hindsight_endpoint(self) -> "PluginConfig":
+        """仅接受完整的连接设置和格式有效的可选凭据。"""
+        url, bank = self.chat_memory_hindsight_url, self.chat_memory_hindsight_bank
+        key = self.chat_memory_hindsight_api_key
+        if (url is None) != (bank is None) or (key is not None and url is None):
+            raise ValueError("Hindsight 需同时配置 API 根地址和 bank，凭据可选")
+        if key is not None and not re.fullmatch(r"[!-~]{1,2048}", key.get_secret_value()):
+            raise ValueError("Hindsight API 密钥含无效字符或长度超出限制")
+        return self
 
     @field_validator("chat_local_workflow_base_url")
     @classmethod
@@ -950,6 +986,15 @@ class RuntimeConfig(PluginConfig):
 CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_auto_decision_enabled": "统一自动决策总开关",
     "chat_auto_decision_knowledge_enabled": "启用知识收录判断",
+    "chat_auto_decision_memory_buffer_enabled": "启用 QQ 语境记忆缓冲 (使用统一决策模型)",
+    "chat_memory_buffer_promotion": (
+        "话题晋级规则：strategy 选 message_count 或 message_count_or_self_report；"
+        "min_messages 为独立消息数，范围为 1 至 1000；"
+        "early_signals 可选 preference、agreement、fact、task"
+    ),
+    "chat_memory_hindsight_url": "Hindsight API 根地址；配置后发送已审核通用知识与知识检索词",
+    "chat_memory_hindsight_bank": "Hindsight bank ID",
+    "chat_memory_hindsight_api_key": "Hindsight API 密钥",
     "chat_auto_decision_model": "统一自动决策模型",
     "chat_auto_decision_timeout_seconds": "统一自动决策超时秒数",
     "chat_sticker_model": "表情包上传识图模型",

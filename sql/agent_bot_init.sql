@@ -1015,3 +1015,37 @@ CREATE TABLE IF NOT EXISTS agent_bot_agent_portrait (
   -- 角色删除后同事务移除专属图片，不留下孤立人物图。
   CONSTRAINT fk_agent_portrait_owner FOREIGN KEY (agent_id) REFERENCES agent_bot_agent(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色专属持久人物图，不设附件过期时间';
+
+-- 用途：初始化记忆漏斗临时缓冲表；只新增表和索引。
+CREATE TABLE IF NOT EXISTS chat_memory_buffer (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '缓冲记录标识',
+    scope_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '宿主计算的隔离范围',
+    buffer_type VARCHAR(8) COLLATE utf8mb4_bin NOT NULL COMMENT '话题 topic、消息 message 或实时内容 ttl',
+    topic_id BIGINT UNSIGNED NULL COMMENT '消息所属话题，其余类型为空',
+    source_event_id VARCHAR(200) COLLATE utf8mb4_bin NULL COMMENT '实际来源事件，话题行为空',
+    title VARCHAR(80) NULL COMMENT '话题标题，消息和实时内容为空',
+    content MEDIUMTEXT NULL COMMENT '消息或实时内容，话题行为空',
+    observed_at DATETIME(6) NULL COMMENT '原始事件 UTC 时间，话题行为空',
+    created_at DATETIME(6) NOT NULL COMMENT 'UTC 入库时间，用于计算最大保留期',
+    expires_at DATETIME(6) NOT NULL COMMENT 'UTC 到期时间，达到该时间即不可读取',
+    promoted_at DATETIME(6) NULL COMMENT '话题获得晋级资格的 UTC 时间，非话题行为空',
+    PRIMARY KEY (id),
+    -- 关联必须使用话题所在的范围，来源唯一约束同时覆盖消息与 TTL。
+    UNIQUE KEY uk_memory_buffer_scope_id (scope_id, id),
+    UNIQUE KEY uk_memory_buffer_source (scope_id, source_event_id),
+    CONSTRAINT fk_memory_buffer_scope_topic FOREIGN KEY (scope_id, topic_id)
+        REFERENCES chat_memory_buffer (scope_id, id),
+    -- 按范围查活跃记录，按话题查消息，按到期时间批量清理。
+    KEY idx_memory_buffer_active (scope_id, buffer_type, expires_at, id),
+    KEY idx_memory_buffer_topic (scope_id, topic_id, id),
+    KEY idx_memory_buffer_expiry (expires_at, id),
+    -- 类型限定来源及可用字段；实时记录和普通消息均不能标记为已晋级。
+    CONSTRAINT chk_memory_buffer_kind CHECK (
+        (buffer_type = 'topic' AND topic_id IS NULL AND title IS NOT NULL
+            AND content IS NULL AND source_event_id IS NULL AND observed_at IS NULL)
+        OR (buffer_type IN ('message', 'ttl') AND title IS NULL AND content IS NOT NULL
+            AND source_event_id IS NOT NULL AND observed_at IS NOT NULL AND promoted_at IS NULL
+            AND ((buffer_type = 'message' AND topic_id IS NOT NULL)
+                OR (buffer_type = 'ttl' AND topic_id IS NULL)))
+    )
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆漏斗话题、消息及实时缓冲';

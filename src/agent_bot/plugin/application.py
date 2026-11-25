@@ -191,9 +191,6 @@ _video_asset_receiver = VideoAssetReceiver(_media_resources.store)
 _session_delivery_store = SessionDeliveryStore(
     lambda: conversation_store, receipts_provider=lambda: _tool_operations(),
     live_receipts_provider=lambda: _outgoing_recorder.confirmed_receipts,
-    memory_store_provider=lambda: (
-        _tagged_memory_store if plugin_config.chat_tagged_memory_enabled else None
-    ),
 )
 _group_member_store = GroupMemberStore(_database_params, connect=_database_pool.connect)
 _workflow_store = (_context.runtime.workflow_store if _context is not None else

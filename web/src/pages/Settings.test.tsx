@@ -677,3 +677,34 @@ describe('配置编辑', () => {
     expect(screen.getByLabelText('温度')).toHaveValue(0.4);
   });
 });
+
+
+it.each([
+  ['chat_greeting_time_range', '主动问候生效时间段'],
+  ['chat_auto_speak_time_range', '自动回复生效时间段'],
+])('时间段独立保存与清空：%s', async (name, label) => {
+  // 只提交当前编辑时段，保留另一行为的配置；清空明确表示全天。
+  const submitted: unknown[] = [];
+  const fields = [
+    { name: 'chat_greeting_time_range', description: '主动问候生效时间段' },
+    { name: 'chat_auto_speak_time_range', description: '自动回复生效时间段' },
+  ].map(field => ({ ...field, kind: 'string', value: '09:00-18:00', nullable: false,
+    secret_is_set: false, restart_required: false }));
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    if (init?.method === 'PATCH') {
+      const body = JSON.parse(init.body);
+      submitted.push(body.values);
+      fields.find(field => field.name === name)!.value = body.values[name];
+    }
+    return Response.json({ ...snapshot, fields });
+  }));
+  render(<Settings token="offline-token" />);
+  fireEvent.click(await screen.findByRole('button', { name: '自动回复设置' }));
+  fireEvent.change(screen.getByLabelText(label), { target: { value: '22:00-06:00' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+  await waitFor(() => expect(submitted).toEqual([{ [name]: '22:00-06:00' }]));
+  await waitFor(() => expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled());
+  fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+  await waitFor(() => expect(submitted).toEqual([{ [name]: '22:00-06:00' }, { [name]: '' }]));
+});

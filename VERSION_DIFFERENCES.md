@@ -85,6 +85,74 @@
 
 ## 变更记录
 
+### 2026-11-25（0.7.1.1 服务器重建启用 pip 缓存：已同步，租户 CI 构建成功）
+
+- 仓库：`taobot-tenant`、`agentBot`；先同步登记，再修改 CI。
+- 现场：`master`（192.168.1.5）上的租户 GitLab 作业检出 `47b2b6d5`，停留在 `pip install --no-cache-dir uv==0.11.2` 下载 24.6 MB wheel；现有 GitLab 本地 uv 缓存已成功恢复，但 pip 被显式禁用缓存。
+- 计划范围：两仓 `.gitlab-ci.yml` 设置 `PIP_CACHE_DIR=$CI_PROJECT_DIR/.uv-cache/pip`，复用已有 `.uv-cache/` 的 GitLab 缓存与源码包排除规则，移除 `--no-cache-dir`；保持原 uv 版本、锁文件和构建路径。租户提交该最小变更并推送现有 GitLab master，触发用户要求的 0.7.1.1 重建；既有发布分支不覆盖或重置。
+- 影响与验证：只改变安装缓存行为，不修改依赖或服务运行状态；首次无 pip 缓存仍需下载。验证两仓 YAML、缓存路径与命令，核对实际服务器作业缓存写入/恢复、pip 安装、包检查与镜像构建结果。主仓同步 CI 配置并本地验证，不纳入已有暂存 SQL。
+- 本地验证：两仓 YAML 可解析，pip 命令未禁用缓存，`PIP_CACHE_DIR` 位于已持久化的 `.uv-cache/` 内且该目录已排除源码包；两仓差异空白检查通过。
+- 服务器执行：租户提交 `b33761954ac3ec7e562848f81270a0f0424e3a9d` 已推送 GitLab master，流水线 `671` 的四个作业全部成功：python-check `2805` **1087.98 秒**（首次下载 uv 24.6 MB、约 26.2 kB/s），frontend-check `2806` **22.40 秒**，package `2807` **25.96 秒**，container-image `2808` **10.27 秒**。uv 依赖安装复用既有缓存，97 包安装约 450 ms。
+- 缓存验收：新作业实际环境为 `PIP_CACHE_DIR=/builds/bai/tao-bot-tenant/.uv-cache/pip`；已核对 GitLab 持久化 cache.zip 包含三个 pip HTTP 缓存正文，最大文件 **24,586,892 字节**，完整 uv wheel 已保存。后续 package 作业无需再次长时间下载，整个作业约 26 秒成功；没有手工重试或切换镜像源。
+- 镜像结果：`10.0.8.6:8899/dispatch/taobot-tenant:0.7.1.1`，Linux amd64；镜像 revision 为 `b33761954ac3ec7e562848f81270a0f0424e3a9d`，推送摘要 `sha256:0af9d73e8b8f20795e7976ee6f5a815be12cba96ccc88d3f365c11e8077a8624`。实际仓库地址来自服务器 CI 环境覆盖，已按构建结果核对。
+- 最终状态：**已同步并验证**。两仓本地配置验证通过，租户 GitLab 重建与镜像推送成功；主仓同等缓存改动保留本地，未触发主仓远端发布。没有重启业务容器或修改数据库；首次下载仍受网络影响，缓存按现有 uv.lock 键及 Runner 本地缓存范围复用。完成后的本条验收结果保留工作区，避免仅回填文档再次触发构建。
+
+### 2026-11-25（记忆按工具召回统计并移除编号提示、重建 0.7.1.1：构建完成，回归部分通过）
+
+- 仓库：`taobot-tenant`、`agentBot`；先同步登记，再修改提示词。
+- 计划范围：删除 `agent/prompting.py` 与 `services/tagged_memory.py` 中要求回复附带 `【记忆 #ID v版本】` 的文案；保留真实来源规则及工具内部 ID/revision 操作契约。按用户追加要求，将单条记忆使用次数移至 `memory_lifecycle.py` 的成功召回事务，移除 `session_delivery.py` 的文本解析计数接线及其直接依赖，更新相关回归测试。
+- 影响：回复不再被提示强制展示记忆编号和版本；每次成功召回给实际返回的每条有效记忆累计一次使用并更新时间，同一调用内重复结果只计一次。空命中、目录读取、管理端查看和失败事务不增加单条使用次数；再次实际调用算新的一次，投递与正文不参与计数。保留历史计数，不修改数据库结构或 SQL。
+- 构建范围：两仓当前均在已有 `0.7.1.1` 分支，原分支不覆盖、不重置；按用户同版本重建要求，基于当前工作区（含既有未提交修改）生成前端资源、wheel 和 sdist 至 `dist/release-0.7.1.1`。不包含远端发布或部署。
+- 验证计划：两仓记忆生命周期、召回统计、会话投递及现有工具提示与策略测试、发布资源测试，修改文件 Ruff、版本锁检查、前端构建、wheel 资源检查，并核对最终包中的两处提示词；不新增仅复述字符串的测试。
+- 首轮失败：租户 `tests/agent/test_chat_tools.py` 收集时报 `ImportError: cannot import name 'GPT_SOVITS_METADATA'`；该测试与 `plugins/catalog.py` 均与 HEAD 无差异，属范围外既有测试/插件目录不匹配。本次不修改该契约，独立执行剩余策略与发布测试，保留失败限制。
+- 统计首轮失败：租户记忆测试夹具引用已不存在的 `sql/material-memory.sqlite.sql`，在 setup 阶段失败。本次直接依赖修复为两仓夹具使用各自当前 SQLite 初始化脚本补齐素材结构，不再创建并删除退役关联表；随后重跑受阻测试。
+- 夹具修正过程：首次替换误匹配同文件更早的 SQLite 代码块，导致 `memory_store` 导入失败；已恢复该文件原有测试与夹具，仅精确修改夹具内资源读取段，保留全部原有断言。
+- 统计验证进展：两仓生命周期、统计与首项召回测试各 **35 passed**，包括标签/语义无正文计数、重复实际调用计数、同批去重及事务回滚。随后两仓旧检索能力文案断言分别失败：租户期望尾部包含“不可信主题数据”，主仓期望工具定义包含“本请求未配置 Embedding”；均与当前能力说明文案/位置不匹配，本次不改该文案契约或删除断言，继续运行剩余独立测试。
+- 构建进展：两仓前端构建、锁文件检查及本次 Python 文件 Ruff 通过；前端保留既有大于 500 kB 分块提示。
+- 实际结果：两仓删除两处编号输出要求；`_remember_recall` 在成功召回的事务中按返回的唯一 ID/revision 增加 `use_count` 并更新 `last_used_at`，失败回滚。删除 `record_adoption`、仅供该路径使用的逐条 recall 回执及投递接线，保留整体召回成功/命中统计。两仓夹具使用当前初始化脚本，已有历史计数与旧回执不清理。
+- 测试命令：设置 `PYTHONPATH=src;tests`，前台执行 `uv run --no-sync pytest --no-cov -x -q`，目标为 `tests/unit/test_memory_lifecycle.py tests/unit/test_memory_statistics.py tests/unit/test_memory_recall_fallback.py tests/unit/test_session_delivery.py tests/unit/test_tagged_memory.py`；主仓另含 `tests/agent/test_chat_tools.py tests/agent/test_policy.py tests/agent/test_release.py tests/media/test_release.py`。首轮两仓各 35 项通过后遇到上述文案断言失败；仅对尚未执行的独立用例继续验证（`-k` 排除已通过首项召回和旧文案参数化用例），租户 **39 passed、3 deselected**，主仓 **72 passed、3 deselected**。
+- 合计结果：租户另有此前独立策略/发布测试 **17 passed**，本次累计 **91 passed**；主仓累计 **107 passed**。此次计数、同批去重、失败回滚、授权召回和投递测试均通过；保留前述租户工具测试导入错误及两仓旧文案断言失败，未宣称全库通过。
+- 构建与验收：两仓 `uv lock --check --offline`、`npm --prefix web run build`、`uv build --offline --out-dir dist/release-0.7.1.1`、`uv run --no-sync python tools/check_package.py <wheel>` 均通过；租户 wheel **400** 项、主仓 **412** 项资源检查通过。额外解包 wheel/sdist 核对五个功能文件与工作区字节一致，编号要求和文本解析计数已从成包代码移除。目标 Python 文件 Ruff 通过。
+- 产物 SHA256：租户 wheel `f0939e9b42719cdc783c9cfb81384f37af892ef9eff3ec1e8600d55cd3ec69c7`、sdist `f0e509f870b257a55a2d62652d097359904cc9a806cf3cfa2a5bd12b2d3f0644`；主仓 wheel `237e65e36b246c82fad4627de983a64f6eefa3368e1b60e640b6baf8e255677e`、sdist `adbfcaec1c23cec83042cefabd698bb5a943ded8c21cd441b27da024663a5db8`。
+- 最终状态：**部分同步（功能代码已同步、计数相关验收及两仓构建完成；扩展回归存在上述既有测试问题）**。产物基于当前工作区，包含此前已存在的未提交修改；未提交 Git、推送、构建容器或部署。未新增 SQL/迁移，历史计数不重算。
+
+### 2026-11-25（最终模型轮正文归档：主仓已验证，租户不适用）
+
+- 仓库：`agentBot`；同步登记 `taobot-tenant` 的适用范围差异后实施。
+- 计划范围：主仓 `agent/graph.py` 保存无工具调用轮的非空正文到 `model_end.result.content`，`AgentToolSteps.tsx` 将正文标签改为“回复正文”；更新直接相关归档及组件测试。
+- 影响：新会话的最终轮可展开查看实际正文，即使没有思考文本；保留独立最终输出，不从思考内容推断正文，不回填历史记录，不改数据库结构或工具执行。
+- 租户差异：租户仓尚无 `model_end` 按轮模型输出归档及对应轨迹页面，本次修复不适用；不在本次局部修复中迁移整套轨迹功能。
+- 验证计划：主仓离线 `tests/agent/test_tool_records.py`、AgentToolSteps 定向 Vitest、TypeScript 类型检查、修改 Python 文件 Ruff 及差异空白检查。
+- 结果：主仓已完成上述修改，最终轮有无思考均保存正文，实时事件仍不公开 `model_end` 思考内容；组件正确显示无工具最终轮的“回复正文”。
+- 验证：`uv run --no-sync pytest --no-cov -x -q tests/agent/test_tool_records.py --disable-socket --allow-hosts=127.0.0.1,::1` 为 **9 passed**；`npm --prefix web test -- --run src/components/AgentToolSteps.test.tsx` 为 **6 passed**；`npm --prefix web run typecheck`、`uv run --no-sync ruff check src/agent_bot/agent/graph.py tests/agent/test_tool_records.py` 与本次修改文件 `git diff --check` 通过。
+- 限制：未构建静态资源、未重启或发布；修复生效后仅新生成记录具备最终轮正文节点，历史记录仍从原最终输出字段读取正文。
+
+### 2026-11-25（删除主动发言间隔未到的宿主记录：已同步）
+
+- 仓库：`agentBot`、`taobot-tenant`；先同步登记，再修改代码。
+- 计划范围：仅删除 `AutoSpeakService.handle_group_message` 在判断间隔未到时调用未回复记录器的分支；保留间隔判断和跳过行为。同步修改既有间隔边界测试，验证跳过时不写宿主记录且不调用模型。
+- 影响：不再新增“主动发言判断间隔未到”的未回复宿主记录；不改其他决策结果记录，不清理已有数据库历史。
+- 验证计划：两仓 `tests/unit/test_auto_speak.py` 离线定向 pytest、修改文件 Ruff 与空白检查。
+- 结果：两仓均删除间隔未到分支的记录器调用，直接返回；既有间隔测试增加记录器未调用断言，涵盖上一轮发言、沉默及失败三种情况。
+- 验证：两仓 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_auto_speak.py --disable-socket --allow-hosts=127.0.0.1,::1` 均 **47 passed**；`uv run --no-sync ruff check src/agent_bot/integrations/onebot/auto_speak.py tests/unit/test_auto_speak.py` 及修改文件 `git diff --check` 均通过。
+- 状态：已同步；本次无未解决验证问题。已有数据库历史未清理，未打包或发布。
+
+### 2026-11-25（主动问候与自动回复独立时间段：功能完成，扩展回归部分通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；先登记两仓文档，再修改功能。
+- 计划范围：配置、管理员“自动回复设置”、问候调度及自动发言入口与直接依赖测试。两套每日时间段分别保存，格式 HH:MM-HH:MM，使用北京时间；留空全天，支持跨午夜，起止相同拒绝保存，包含开始、不包含结束。
+- 行为边界：限制主动问候和自动回复（群聊自动发言的定时/消息模式），不影响私聊、@、名称呼叫和关键词直接回复；在决策及入队前检查。旧配置未设置时保持全天。主仓作用于原全局问候，租户仓管理员全局问候时段作用于已有租户问候，不新增租户个人时段或修改数据库。
+- 验证计划：两仓离线定向 pytest（时间边界、非法配置、问候调度和自动发言）、相关 Vitest、TypeScript 类型检查及修改文件 Ruff。保留已有未提交修改，不发布或构建静态资源。
+- 首轮页面验证：主仓 Settings.test.tsx 为 27 passed、2 个旧用例 5000ms 超时；租户为 26 passed、2 个旧用例 5000ms 超时。两仓新增独立时段保存/清空用例均通过。验证进程有重叠，待串行复查失败项；不删除断言或修改全局超时。
+- 存储验证补充：完整运行配置往返测试的固定字段清单及 fixture 需要同时增加两个时段；首轮发现 fixture 漏填导致 setup 断言失败，补齐样例值后重跑存储与直接回复回归。
+- 扩展直接回复回归：主仓存储/私聊等 34 项通过后，既有 `test_group_natural_chat_replies_to_bot_only_mention` 因未配置 Agent（AGENT_REQUIRED）失败；该测试与直接回复实现均与 HEAD 完全一致，属于范围外旧夹具问题，本次不修改或删除断言。继续验证剩余定向项目，最终保留该限制。
+- 实际结果：两仓已实现两个独立运行字段 `chat_greeting_time_range`、`chat_auto_speak_time_range`，管理员“自动回复设置”可分别保存、清空；统一北京时间、跨午夜及开始包含/结束排除校验。主仓问候按当前配置检查；租户问候按管理员全局时段检查；两仓自动回复在上下文读取前、决策锁内及最终入队前检查，不改变直接回复入口。无 SQL/迁移/依赖变更。
+- 后端验证：主仓 `uv run --no-sync pytest --no-cov -x -q tests/unit/test_config.py tests/unit/test_greeting.py tests/unit/test_auto_speak.py tests/admin/test_settings.py --disable-socket --allow-hosts=127.0.0.1,::1` 为 **322 passed**。租户对应 config/auto_speak/admin settings 加 `tests/integration/test_tenant_management.py -k 'not test_tenant_management or global_greeting_time_range'` 为 **298 passed、15 deselected**（租户整文件旧数据库用例未运行）。
+- 补充验证：主仓完整存储测试及私聊 **34 passed** 后遇到上记旧 @ 用例失败；剩余名称与关键词直接回复 `tests/integration/test_plugin.py -k 'test_group_keyword_reply_uses_llm_and_mentions_sender or test_group_natural_chat_triggers_when_message_contains_configured_nickname'` 为 **2 passed**。租户 `tests/unit/test_settings.py` 为 **32 passed**；所有 pytest 均使用 `--no-cov --disable-socket --allow-hosts=127.0.0.1,::1`，未连接真实业务。
+- 前端验证：两仓 `npm --prefix web run typecheck` 通过。`npm --prefix web test -- --run src/pages/Settings.test.tsx` 新增用例均通过；主仓串行按原 5 秒限制复查仍超时，最终仅对各仓两条失败旧用例用 `-t` 选择并添加命令参数 `--testTimeout=20000` 后均 **2 passed**。原项目测试超时和全部断言保留；合计主仓 29 项、租户 28 项页面用例通过（分轮执行）。
+- 静态检查：两仓本次修改 Python 文件定向 `uv run --no-sync ruff check ...` 及 `git diff --check -- src tests web` 通过。
+- 最终状态：**部分同步（功能代码已同步，本次功能验证通过；主仓扩展回归有范围外旧 @ 测试失败）**。未完成全库验证；未构建静态资源、打包或发布。限制发生在触发/入队阶段，已入队消息不因时间段结束而取消；租户只提供管理员全局问候时段，不增加租户个人时间段。既有 SQL 暂存/删除状态与其他文档记录保留。
+
 ### 2026-11-25（0.7.1.1 构建与发布：本地验收完成，待 CI 发布）
 
 - 仓库：`taobot-tenant`、`agentBot`；用户明确要求构建并发布 `0.7.1.1`，先同步登记，再修改发布文件。
@@ -98,6 +166,7 @@
 - 本地验收结果：租户 `uv run --no-sync pytest --no-cov -x -q tests/agent/test_release.py tests/media/test_release.py tests/unit/test_database_upgrade.py -k 'release or memory_buffer or four_part' --disable-socket --allow-hosts=127.0.0.1,::1` 为 **25 passed**；主仓相同首轮已通过 8 项，修正旧断言后对失败项和剩余缓冲迁移用例执行定向 pytest，**17 passed**，本次合计 25 项通过。两仓 `0.7.1 → 0.7.1.1` 验证均确认零新增迁移、结构/流水/业务数据保留及重复启动无增量。
 - 构建核对：两仓 `uv lock --check --offline`、`npm --prefix web run typecheck`、`npm --prefix web run build`、`uv build --offline --out-dir dist/release-0.7.1.1` 通过；租户 wheel 检查 400 项，主仓修复检查器后 412 项通过。两仓全部已提交 SQL 与 HEAD 内容逐一比较未变，Python/Web/锁文件版本一致；修改文件空白检查与定向 Ruff 通过。前端保留已有的大于 500 kB 分块提示。
 - 验证边界：主仓既有 16 处全量 Ruff 问题仍存在，不将本次定向通过表述为主仓全库检查通过。之前租户管理整文件的旧迁移夹具问题未纳入本次版本变更；本次不修改真实业务数据、不重放 QQ/模型调用。租户镜像推送与实际 revision 待 CI 完成后回填。
+- 提交与远端：租户发布提交 `019e84ddf611ccb965ec3fbd3f37631763f26e48` 已同步 Gitee `0.7.1.1` / `master` 与 GitLab `master`；主仓发布提交 `435e8f94e4b4c646bb5c28f4114604e8fd6a402c` 已推送 Gitee `0.7.1.1`。主仓原有 44 个暂存/删除 SQL 项未纳入提交且状态保持。GitLab 流水线 `668` 已检出 `019e84d`，目标仓库为 `10.0.8.6:8899/dispatch`。
 
 ### 2026-11-25（机器人 At 使用当前 Agent 名称：代码已同步，验收部分同步）
 

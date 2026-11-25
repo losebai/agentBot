@@ -407,29 +407,53 @@ def test_patch_cannot_duplicate_another_fact(memory_store):
         )
 
 
-def test_adoption_requires_actual_recall_and_is_idempotent(memory_store):
-    """仅投递中实际引用且本轮召回过的事实计热度，重放不重复计数。"""
+@pytest.mark.parametrize("mode", ["tags", "semantic"])
+def test_usage_counts_successful_recall_without_reply(memory_store, mode):
+    """每次实际召回即计使用，目录、空命中和管理查看不计，不需要生成或投递回复。"""
     identity = MemoryIdentity(bot_id="1", user_id="2", session_id="s", request_id="req-1")
     saved = memory_store.execute(
-        identity,
-        MemoryArguments(
-            action="save",
-            key="a",
-            content="第一条",
-            tags=["主题"],
-        ),
+        identity, MemoryArguments(action="save", key="a", content="第一条", tags=["主题"]),
     ).records[0]
-    citation = f"答复【记忆 #{saved.id} v1】"
-    memory_store.record_adoption("s", "req-1", citation)
+    memory_store.execute(identity, MemoryArguments(action="tags"))
+    memory_store.execute(identity, MemoryArguments(action="recall", tags=["未命中"]))
+    memory_store.semantic_result(identity, [])
     assert memory_store.admin_get(saved.id).last_used_at is None
-    memory_store.execute(identity, MemoryArguments(action="recall", tags=["主题"]))
-    assert memory_store.admin_get(saved.id).last_used_at is None
-    memory_store.record_adoption("s", "req-1", citation)
-    memory_store.record_adoption("s", "req-1", citation)
+    for expected in (1, 2):
+        if mode == "tags":
+            result = memory_store.execute(identity, MemoryArguments(action="recall", tags=["主题"]))
+        else:
+            candidate = {"id": saved.id, "revision": saved.revision}
+            result = memory_store.semantic_result(identity, [candidate, candidate])
+        assert {record.id for record in result.records} == {saved.id}
+        with memory_store._transaction() as db:
+            row = memory_store._row(db, saved.id)
+        assert row["use_count"] == expected
+        assert row["last_used_at"] is not None
+
+
+def test_failed_recall_rolls_back_usage(memory_store, monkeypatch):
+    """召回事务失败时使用次数与召回回执一起回滚，不能把失败调用记成成功。"""
+    identity = MemoryIdentity(bot_id="1", user_id="2", session_id="s", request_id="req-1")
+    saved = memory_store.execute(
+        identity, MemoryArguments(action="save", key="a", content="第一条", tags=["主题"]),
+    ).records[0]
+    remember = memory_store._remember_recall
+
+    def fail_after_count(cursor, bound_identity, records):
+        """在计数后模拟同一事务失败，验证真实数据库回滚。"""
+        remember(cursor, bound_identity, records)
+        raise RuntimeError("召回事务失败")
+
+    monkeypatch.setattr(memory_store, "_remember_recall", fail_after_count)
+    with pytest.raises(RuntimeError, match="召回事务失败"):
+        memory_store.execute(identity, MemoryArguments(action="recall", tags=["主题"]))
     with memory_store._transaction() as db:
         row = memory_store._row(db, saved.id)
-    assert row["use_count"] == 1
-    assert row["last_used_at"] is not None
+        db.execute("SELECT COUNT(*) AS total FROM chat_memory_operation "
+                   "WHERE operation_kind='recall_attempt'")
+        assert db.fetchone()["total"] == 0
+    assert row["use_count"] == 0
+    assert row["last_used_at"] is None
 
 
 def test_same_operation_replay_does_not_overwrite_a_new_revision(memory_store):

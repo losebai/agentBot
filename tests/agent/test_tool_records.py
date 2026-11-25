@@ -69,10 +69,11 @@ async def test_queued_image_archives_success_without_another_model_call(
     assert tools.active == service.active_requests == 0
 
 
+@pytest.mark.parametrize("final_thinking", ["根据结果回答。", ""])
 async def test_model_thinking_is_saved_with_its_model_round(
-    agent_database, agent_params, seeded_model,
+    agent_database, agent_params, seeded_model, final_thinking,
 ):
-    """模型返回的可读思考过程和对应轮次一起保存，实时事件仍不公开思考正文。"""
+    """最终正文独立于思考按轮保存，统一详情可读，实时事件仍不公开思考正文。"""
     class ThinkingProvider(Provider):
         """给受控模型结果附加可验证的思考文本。"""
 
@@ -82,7 +83,7 @@ async def test_model_thinking_is_saved_with_its_model_round(
                 if event.kind == "turn_end" and event.turn is not None:
                     event = event.model_copy(update={
                         "turn": event.turn.model_copy(update={
-                            "thinking": "先查询。" if event.turn.calls else "根据结果回答。",
+                            "thinking": "先查询。" if event.turn.calls else final_thinking,
                         }),
                     })
                 yield event
@@ -99,8 +100,9 @@ async def test_model_thinking_is_saved_with_its_model_round(
     detail = await unified.get_call((await unified.list_calls(type="agent")).items[0].id)
     assert [(s.turn, s.result) for s in detail.model_steps if s.kind == "model_end"] == [
         (1, {"thinking": "先查询。", "content": "中间草稿"}),
-        (2, {"thinking": "根据结果回答。"}),
+        (2, {"content": "最终回答", **({"thinking": final_thinking} if final_thinking else {})}),
     ]
+    assert detail.replay_context == "最终回答"
     assert {step.turn for step in detail.tool_steps} == {1}
 
 

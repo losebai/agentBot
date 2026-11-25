@@ -14,18 +14,16 @@ from agent_bot.session_delivery import SessionDeliveryStore
 from agent_bot.state import ConversationContext
 
 
-async def test_adoption_is_recorded_only_after_confirmed_delivery():
-    """未知投递不加热，确认正文才交给真实召回回执进行幂等核对。"""
+async def test_finish_delivery_preserves_receipt_and_propagates_failure():
+    """投递只确认原回执，正文带记忆编号也不触发额外的记忆统计。"""
     delivery = SimpleNamespace(content="正文【记忆 #1 v2】", request_id="req")
     store = SimpleNamespace(finish_delivery=Mock(return_value=delivery))
-    memory = SimpleNamespace(record_adoption=Mock())
-    facade = SessionDeliveryStore(lambda: store, memory_store_provider=lambda: memory)
+    facade = SessionDeliveryStore(lambda: store)
     assert await facade.finish_delivery("delivery", "42", session_id="s") is delivery
-    memory.record_adoption.assert_called_once_with("s", "req", delivery.content)
+    store.finish_delivery.assert_called_once_with("s", "delivery", "42")
     store.finish_delivery.side_effect = RuntimeError("未知平台结果")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="未知平台结果"):
         await facade.finish_delivery("failed", None, session_id="s")
-    assert memory.record_adoption.call_count == 1
 
 
 class ContextStore:

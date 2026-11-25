@@ -25,13 +25,11 @@ class SessionDeliveryStore:
         *,
         receipts_provider: Callable[[], ToolOperationStore] | None = None,
         live_receipts_provider: Callable[[], dict[str, DeliveryEffect]] | None = None,
-        memory_store_provider: Callable[[], object | None] | None = None,
     ) -> None:
         """每次操作固定一个运行时仓库，已开始的写事务即使取消也等待完成。"""
         self._store_provider = store_provider
         self._receipts_provider = receipts_provider
         self._live_receipts_provider = live_receipts_provider
-        self._memory_store_provider = memory_store_provider
 
     async def context(
         self,
@@ -174,15 +172,6 @@ class SessionDeliveryStore:
         delivery = await finish_database_write(
             lambda: store.finish_delivery(session_id, delivery_id, message_id),
         )
-        if self._memory_store_provider is not None:
-            memory = self._memory_store_provider()
-            if memory is not None:
-                # 平台确认与上下文成功后才计采用；重试依靠请求/事实版本回执去重。
-                await finish_database_write(
-                    lambda: memory.record_adoption(
-                        session_id, delivery.request_id, delivery.content
-                    ),
-                )
         return delivery
 
     async def record(

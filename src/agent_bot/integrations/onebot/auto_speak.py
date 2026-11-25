@@ -8,8 +8,10 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Literal, Protocol
 
+from agent_bot.config import in_active_time_range
 from agent_bot.group_context import RecentGroupContextStoreProtocol
 from agent_bot.models import ChatContext, ChatToolName
 from agent_bot.services.auto_speak_decision import (
@@ -85,6 +87,8 @@ class AutoSpeakService:
         forward_user_name: bool = False,
         message_interval_seconds: float = 0,
         clock: Callable[[], float] = time.monotonic,
+        active_time_range: str = "",
+        wall_clock: Callable[[], datetime] | None = None,
     ) -> None:
         """保存两种触发各自的间隔；独立 LLM 决策不读取会话历史或人设。"""
 
@@ -123,6 +127,8 @@ class AutoSpeakService:
         self._interval_seconds = interval_seconds
         self._message_interval_seconds = message_interval_seconds
         self._clock = clock
+        self._active_time_range = active_time_range
+        self._wall_clock = wall_clock or (lambda: datetime.now(timezone.utc))
         self._last_message_checks: dict[str, float] = {}
         self._max_reply_chars = max_reply_chars
         self._sleep = sleep
@@ -210,8 +216,7 @@ class AutoSpeakService:
         now = self._clock()
         last_check = self._last_message_checks.get(group_id)
         if last_check is not None and now - last_check < self._message_interval_seconds:
-            if no_reply_recorder is not None:
-                await no_reply_recorder("主动发言判断间隔未到")
+            # 间隔内直接跳过，不把调度节流写入会话宿主记录。
             return False
         try:
             replied = await self._evaluate_group(
@@ -241,6 +246,9 @@ class AutoSpeakService:
     ) -> bool:
         """按配置绑定发送会话；LLM 决策独立于该会话的记忆、历史和 Agent。"""
 
+        # 时段限制只作用于自动发言；显式呼叫走独立处理入口。
+        if not in_active_time_range(self._active_time_range, self._wall_clock()):
+            return False
         # 共享群复用普通事件的规范身份；未共享时不能借主动发言扩大用户素材权限。
         scope = (
             build_session_scope(
@@ -267,6 +275,9 @@ class AutoSpeakService:
                 recent_group_context=recent_group_context,
             )
         async with _DECISION_LOCK:
+            # 等待其他群决策期间可能已跨过结束时间，不再发起模型请求。
+            if not in_active_time_range(self._active_time_range, self._wall_clock()):
+                return False
             if self._trigger_mode == "message":
                 # 排队其他群时不提前计时；在实际调用前复核，静默和失败也消耗间隔。
                 now = self._clock()
@@ -283,6 +294,9 @@ class AutoSpeakService:
             return False
         if chat_context_provider is not None:
             chat_context = await chat_context_provider()
+        # 决策与元数据读取耗时也可能越过窗口，入队前再次检查。
+        if not in_active_time_range(self._active_time_range, self._wall_clock()):
+            return False
         await self._enqueue_speak(
             bot, group_id, session_id, recent_group_context, trigger_message, chat_context,
         )

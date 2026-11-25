@@ -185,7 +185,14 @@ class MemoryLifecycleMixin:
         identity: MemoryIdentity | None,
         records: list[MemoryRecord] | tuple[MemoryRecord, ...],
     ) -> None:
-        """计一次已完成召回，再登记返回版本供投递后验引用；不保存查询与正文。"""
+        """成功召回与单条使用次数同事务累计，不依赖回复正文或投递。"""
+        # 每次实际召回分别计数，同一批结果的重复版本只计一次；失败由事务回滚。
+        for id, revision in {(record.id, record.revision) for record in records}:
+            cursor.execute(
+                "UPDATE chat_tagged_memory SET use_count=use_count+1,last_used_at=%s "
+                "WHERE id=%s AND revision=%s",
+                (utc_now(), id, revision),
+            )
         if not identity or not identity.request_id:
             return
         # 空命中也计入分母；一次返回多条事实仍只生成一个调用计数。
@@ -200,98 +207,6 @@ class MemoryLifecycleMixin:
                 _json({"hit_count": len(records)}), utc_now(),
             ),
         )
-        for record in records:
-            owner = identity.owner(record.scope, self._secret)
-            operation = f"recall-{record.id}-{record.revision}"
-            cursor.execute(
-                "SELECT operation_id FROM chat_memory_operation WHERE scope_id=%s "
-                "AND request_id=%s AND operation_id=%s",
-                (owner, identity.request_id, operation),
-            )
-            if cursor.fetchone():
-                continue
-            payload = {
-                "id": record.id,
-                "revision": record.revision,
-                "session_id": identity.session_id,
-            }
-            cursor.execute(
-                "INSERT INTO chat_memory_operation "
-                "(scope_id,request_id,operation_id,arguments_digest,"
-                "operation_kind,result_json,created_at) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                (
-                    owner,
-                    identity.request_id,
-                    operation,
-                    fingerprint(operation),
-                    "recall",
-                    _json(payload),
-                    utc_now(),
-                ),
-            )
-
-    def record_adoption(self, session_id: str, request_id: str | None, content: str) -> None:
-        """只有平台确认正文引用本轮召回版本才加热，重试投递不重复计数。"""
-        if not request_id:
-            return
-        references = {
-            (int(id), int(version))
-            for id, version in re.findall(
-                r"【记忆 #(\d+) v(\d+)】",
-                content,
-            )
-        }
-        if not references:
-            return
-        with self._transaction() as cursor:
-            cursor.execute(
-                "SELECT scope_id,result_json FROM chat_memory_operation "
-                "WHERE request_id=%s AND operation_kind='recall'",
-                (request_id,),
-            )
-            recalls = cursor.fetchall()
-        for receipt in recalls:
-            ref = json.loads(receipt["result_json"])
-            if ref["session_id"] != session_id or (ref["id"], ref["revision"]) not in references:
-                continue
-            owner = receipt["scope_id"]
-            with self._transaction(owner) as cursor:
-                row = self._row(cursor, ref["id"], deleted=True)
-                if (
-                    row["scope_id"] != owner
-                    or row["revision"] != ref["revision"]
-                    or effective_status(row) != "active"
-                ):
-                    continue
-                operation = f"use-{row['id']}-{row['revision']}"
-                cursor.execute(
-                    "SELECT operation_id FROM chat_memory_operation WHERE scope_id=%s "
-                    "AND request_id=%s AND operation_id=%s",
-                    (owner, request_id, operation),
-                )
-                if cursor.fetchone():
-                    continue
-                cursor.execute(
-                    "UPDATE chat_tagged_memory SET use_count=use_count+1,last_used_at=%s "
-                    "WHERE id=%s AND revision=%s",
-                    (utc_now(), row["id"], row["revision"]),
-                )
-                cursor.execute(
-                    "INSERT INTO chat_memory_operation "
-                    "(scope_id,request_id,operation_id,arguments_digest,"
-                    "operation_kind,result_json,created_at) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                    (
-                        owner,
-                        request_id,
-                        operation,
-                        fingerprint(operation),
-                        "touch",
-                        "{}",
-                        utc_now(),
-                    ),
-                )
 
     def _sources(self, cursor: Any, id: int) -> tuple[MemoryEvidence, ...]:
         """展示最近的有界来源，全部历史证据仍在数据库中保留。"""

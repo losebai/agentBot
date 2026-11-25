@@ -223,6 +223,7 @@ def build_runtime_state(
             initial_delay_seconds=config.chat_auto_speak_initial_delay_seconds,
             interval_seconds=config.chat_auto_speak_interval_seconds,
             message_interval_seconds=config.chat_auto_speak_message_interval_seconds,
+            active_time_range=config.chat_auto_speak_time_range,
             max_reply_chars=config.chat_auto_speak_max_reply_chars,
             on_error=auto_speak_error_handler,
         )

@@ -4,7 +4,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Address
 from typing import Literal
 from urllib.parse import urlsplit
@@ -36,6 +36,17 @@ from agent_bot.onebot_config import OneBotAccountConnection, validate_account_co
 from agent_bot.services.multi_reply import DEFAULT_MULTI_REPLY_PROMPT
 
 _MCP_SERVICE_CODE = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
+
+
+def in_active_time_range(value: str, now: datetime) -> bool:
+    """按北京时间判断已校验的每日时段，包含开始、排除结束，空值表示全天。"""
+    if not value:
+        return True
+    start, end = value.split("-")
+    current = now.astimezone(timezone(timedelta(hours=8))).strftime("%H:%M")
+    if start < end:
+        return start <= current < end
+    return current >= start or current < end
 
 
 class PluginConfig(BaseModel):
@@ -216,6 +227,9 @@ class PluginConfig(BaseModel):
     chat_auto_decision_model: str = Field(default="", max_length=200)
     chat_auto_decision_timeout_seconds: float = Field(default=30, gt=0, le=300)
     # 决策端点和凭据只从管理端 MCP 目录读取，配置中只保存 code。
+    # 两种主动行为分别限制每日生效时间；空字符串明确表示全天。
+    chat_greeting_time_range: str = Field(default="", max_length=11)
+    chat_auto_speak_time_range: str = Field(default="", max_length=11)
     chat_auto_speak_enabled: bool = False
     chat_auto_speak_decision_backend: Literal["laya", "llm"] = "laya"
     chat_auto_speak_decision_model: str = Field(default="", max_length=200)
@@ -367,6 +381,20 @@ class PluginConfig(BaseModel):
     chat_sticker_model: str = Field(default="", max_length=255)
     chat_sticker_vision_prompt: str = Field(default="", max_length=4000)
     chat_sticker_timeout_seconds: float = Field(default=60, gt=0, le=300, allow_inf_nan=False)
+
+    @field_validator("chat_greeting_time_range", "chat_auto_speak_time_range")
+    @classmethod
+    def validate_active_time_range(cls, value: str) -> str:
+        """仅接受完整分钟时段；相同起止时间不隐式解释为全天。"""
+        if not value:
+            return value
+        if not re.fullmatch(
+            r"(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]", value,
+        ):
+            raise ValueError("active time range requires HH:MM-HH:MM")
+        if value[:5] == value[6:]:
+            raise ValueError("active time range endpoints must differ")
+        return value
 
     @field_validator("chat_mcp_services", "chat_mcp_allowed_hosts", mode="before")
     @classmethod
@@ -1146,6 +1174,8 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
         "宿主主动行动总暂停：任务、持续智能体及群主动发言停止新执行与后续发送"
     ),
     "chat_autonomy_capture_enabled": "为已有持续身份归档真实会话事件并恢复身份设定，默认关闭",
+    "chat_greeting_time_range": "主动问候生效时间段",
+    "chat_auto_speak_time_range": "自动回复生效时间段",
     "chat_auto_speak_enabled": "是否启用自动发言",
     "chat_auto_speak_decision_backend": "自动发言决策方式",
     "chat_auto_speak_decision_model": "自动发言决策模型",

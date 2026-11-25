@@ -85,7 +85,7 @@ it('预检失败明确展示工具未执行、错误字段与规则，同批跳�
   expect(screen.queryByText(/已完成/)).not.toBeInTheDocument();
 });
 
-it('按轮折叠展示思考过程，并将同轮工具调用和返回值放在一起', () => {
+it('按轮展示思考和工具，并保留没有思考或工具的最终回复正文', () => {
   render(<AgentToolSteps steps={[{
     execution_id: 'a'.repeat(32), sequence: 1, turn: 2, kind: 'model_end', tool: null,
     call_id: null, status: 'completed', duration_ms: 0, summary: '', arguments: null,
@@ -100,6 +100,10 @@ it('按轮折叠展示思考过程，并将同轮工具调用和返回值放在�
   }, {
     execution_id: 'a'.repeat(32), sequence: 4, turn: 3, kind: 'model_start', tool: null,
     call_id: null, status: 'started', duration_ms: 0, summary: '',
+  }, {
+    execution_id: 'a'.repeat(32), sequence: 5, turn: 3, kind: 'model_end', tool: null,
+    call_id: null, status: 'completed', duration_ms: 0, summary: '',
+    result: { content: '这是工具执行后的最终回答。' },
   }]} />);
   expandTrace();
   const summary = screen.getByText(/^第 2 轮/);
@@ -110,6 +114,14 @@ it('按轮折叠展示思考过程，并将同轮工具调用和返回值放在�
   expect(within(round!).getByText('思考过程')).toBeVisible();
   expect(within(round!).getByText('先核对工具返回，再组织答案。')).toBeVisible();
   expect(screen.getByText(/^第 3 轮/).closest('details')).not.toHaveAttribute('open');
+  // 最终轮只有正文时也必须有输出节点，不能误标为工具调用前的说明。
+  fireEvent.click(screen.getByText('第 3 轮'));
+  const finalRound = within(screen.getByRole('list', {name: '第 3 轮轨迹'}));
+  fireEvent.click(finalRound.getByText('模型输出'));
+  expect(finalRound.getByText('回复正文')).toBeVisible();
+  expect(finalRound.getByText('这是工具执行后的最终回答。', {selector: 'pre'})).toBeVisible();
+  expect(finalRound.getByText('本轮未记录可读的思考过程。')).toBeVisible();
+  expect(finalRound.queryByText('工具调用前的模型说明')).not.toBeInTheDocument();
   fireEvent.click(summary);
   expect(round).not.toHaveAttribute('open');
 });

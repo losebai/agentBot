@@ -954,3 +954,34 @@ def test_config_rejects_invalid_naraka_identifiers(field: str, value: str) -> No
 
     with pytest.raises(ValidationError):
         make_config(**base)
+
+
+@pytest.mark.parametrize("field", ["chat_greeting_time_range", "chat_auto_speak_time_range"])
+@pytest.mark.parametrize("value", ["9:00-18:00", "24:00-06:00", "09:60-18:00", "09:00-09:00"])
+def test_active_time_range_rejects_invalid_values(field, value):
+    """两个时段都必须拒绝错误格式、越界分钟和含糊的相同端点。"""
+    with pytest.raises(ValidationError):
+        make_config(**{field: value})
+
+
+@pytest.mark.parametrize(("value", "utc_hour", "minute", "allowed"), [
+    ("", 0, 0, True),
+    ("09:00-18:00", 0, 59, False),
+    ("09:00-18:00", 1, 0, True),
+    ("09:00-18:00", 9, 59, True),
+    ("09:00-18:00", 10, 0, False),
+    ("22:00-06:00", 14, 0, True),
+    ("22:00-06:00", 16, 0, True),
+    ("22:00-06:00", 21, 59, True),
+    ("22:00-06:00", 22, 0, False),
+    ("22:00-06:00", 13, 59, False),
+])
+def test_active_time_range_beijing_boundaries(value, utc_hour, minute, allowed):
+    """用 UTC 时钟验证北京时间普通、跨午夜和全天时段的边界。"""
+    from datetime import datetime, timezone
+
+    from agent_bot.config import in_active_time_range
+
+    assert in_active_time_range(
+        value, datetime(2026, 11, 25, utc_hour, minute, tzinfo=timezone.utc),
+    ) is allowed

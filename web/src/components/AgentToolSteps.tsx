@@ -135,7 +135,7 @@ function inputNodes(prompt: string | null | undefined, requestContext: unknown) 
   </>;
 }
 
-/** 仅显示模型已经归档的可读思考与说明，不从工具参数推断思考。 */
+/** 分别展示每轮已归档的思考与回复正文，最终轮正文不依赖工具调用。 */
 function StepTraceNode({ step, tool }: TraceStep) {
   if (tool) return <ToolTraceNode call={step} />;
   if (step.kind === 'model_start') return <TraceNode kind="model" title="调用模型" />;
@@ -144,7 +144,7 @@ function StepTraceNode({ step, tool }: TraceStep) {
     return <TraceNode kind="model" title="模型输出" preview={typeof content === 'string' ? content : undefined}>
       <strong>思考过程</strong>
       {typeof thinking === 'string' && thinking ? <pre>{thinking}</pre> : <p>本轮未记录可读的思考过程。</p>}
-      {typeof content === 'string' && content && <><strong>工具调用前的模型说明</strong><pre>{content}</pre></>}
+      {typeof content === 'string' && content && <><strong>回复正文</strong><pre>{content}</pre></>}
     </TraceNode>;
   }
   const system = step.kind === 'warning' || step.kind === 'error';

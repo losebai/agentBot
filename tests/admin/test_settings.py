@@ -287,3 +287,21 @@ def test_request_error_hides_input(admin_store, admin_runtime):
     with pytest.raises(ValidationError) as failure:
         update(1, made_up_setting="private-sensitive-input")
     assert "private-sensitive-input" not in str(failure.value)
+
+
+@pytest.mark.parametrize("field,other", [
+    ("chat_greeting_time_range", "chat_auto_speak_time_range"),
+    ("chat_auto_speak_time_range", "chat_greeting_time_range"),
+])
+def test_active_time_ranges_save_independently(admin_store, admin_runtime, field, other):
+    """分别保存、重新读取和清空时段，不能覆盖另一行为的时段。"""
+    manager = service(admin_store, admin_runtime)
+    manager.update(update(1, **{other: "09:00-18:00"}))
+    manager.update(update(2, **{field: "22:00-06:00"}))
+    loaded = admin_store.load().config
+    assert getattr(loaded, field) == "22:00-06:00"
+    assert getattr(loaded, other) == "09:00-18:00"
+    manager.update(update(3, **{field: ""}))
+    loaded = admin_store.load().config
+    assert getattr(loaded, field) == ""
+    assert getattr(loaded, other) == "09:00-18:00"

@@ -402,11 +402,11 @@ def build_agent_graph(
                 await emit("warning", turn, code="AGENT_MODEL_FORWARDED", message=message)
                 continue
             break
-        # 只归档已通过校验的模型输出；工具前说明与思考文本是不同字段。
+        # 按轮归档正文与思考；无工具的最终轮也要保存正文，避免轨迹缺少输出节点。
         trace = {}
         if completed.thinking.strip():
             trace["thinking"] = completed.thinking
-        if completed.calls and completed.content.strip():
+        if completed.content.strip():
             trace["content"] = completed.content
         if trace:
             await emit("model_end", turn, result=trace)

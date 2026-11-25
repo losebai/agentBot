@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime, timezone
 
 import pytest
 
@@ -133,6 +134,8 @@ def make_service(
     forward_user_name: bool = False,
     message_interval_seconds: float = 0,
     clock: Callable[[], float] | None = None,
+    active_time_range: str = "",
+    wall_clock: Callable[[], datetime] | None = None,
 ) -> AutoSpeakService:
     """用离线依赖构造自动发言，并允许用固定时钟验证消息间隔。"""
 
@@ -163,13 +166,17 @@ def make_service(
         decision_backend=decision_backend,
         forward_user_name=forward_user_name,
         message_interval_seconds=message_interval_seconds,
+        active_time_range=active_time_range, wall_clock=wall_clock,
         **({"clock": clock} if clock is not None else {}),
     )
 
 
 @pytest.mark.parametrize("outcome", [decision(True), decision(False), RuntimeError("failed")])
 async def test_message_interval_limits_checks_per_group_until_boundary(outcome):
-    """同群决策不论发言、静默或失败都消耗间隔，其他群独立计时。"""
+    """间隔内不调用模型或写宿主记录；各群独立计时，到边界恢复判断。"""
+    from unittest.mock import AsyncMock
+
+    record = AsyncMock()
     now = [0.0]
     bot = FakeBot()
     client = FakeDecisionClient([outcome, decision(True), decision(True)])
@@ -188,8 +195,9 @@ async def test_message_interval_limits_checks_per_group_until_boundary(outcome):
     await value.handle_group_message(bot, "88888", None, trigger_message="首次检查")
     now[0] = 29.9
     assert not await value.handle_group_message(
-        bot, "88888", None, trigger_message="间隔内跳过",
+        bot, "88888", None, trigger_message="间隔内跳过", no_reply_recorder=record,
     )
+    record.assert_not_awaited()
     assert len(client.calls) == 1
     assert await value.handle_group_message(
         bot, "77777", None, trigger_message="另一群立即检查",
@@ -937,3 +945,58 @@ async def test_tool_routing_uses_trigger_message_instead_of_generation_style() -
         bot, "88888", "最近消息", trigger_message="帮忙看看永劫无间战绩",
     )
     assert jobs.jobs[0].chat_tools == ("naraka_query",)
+
+
+@pytest.mark.parametrize("trigger_mode", ["interval", "message"])
+async def test_active_time_range_blocks_decisions_and_resumes(trigger_mode):
+    """时段外不调用决策、不入队，开始边界恢复；两种触发共用此约束。"""
+    now = [datetime(2026, 11, 25, 0, 59, tzinfo=timezone.utc)]
+    bot = FakeBot()
+    client = FakeDecisionClient([decision(True)])
+    jobs = FakeJobSubmitter()
+    value = make_service(
+        job_submitter=jobs, decision_client=client,
+        context_store=FakeContextStore({"88888": "一起吃饭"}), bot_provider=lambda _: bot,
+        trigger_mode=trigger_mode, active_time_range="09:00-18:00", wall_clock=lambda: now[0],
+    )
+
+    async def trigger():
+        """通过各自公开入口触发一轮，返回实际入队状态。"""
+        if trigger_mode == "interval":
+            return (await value.run_once()).sent > 0
+        return await value.handle_group_message(
+            bot, "88888", "一起吃饭", trigger_message="一起吃饭",
+        )
+
+    assert not await trigger()
+    assert client.calls == [] and jobs.jobs == []
+    now[0] = now[0].replace(hour=1, minute=0)
+    assert await trigger()
+    assert len(client.calls) == len(jobs.jobs) == 1
+    now[0] = now[0].replace(hour=10)
+    assert not await trigger()
+    assert len(client.calls) == len(jobs.jobs) == 1
+
+
+async def test_active_time_range_expires_during_decision():
+    """模型在窗口内开始但窗口外返回时，不能继续创建自动回复任务。"""
+    now = [datetime(2026, 11, 25, 9, 59, tzinfo=timezone.utc)]
+    bot = FakeBot()
+    jobs = FakeJobSubmitter()
+    client = FakeDecisionClient([decision(True)])
+    original = client.decide_auto_speak
+
+    async def delayed_decision(**kwargs):
+        """模拟模型处理跨过结束边界，不等待实际时间。"""
+        result = await original(**kwargs)
+        now[0] = now[0].replace(hour=10, minute=0)
+        return result
+
+    client.decide_auto_speak = delayed_decision
+    value = make_service(
+        job_submitter=jobs, decision_client=client,
+        context_store=FakeContextStore({"88888": "一起吃饭"}), bot_provider=lambda _: bot,
+        active_time_range="09:00-18:00", wall_clock=lambda: now[0],
+    )
+    assert (await value.run_once()).sent == 0
+    assert len(client.calls) == 1 and jobs.jobs == []

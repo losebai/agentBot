@@ -14,6 +14,12 @@ from agent_bot.settings_errors import SettingsValidationError
 
 # 根级组合校验没有 loc，必须按服务端声明的规则定位，不能解析或回显任意异常文本。
 _RULES: dict[str, tuple[tuple[str, ...], str]] = {
+    "active time range requires HH:MM-HH:MM": (
+        ("chat_greeting_time_range", "chat_auto_speak_time_range"),
+        "请填写 HH:MM-HH:MM 时间段(00:00 至 23:59)，或留空表示全天"),
+    "active time range endpoints must differ": (
+        ("chat_greeting_time_range", "chat_auto_speak_time_range"),
+        "开始与结束时间不能相同；全天请留空"),
     "automatic decision requires an independent decision model": (
         ("chat_auto_decision_model",), "启用自动决策、知识收录或语境记忆缓冲必须选择决策模型"),
     "Job requires chat MCP sessions": (("chat_job_enabled", "chat_mcp_enabled"),

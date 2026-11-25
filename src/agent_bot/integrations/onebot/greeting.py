@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Protocol
 
+from agent_bot.config import in_active_time_range
 from agent_bot.models import ChatContext
 from agent_bot.services.conversation_queue import ConversationJob
 from agent_bot.state import build_session_scope, external_session_id
@@ -93,6 +94,9 @@ class GreetingService:
             interval = GREETING_INTERVALS.get(frequency)
             # 全局暂停的主动行为不能新增任务；恢复后保留已到期的这一轮。
             if interval is None or not bot_id or config.chat_active_actions_paused:
+                return False
+            # 时段外保留到期状态，恢复时只提交一轮，不补发期间所有问候。
+            if not in_active_time_range(config.chat_greeting_time_range, now):
                 return False
             due = [target for target, next_run in self._next_run_at.items() if now >= next_run]
             if not due:

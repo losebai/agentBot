@@ -18,6 +18,7 @@ def make_config(**overrides: object) -> SimpleNamespace:
     """构造只包含问候字段的轻量运行配置。"""
     values: dict[str, object] = {
         "chat_greeting_frequency": "low",
+        "chat_greeting_time_range": "",
         "chat_greeting_bot_id": SecretStr("90001"),
         "chat_greeting_owner_id": "10001",
         "chat_greeting_prompt": "请用轻松语气问候主人。",
@@ -302,3 +303,23 @@ def test_greeting_rejects_invalid_qq_ids(field: str) -> None:
     }
     with pytest.raises(ValidationError):
         make_plugin_config(**values)
+
+
+async def test_greeting_time_range_preserves_due_and_hot_updates():
+    """问候时段独立于自动回复，关闭窗口不推进到期时间，热修改后只发送一轮。"""
+    config = make_config(chat_greeting_time_range="22:00-06:00",
+                         chat_auto_speak_time_range="09:00-18:00")
+    clock = Clock()
+    jobs = []
+    service = build_service(config, clock=clock, jobs=jobs)
+    assert not await service.run_once()
+    clock.now += timedelta(hours=1)  # 北京时间 09:00，自动回复允许但问候禁止。
+    assert not await service.run_once()
+    assert jobs == []
+    config.chat_greeting_time_range = "09:00-18:00"
+    assert await service.run_once()
+    assert len(jobs) == 1
+    assert not await service.run_once()
+    clock.now += timedelta(hours=9)  # 北京时间 18:00，不包含结束点。
+    assert not await service.run_once()
+    assert len(jobs) == 1

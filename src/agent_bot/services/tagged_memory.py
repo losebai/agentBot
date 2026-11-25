@@ -406,6 +406,6 @@ MEMORY_TOOL_DESCRIPTION = (
     "tags(scope=all,offset=...) 查看更多标签；仅在用户明确要求遗忘时使用 forget，"
     "先读取 ID/revision，再传 scope/id/expected_revision/reason，不能猜测版本。"
     "读取事实或保存成功不等于已经回复，仍需生成面向用户的正常正文。"
-    "引用实际命中事实时附【记忆 #ID v版本】，区分历史记忆、当前上下文与推测；"
+    "引用实际命中事实时区分历史记忆、当前上下文与推测；"
     "未知来源不得称本人确认。"
 )

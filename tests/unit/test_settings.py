@@ -113,6 +113,9 @@ EXPECTED_RUNTIME_FIELDS = {
     "chat_auto_speak_decision_backend",
     "chat_auto_speak_decision_model",
     "chat_auto_speak_llm_prompt",
+    # 两个独立时段必须随完整运行快照保存。
+    "chat_greeting_time_range",
+    "chat_auto_speak_time_range",
     "chat_auto_speak_enabled",
     "chat_auto_speak_bot_id",
     "chat_auto_speak_groups",
@@ -307,6 +310,8 @@ def runtime_config() -> RuntimeConfig:
         "chat_auto_speak_decision_backend": "llm",
         "chat_auto_speak_decision_model": "model:17",
         "chat_auto_speak_llm_prompt": "independent-llm-prompt-private-marker",
+        "chat_greeting_time_range": "09:00-18:00",
+        "chat_auto_speak_time_range": "22:00-06:00",
         "chat_auto_speak_enabled": True,
         "chat_auto_speak_bot_id": "940000000000001",
         "chat_auto_speak_groups": {"940000000000002"},

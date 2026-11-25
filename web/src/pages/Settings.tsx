@@ -336,6 +336,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_auto_speak_llm_prompt' && <small>{unifiedDecision
           ? '自动回复和主动发言沿用此提示词；任务、记忆、学习与知识收录分别使用各自规则。仅共用总决策模型，程序统一处理许可输出格式。'
           : <>使用独立决策模型和此提示词，结合当前收到的消息及近期群聊进行单次普通调用；不读取会话记忆、历史轮次或 Agent 人设。仅返回 {`{"choice":"speak"}`} 或 {`{"choice":"silent"}`}。</>}</small>}
+        {['chat_greeting_time_range', 'chat_auto_speak_time_range'].includes(field.name) && <small>每天按北京时间生效，填写 HH:MM-HH:MM（如 09:00-22:00）；支持跨午夜（如 22:00-06:00），留空表示全天。包含开始、不包含结束，起止不能相同。主动问候与自动回复分别保存；不影响私聊、@、名称呼叫及关键词回复。</small>}
         {field.name === 'chat_auto_speak_trigger_mode' && <small>定时模式按周期检查；消息模式由群消息触发检查。两种模式分别保留时间配置。</small>}
         {field.name === 'chat_auto_speak_interval_seconds' && <small>仅定时模式使用，设置周期检查的间隔秒数。</small>}
         {field.name === 'chat_auto_speak_initial_delay_seconds' && <small>仅定时模式使用，设置启动后首次检查的延迟秒数。</small>}

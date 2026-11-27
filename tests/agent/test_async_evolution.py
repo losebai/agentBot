@@ -155,6 +155,36 @@ async def test_closing_agent_cancels_learning_before_releasing_clients(
     assert (await store.profiles(None))['items'] == []
 
 
+@pytest.mark.parametrize(
+    'global_enabled, agent_enabled', [(False, False), (True, False), (False, True)],
+)
+async def test_learning_only_requests_decision_for_enabled_scopes(
+    evolution, global_enabled, agent_enabled,  # noqa: F811
+):
+    """所有范围暂停时不发起模型调用，打开任一范围只学习该范围。"""
+    store, agent_id = evolution
+    await store.configure(None, expected_revision=0, enabled=global_enabled)
+    await store.configure(agent_id, expected_revision=0, enabled=agent_enabled)
+    gate = SimpleNamespace(allows=AsyncMock(return_value=True),
+                           service=SimpleNamespace(aclose=AsyncMock()))
+    learner = EvolutionService(store, secret='offline', automatic_decision=gate)
+    try:
+        await learner.suggestions(agent_id, AgentRequest(
+            prompt='以后请简洁一点', session_id='admin', request_id='feedback',
+        ), ExecutionAuthority(entry='admin'))
+        await asyncio.wait_for(learner.wait_until_idle(), 5)
+        if global_enabled or agent_enabled:
+            gate.allows.assert_awaited_once_with(
+                'evolve_personality', context='以后请简洁一点', session_id='admin',
+            )
+        else:
+            gate.allows.assert_not_awaited()
+        assert bool((await store.profiles(None))['items']) is global_enabled
+        assert bool((await store.profiles(agent_id))['items']) is agent_enabled
+    finally:
+        await learner.aclose()
+
+
 async def test_failed_learning_does_not_discard_the_next_source(evolution):  # noqa: F811
     """单条判断失败不重试，后续来源继续独立学习。"""
     store, _ = evolution

@@ -37,22 +37,31 @@ class MessageRouting:
 
         if not isinstance(event, GroupMessageEvent):
             return False
-        reply = find_keyword_reply(
-            event.get_message().extract_plain_text(),
-            self._config_provider().chat_keyword_at_replies,
-        )
+        reply = self._keyword_reply(event)
         if reply is None:
             return False
         state[state_key] = reply
         return True
 
+    def _keyword_reply(self, event: GroupMessageEvent) -> str | None:
+        """直接回复和自动回复分流使用同一份关键词匹配结果。"""
+        return find_keyword_reply(
+            event.get_message().extract_plain_text(),
+            self._config_provider().chat_keyword_at_replies,
+        )
+
     async def targets_natural_chat(self, event: MessageEvent) -> bool:
-        """判断消息是否明确指向当前机器人。"""
+        """识别明确呼叫，包含 OneBot 未标记为 to_me 的句中 @。"""
 
         if event.is_tome():
             return True
         if not isinstance(event, GroupMessageEvent):
             return False
+        if any(
+            segment.type == "at" and str(segment.data.get("qq", "")) == str(event.self_id)
+            for segment in event.original_message
+        ):
+            return True
         message = event.get_message().extract_plain_text().casefold()
         for nickname in self._config_provider().nickname:
             normalized_nickname = nickname.strip().casefold()
@@ -75,12 +84,13 @@ class MessageRouting:
         *,
         target_checker: Callable[[MessageEvent], Awaitable[bool]],
     ) -> bool:
-        """筛选仅用于记录近期上下文的普通群聊文本。"""
+        """只有未触发直接回复的普通群聊文本才进入自动回复入口。"""
 
         if (
             not self._config_provider().chat_group_recent_context_enabled
             or not isinstance(event, GroupMessageEvent)
             or await target_checker(event)
+            or self._keyword_reply(event) is not None
         ):
             return False
         return self._recent_group_text_provider(event) is not None

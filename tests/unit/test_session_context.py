@@ -338,11 +338,12 @@ async def test_unanswered_state_is_persisted_once_for_private_and_group(
     event = (GroupMessageEvent(**data, message_type="group", sub_type="normal", group_id=20001)
              if group else PrivateMessageEvent(**data, message_type="private", sub_type="friend"))
     reason = "回复决策失败：AI_RESPONSE_INVALID" if failed else "回复决策选择不回复"
+    expected = "用户：普通群消息" if group else "你好"
     try:
         for _ in range(2):
             await handler.record_no_reply(SimpleNamespace(self_id="90001"), event,
                 reason=reason)
-        assert contents(store, "group" if group else "private") == [("user", str(message))]
+        assert contents(store, "group" if group else "private") == [("user", expected)]
         assert not contents(store, "private" if group else "group")
         with sqlite3.connect(params.sqlite_path) as connection:
             stored = connection.execute("SELECT messages_json FROM chat_session_context").fetchone()

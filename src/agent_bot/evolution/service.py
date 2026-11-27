@@ -188,12 +188,14 @@ class EvolutionService:
                     await self.store.save_person_profile(profile, digest)
 
     async def _learn(self, observation: _Observation) -> None:
-        """许可后才保存真人反馈与偏好；暂停和来源去重继续由存储事务复核。"""
+        """暂停范围不参与模型判断；存储事务复核判断期间的暂停与来源去重。"""
+        scopes = await self.store.enabled_learning_scopes(observation.agent_id)
+        if not scopes:
+            return
         if self.automatic_decision is not None and not await self.automatic_decision.allows(
             'evolve_personality', context=observation.text, session_id=observation.session_id,
         ):
             return
-        scopes = (None, observation.agent_id) if observation.agent_id is not None else (None,)
         if observation.memory_identity is not None and self.memories is not None:
             preferences = await finish_database_write(
                 lambda: self.memories.evolution_preferences(observation.memory_identity))

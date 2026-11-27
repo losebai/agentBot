@@ -299,6 +299,14 @@ class EvolutionStore(AiDatabase):
             return traits
         return await self.run(read)
 
+    async def enabled_learning_scopes(self, agent_id: int | None) -> tuple[int | None, ...]:
+        """在同一次读取中找出允许发起后台学习的通用和角色范围。"""
+        def read(connection):
+            """复用各范围的暂停配置，不建立新记录。"""
+            scopes = (None, agent_id) if agent_id is not None else (None,)
+            return tuple(scope for scope in scopes if self._scope(connection, scope)['enabled'])
+        return await self.run(read)
+
     async def observe(self, agent_id: int | None, *, subject_key: str, source_key: str,
                       text: str | None, observed_at: datetime,
                       preference=False, auto_advance=True) -> dict | None:

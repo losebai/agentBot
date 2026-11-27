@@ -1634,9 +1634,9 @@ async def test_group_natural_chat_replies_to_bot_mention(
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_auto_decision_enabled", True)
     decision = Mock(allows=AsyncMock(side_effect=AssertionError("direct mention must not decide")))
     monkeypatch.setattr(chat_plugin.ai_client, "automatic_decision", decision)
-    monkeypatch.setattr(chat_plugin, "_load_group_members", AsyncMock(return_value=[
-        {"user_id": 90001, "nickname": "机器人昵称", "card": "桃桃"},
-    ]))
+    monkeypatch.setattr(
+        chat_plugin.chat_service.client, "current_agent_name", AsyncMock(return_value="桃桃"),
+    )
     respond = mock_response(monkeypatch, chat_plugin, "找我有什么事呀？")
     message = Message(MessageSegment.at(90001))
     if middle_mention:

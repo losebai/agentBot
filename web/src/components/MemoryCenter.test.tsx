@@ -114,7 +114,7 @@ it('分别显示临时话题晋级资格、原始消息和实际知识条目', a
   }));
   render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryCenter token="offline" /></ConfigProvider>);
   const overview = within(screen.getByRole('tabpanel', {name: '基础概况'}));
-  const funnel = overview.getByRole('region', {name: 'QQ 记忆漏斗概要'});
+  const funnel = overview.getByRole('region', {name: '记忆漏斗概要'});
   expect(funnel).toHaveTextContent('不读取话题内的历史原话');
   expect(funnel).toHaveTextContent('送审不等于收录');
   expect(await overview.findByText('记忆统计不可用（MEMORY_UNAVAILABLE）。')).toBeVisible();

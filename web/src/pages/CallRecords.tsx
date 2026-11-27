@@ -68,11 +68,11 @@ function callSource(record: CallSummary): string {
     auto_reply: '自动回复', auto_speak: '主动发言', execute_task: '执行任务',
     discover_task: '发现任务', summarize_memory: '归纳记忆', apply_memory: '写入记忆',
     self_reflection: '自我反思', learn_experience: '吸取教训', evolve_personality: '演化习惯',
-    memory_context: 'QQ 语境分类', memory_promotion: '话题晋级审核',
+    memory_context: '语境分类', memory_promotion: '话题晋级审核',
     knowledge_admission: '知识收录判断', reply_actions: '回复侧表情与知识决策',
   };
   const origins: Record<string, string> = {
-    autonomy: '持续智能体自主任务', failure_explanation: '失败说明', memory_funnel: 'QQ 记忆漏斗',
+    autonomy: '持续智能体自主任务', failure_explanation: '失败说明', memory_funnel: '记忆漏斗',
   };
   const {call_origin: origin, decision_action: action} = record;
   if (origin === 'automatic_decision') {

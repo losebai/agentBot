@@ -193,11 +193,11 @@ it('系统调用列表和失败详情显示语境来源与实际模型', async (
   const button = await screen.findByRole('button', { name: '查看详情' });
   const row = within(button.closest('tr')!);
   expect(screen.getByRole('columnheader', {name: '来源'})).toBeVisible();
-  expect(row.getByText('统一自动决策 · QQ 语境分类')).toBeVisible();
+  expect(row.getByText('统一自动决策 · 语境分类')).toBeVisible();
   expect(row.getByText('fast/model-v2')).toBeVisible();
   fireEvent.click(button);
   const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
-  await waitFor(() => expect(dialog.getByText('调用来源：统一自动决策 · QQ 语境分类')).toBeVisible());
+  await waitFor(() => expect(dialog.getByText('调用来源：统一自动决策 · 语境分类')).toBeVisible());
   expect(dialog.getByText('模型：fast/model-v2 · 测试供应商')).toBeVisible();
   expect(dialog.getByText('原调用失败：AI_TIMEOUT')).toBeVisible();
   const summary = dialog.getByText('执行轨迹');
@@ -278,6 +278,7 @@ it('记忆日志筛选只请求漏斗记录，并展示实际送审结果', asyn
   fireEvent.click(await screen.findByRole('button', {name: '查看详情'}));
   const dialog = within(await screen.findByRole('dialog', {name: '记忆日志 #41'}));
   await waitFor(() => expect(dialog.getByText('话题 #12 · 首次达标')).toBeVisible());
+  expect(dialog.getByText('调用来源：记忆漏斗')).toBeVisible();
   expect(dialog.getByText('知识审核：已送审')).toBeVisible();
   expect(dialog.queryByText('模型回复')).not.toBeInTheDocument();
   fireEvent.click(dialog.getByText('执行轨迹'));

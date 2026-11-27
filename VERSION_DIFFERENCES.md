@@ -85,11 +85,23 @@
 
 ## 变更记录
 
-### 2026-11-27（QQ 回复分流与未回复上下文：待验证）
+### 2026-11-27（暂停习惯演化与调用来源文案：已同步，定向验证通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant` 同步。
+- 范围：普通对话后台在模型判断前读取通用和当前角色的演化开关；适用范围都关闭时不调用模型，仅向开启范围提交反馈，写入仍复核暂停状态。不改心情评分、已有记录或数据库结构。
+- 页面：系统调用显示「记忆漏斗」「语境分类」，记忆中心显示「记忆漏斗概要」；仅调整显示，不改来源标识和处理逻辑。
+- 设计见 [普通对话的习惯演化暂停](docs/HABIT_EVOLUTION_PAUSE.md)。
+- 两仓后端各通过 15 项：`uv run --no-sync pytest --no-cov --allow-hosts=127.0.0.1,::1 tests/agent/test_async_evolution.py tests/agent/test_evolution_service.py --tb=short`。首次使用 `--disable-socket` 阻止了 Windows 异步测试初始化；测试改为仅允许回环地址。两仓相关 Python 文件的 `ruff check` 和修改范围的 `git diff --check` 均通过。
+- 两仓前端各通过 5 项：`npm --prefix web test -- --run --maxWorkers=1 --testTimeout=20000 -t '语境来源|记忆日志筛选|记忆中心按需|在长期记忆栏目|分别显示临时话题' src/pages/CallRecords.test.tsx src/components/MemoryCenter.test.tsx`。首次运行两个文件的全部测试时，两项记忆中心用例超时（定向验证通过），另有两项供应商响应可见性断言失败，未改动供应商响应展示。
+
+### 2026-11-27（QQ 回复分流与未回复上下文：已同步）
 
 - 仓库：`agentBot`、`taobot-tenant`。
 - 计划与影响：模型上下文只保留未回复消息的正文，不再渲染未回复宿主备注；@ 本机器人及配置的关键词命中不进入自动回复，其他群消息仍按已有自动回复规则运行。保留内部投递状态，不改写历史数据库。
 - 验证：两仓运行会话历史、QQ 消息分流和普通群消息自动决策的离线定向测试，再检查目标文件 Ruff 与差异。
+- 实际结果：会话历史与新生成的压缩输入不再拼接未回复备注；现有事件重读也不显示该字段。句中 @ 本机器人走直接聊天，关键词命中复用直接回复的匹配规则；普通群消息的自动回复策略不变。
+- 验证结果：两仓执行 `uv run --no-sync pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_session_context.py tests/unit/test_auto_speak.py tests/unit/test_automatic_decision.py tests/integration/test_plugin.py -k 'unanswered or context_threshold_compresses or finish_failed_request or automatic_reply_strategy or direct_chat_enqueues or natural_chat_replies_to_bot_mention or recent_group_context_skips_nickname_and_keyword or recent_group_context_does_not_trigger_on_native or passive_plain_group_text or group_keyword_reply_uses_llm or message_auto_speak_skips'`，首轮各 36 项通过、4 项失败（群历史断言漏发言人前缀、@ 测试缺 Agent 名称替身）；修正后将文件限定为 `test_session_context.py` 和 `test_plugin.py`，用 `-k 'unanswered_state_is_persisted or natural_chat_replies_to_bot_mention'` 复验各 6 项通过。目标 `ruff check` 与 `git diff --check` 通过。
+- 状态与风险：两仓已完成离线验证，未部署、未连接真实 QQ 或模型；不改写历史数据库或已生成的摘要。
 
 ### 2026-11-27（记忆维护间隔可配置）
 

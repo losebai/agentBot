@@ -60,7 +60,7 @@ export function MemoryCenter({token}: {token: string}) {
 /** 静态说明不依赖实时统计，也不表示当前已启用漏斗。 */
 function MemoryFunnelSummary() {
   return <section aria-labelledby="memory-funnel-summary">
-    <Card size="small" title={<span id="memory-funnel-summary">QQ 记忆漏斗概要</span>}>
+    <Card size="small" title={<span id="memory-funnel-summary">记忆漏斗概要</span>}>
       <ol>
         <li>
           <strong>划分话题：</strong>启用后，自动决策模型逐条参考真人原话和同一范围内最新创建的最多 30 个有效话题标题，

@@ -9,6 +9,7 @@ export interface CallSummary {
   id: number; session_Id: string | null; create_time: string | null;
   duration: number | null; model: string | null; provider_name: string | null; request_id: string | null;
   system_kind?: SystemKind | null;
+  call_origin?: string | null; decision_action?: string | null;
   type: CallType; source: string; source_id: string; execution_id: string | null; status: string;
   /** 单次归档的累计用量；未上报字段保留 null，缓存输入已包含在输入总量中。 */
   usage: TokenUsage;

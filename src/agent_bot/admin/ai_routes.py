@@ -9,7 +9,7 @@ from agent_bot.ai.call_records import (
     CallRecordStore,
     CallSummary,
     CallType,
-    SystemKind,
+    SystemFilter,
 )
 from agent_bot.ai.contracts import (
     CatalogPage,
@@ -48,7 +48,7 @@ def install_ai_routes(router: APIRouter, runtime) -> None:
     async def unified_count(
         type: CallType | None = None,
         category: CallCategory = "conversation",
-        system_kind: SystemKind | None = None,
+        system_kind: SystemFilter | None = None,
         session_id: str | None = Query(None, max_length=255),
         status: str | None = Query(None, max_length=16),
     ):
@@ -62,7 +62,7 @@ def install_ai_routes(router: APIRouter, runtime) -> None:
     async def unified_records(
         type: CallType | None = None,
         category: CallCategory = "conversation",
-        system_kind: SystemKind | None = None,
+        system_kind: SystemFilter | None = None,
         session_id: str | None = Query(None, max_length=255),
         status: str | None = Query(None, max_length=16),
         limit: int = Query(10, ge=1, le=100),

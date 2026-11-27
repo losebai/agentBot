@@ -1,13 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { Knowledge } from './Knowledge';
+import { MemoryCenter } from '../components/MemoryCenter';
 import { chooseSelect } from '../test-select';
 
 const item = {id: 1, title: '部署规则', content: '完整知识正文', tags: ['部署'], created_at: '2026-10-14T12:00:00'};
 
+/** 从统一入口进入测试栏目，保留真实栏目卸载与请求取消行为。 */
+function openSection(name: string) {
+  render(<MemoryCenter token="offline" />);
+  fireEvent.click(screen.getByRole('tab', {name}));
+}
+
 it('素材库与知识、记忆并列，只提供浏览入口', async () => {
-  setup(); render(<Knowledge token="offline" />);
-  fireEvent.click(screen.getByRole('tab', {name: '素材库'}));
+  setup(); openSection('素材库');
   expect(await screen.findByRole('heading', {name: '素材库'})).toBeVisible();
   expect(screen.queryByRole('button', {name: /新增|上传|删除/})).not.toBeInTheDocument();
 });
@@ -34,7 +39,7 @@ function setup(fail = false) {
 }
 
 it('新增知识后可查看原文且没有编辑入口，删除须先确认', async () => {
-  const fetcher = setup(); render(<Knowledge token="offline" />);
+  const fetcher = setup(); openSection('知识条目');
   await waitFor(() => expect(screen.getByRole('button', {name: '新增知识'})).toBeEnabled());
   fireEvent.click(screen.getByRole('button', {name: '新增知识'}));
   fireEvent.change(screen.getByLabelText('知识标题'), {target: {value: '部署规则'}});
@@ -56,8 +61,7 @@ it('新增知识后可查看原文且没有编辑入口，删除须先确认', a
 });
 
 it('记忆页提供新增能力，保存失败后保留正文草稿', async () => {
-  setup(true); render(<Knowledge token="offline" />);
-  fireEvent.click(screen.getByRole('tab', {name: '记忆'}));
+  setup(true); openSection('长期记忆');
   await waitFor(() => expect(screen.getByRole('button', {name: '新增记忆'})).toBeEnabled());
   fireEvent.click(screen.getByRole('button', {name: '新增记忆'}));
   fireEvent.change(screen.getByLabelText('机器人 QQ 号'), {target: {value: '10001'}});
@@ -82,7 +86,7 @@ it('关闭详情后迟到响应不会重开弹窗，筛选从第一页重新查�
     if (path.includes('query=')) return Response.json({items: [], next_cursor: null});
     return Response.json({items: [item], next_cursor: 'page-two'});
   });
-  vi.stubGlobal('fetch', fetcher); render(<Knowledge token="offline" />);
+  vi.stubGlobal('fetch', fetcher); openSection('知识条目');
   fireEvent.click(await screen.findByRole('button', {name: '查看部署规则'}));
   fireEvent.click(screen.getByRole('button', {name: '关闭详情'}));
   await act(async () => { resolveDetail(Response.json(item)); });
@@ -108,7 +112,7 @@ it('知识直接跳页及每页大小复用总数与标签目录，筛选和删�
     const number = Number(request.searchParams.get('page') || 1);
     return Response.json({items: [{...item, title: `部署规则${number}`}], next_cursor: 'more'});
   }));
-  render(<Knowledge token="offline" />);
+  openSection('知识条目');
   expect(await screen.findByText(/共 101 条 · 第 1 \/ 6 页/)).toBeVisible();
   await waitFor(() => expect(screen.getByRole('button', {name: '跳转'})).toBeEnabled());
   fireEvent.change(screen.getByRole('spinbutton', {name: '跳转页码'}), {target: {value: '6'}});
@@ -152,7 +156,7 @@ it('知识标签目录及统计迟到时首屏仍可操作，旧统计不覆盖�
     }
     return Response.json({items: request.searchParams.has('query') ? [] : [item], next_cursor: null});
   }));
-  render(<Knowledge token="offline" />);
+  openSection('知识条目');
   expect(await screen.findByRole('button', {name: '查看部署规则'})).toBeEnabled();
   fireEvent.change(screen.getByLabelText('关键词'), {target: {value: '无关'}});
   fireEvent.click(screen.getByRole('button', {name: '筛选'}));

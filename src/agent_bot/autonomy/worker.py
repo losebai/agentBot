@@ -79,10 +79,6 @@ async def serve(
             try:
                 current = await finish_database_write(settings.load)
                 delay = current.config.chat_config_refresh_interval_seconds
-                enabled = current.config.chat_auto_decision_knowledge_enabled
-                ai.sessions.knowledge_review_enabled = enabled
-                agent.records.knowledge_review_enabled = enabled
-                service.knowledge_review_enabled = enabled
                 if once:
                     await review_once(KnowledgeReviewStore(params, connect=pool.connect),
                                       ai, current.config)
@@ -92,10 +88,6 @@ async def serve(
                         if local_only and profile["owner"].get("channel") != "local":
                             continue
                         current = await finish_database_write(settings.load)
-                        enabled = current.config.chat_auto_decision_knowledge_enabled
-                        ai.sessions.knowledge_review_enabled = enabled
-                        agent.records.knowledge_review_enabled = enabled
-                        service.knowledge_review_enabled = enabled
                         if current.config.chat_active_actions_paused:
                             break
                         if not profile["policy"]["paused"]:

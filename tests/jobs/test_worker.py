@@ -29,7 +29,6 @@ async def test_idle_and_paused_worker_never_infers_then_resumes(job_store, job_c
     ai = SimpleNamespace(
         complete=AsyncMock(return_value=SimpleNamespace(content="提醒到了")),
         providers={"openai-responses": provider},
-        sessions=SimpleNamespace(knowledge_review_enabled=False),
     )
     service = JobService(job_store, ai)
     assert await worker.run_cycle(settings, service) == 5
@@ -52,7 +51,6 @@ async def test_idle_and_paused_worker_never_infers_then_resumes(job_store, job_c
         chat_auto_decision_knowledge_enabled=True, chat_auto_decision_model='model:1',
     )
     await worker.run_cycle(settings, service)
-    assert ai.sessions.knowledge_review_enabled
     assert provider.system_prompt == "更新后的全局提示词"
     request = ai.complete.await_args.args[0]
     assert request.messages[0].content == "可信系统提示"

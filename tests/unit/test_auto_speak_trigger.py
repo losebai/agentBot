@@ -43,7 +43,9 @@ class RecordingContextStore:
     def append(self, group_id: str, content: str) -> None:
         self.messages.setdefault(group_id, []).append(content)
 
-    def context(self, *, bot_id: str, group_id: str) -> str | None:
+    def context(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> str | None:
         self.order.append(f"context:{group_id}")
         messages = self.messages.get(group_id, [])
         return "\n".join(messages) if messages else None
@@ -75,6 +77,7 @@ class RecordingService:
         recent_group_context: str | None,
         *,
         trigger_message: str,
+        agent_name: str | None = None,
         chat_context_provider=None,
     ) -> bool:
         """记录已捕获的正文；测试替身不主动执行额外 QQ 来源查询。"""
@@ -100,10 +103,14 @@ def make_trigger(
         order.append(f"record:{group_id}:{event.message_id}")
         store.append(group_id, event.get_plaintext())
 
+    async def current_agent_name(bot_id: str, group_id: str) -> str:
+        return "测试 Agent"
+
     return GroupAutoSpeakTrigger(
         service_provider=lambda: service,
         recent_context_store_provider=lambda: store,
         record_recent_group_text=record,
+        agent_name_provider=current_agent_name,
     )
 
 

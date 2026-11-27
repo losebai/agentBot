@@ -62,9 +62,11 @@ class FakeDecisionClient:
         state: str,
         session_id: str,
         request_id: str,
+        agent_name: str | None = None,
     ) -> AutoSpeakDecisionResponse:
         self.calls.append(
-            {"state": state, "session_id": session_id, "request_id": request_id}
+            {"state": state, "session_id": session_id, "request_id": request_id,
+             "agent_name": agent_name or ""}
         )
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
@@ -77,13 +79,17 @@ class FakeContextStore:
         self.contexts = contexts
         self.calls: list[tuple[str, str]] = []
 
-    def context(self, *, bot_id: str, group_id: str) -> str | None:
+    def context(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> str | None:
         self.calls.append((bot_id, group_id))
         return self.contexts[group_id]
 
-    def snapshot(self, *, bot_id: str, group_id: str) -> RecentGroupSnapshot:
+    def snapshot(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> RecentGroupSnapshot:
         """保留原测试的文本快照，同时给出可独立用于正文的当前消息。"""
-        context = self.context(bot_id=bot_id, group_id=group_id)
+        context = self.context(bot_id=bot_id, group_id=group_id, agent_name=agent_name)
         latest = RecentGroupMessage("10001", None, context) if context else None
         return RecentGroupSnapshot(context, latest)
 
@@ -148,6 +154,7 @@ def make_service(
         decision_client=decision_client,
         context_builder=AutoSpeakContextBuilder(),
         recent_context_store=context_store,
+        agent_name_provider=lambda bot_id, group_id: _test_agent_name(),
         bot_provider=bot_provider,
         bot_id="90009",
         group_ids=group_ids,
@@ -169,6 +176,11 @@ def make_service(
         active_time_range=active_time_range, wall_clock=wall_clock,
         **({"clock": clock} if clock is not None else {}),
     )
+
+
+async def _test_agent_name() -> str:
+    """为自动发言离线夹具提供固定当前 Agent 名称。"""
+    return "测试 Agent"
 
 
 @pytest.mark.parametrize("outcome", [decision(True), decision(False), RuntimeError("failed")])
@@ -645,6 +657,7 @@ async def test_auto_speak_material_owner_matches_shared_group_only(
         config_provider=lambda: SimpleNamespace(chat_group_shared_session=group_shared_session),
         access_policy_provider=lambda: None, session_secret_provider=lambda: secret,
         group_member_store_provider=lambda: None, recent_context_store_provider=lambda: None,
+        agent_name_provider=lambda bot_id, group_id: _test_agent_name(),
     )
     event = GroupMessageEvent(
         time=1, self_id=90009, post_type="message", sub_type="normal", user_id=10001,
@@ -795,6 +808,7 @@ async def test_cancelled_decision_propagates_without_processing_more_groups() ->
             state: str,
             session_id: str,
             request_id: str,
+                agent_name: str | None = None,
         ) -> AutoSpeakDecisionResponse:
             self.calls.append(
                 {"state": state, "session_id": session_id, "request_id": request_id}
@@ -844,6 +858,7 @@ async def test_speak_enqueues_normal_group_chat_with_all_selected_tools() -> Non
         decision_client=FakeDecisionClient([decision(True)]),
         context_builder=AutoSpeakContextBuilder(),
         recent_context_store=FakeContextStore({"88888": "群聊上下文"}),
+        agent_name_provider=lambda bot_id, group_id: _test_agent_name(),
         bot_provider=lambda bot_id: bot,
         bot_id="90009",
         group_ids={"88888"},

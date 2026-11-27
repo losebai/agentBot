@@ -1,7 +1,7 @@
 import { chooseSelect } from '../test-select';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { Knowledge } from '../pages/Knowledge';
+import { MemoryCenter } from './MemoryCenter';
 
 const image = {id: 'a'.repeat(32), name: '旅行照片.png', kind: 'image', mime_type: 'image/png',
   size_bytes: 80, sha256: 'b'.repeat(64), description: '保留原图说明',
@@ -39,7 +39,7 @@ function setup(content?: () => Promise<Response>, count?: () => Promise<Response
     return Response.json({items: [], next_cursor: null});
   });
   vi.stubGlobal('fetch', fetcher);
-  const view = render(<Knowledge token="private-admin" />);
+  const view = render(<MemoryCenter token="private-admin" />);
   fireEvent.click(screen.getByRole('tab', {name: '素材库'}));
   return {fetcher, view};
 }
@@ -118,7 +118,7 @@ it('普通 HTML 文件仅下载，不执行内联文档', async () => {
     if (path.includes('knowledge-tags')) return Response.json([]);
     return Response.json({items: [], next_cursor: null});
   }));
-  render(<Knowledge token="private-admin" />);
+  render(<MemoryCenter token="private-admin" />);
   fireEvent.click(screen.getByRole('tab', {name: '素材库'}));
   fireEvent.click(await screen.findByRole('button', {name: '查看说明.html'}));
   expect(await screen.findByRole('link', {name: '下载原件'})).toHaveAttribute('href', 'blob:html');

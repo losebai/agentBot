@@ -215,7 +215,7 @@ class PluginConfig(BaseModel):
     chat_autonomy_capture_enabled: bool = False
     # 总决策不替代各功能开关、访问策略与来源证据校验。
     chat_auto_decision_enabled: bool = False
-    # 知识收录独立授权，开启后仅在调用或演变结束后判断可复用知识。
+    # 独立授权后台审核记忆漏斗送审的群聊话题。
     chat_auto_decision_knowledge_enabled: bool = False
     chat_auto_decision_memory_buffer_enabled: bool = False
     chat_memory_buffer_promotion: PromotionPolicy = DEFAULT_PROMOTION_POLICY

@@ -50,18 +50,16 @@ class LlmAutoSpeakDecisionService:
 
     def __init__(
         self, service: AiService, *, model: str, prompt: str, timeout_seconds: float = 30,
-        bot_id: str | None = None, bot_name: str | None = None,
     ) -> None:
-        """绑定独立模型、提示词与宿主身份，不加载聊天历史、记忆或 Agent 人设。"""
+        """绑定独立模型与提示词，不加载聊天历史、记忆或 Agent 人设。"""
         self.service = service
         self.model = model
         self.prompt = prompt
         self.timeout_seconds = timeout_seconds
-        self.bot_id = bot_id
-        self.bot_name = bot_name
 
     async def decide_auto_speak(
         self, *, state: str, session_id: str, request_id: str,
+        agent_name: str | None = None,
     ) -> AutoSpeakDecision:
         """发送独立系统提示词和本次群聊快照，不追加记忆或历史决策轮次。"""
         choice: bool | None = None
@@ -75,8 +73,7 @@ class LlmAutoSpeakDecisionService:
             model=self.model, prompt=state, session_id=session_id, request_id=request_id,
             timeout_seconds=self.timeout_seconds,
             messages=(ChatMessage(role="system", content="\n".join(filter(None, (
-                          f"你的机器人QQ号是{self.bot_id}。" if self.bot_id else "",
-                          f"你的机器人名称是{self.bot_name}。" if self.bot_name else "",
+                          f"当前称呼：{agent_name}" if agent_name else "",
                           self.prompt, _OUTPUT_RULE,
                       )))),
                       ChatMessage(role="user", content=state)),

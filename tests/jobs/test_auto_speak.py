@@ -277,6 +277,10 @@ async def test_decision_gates_real_auto_speak_queue_submission(job_database, cho
     connector = DecisionConnector(raw(prediction(choice)))
     submit = AsyncMock()
     bot = SimpleNamespace(self_id="10001")
+
+    async def current_agent_name(bot_id: str, group_id: str) -> str:
+        return "当前 Agent"
+
     auto = AutoSpeakService(
         job_submitter=submit,
         available_tools_provider=lambda: (),
@@ -284,6 +288,7 @@ async def test_decision_gates_real_auto_speak_queue_submission(job_database, cho
         decision_client=service(job_database, connector),
         context_builder=AutoSpeakContextBuilder(),
         recent_context_store=SimpleNamespace(context=lambda **kwargs: "近期话题"),
+        agent_name_provider=current_agent_name,
         bot_provider=lambda _: bot,
         bot_id="10001",
         group_ids={"10003"},

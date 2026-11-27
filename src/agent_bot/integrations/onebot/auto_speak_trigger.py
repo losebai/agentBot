@@ -10,6 +10,7 @@ from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent
 
 from agent_bot.group_context import RecentGroupContextStoreProtocol
 from agent_bot.integrations.onebot.auto_speak import (
+    AgentNameProvider,
     AutoSpeakBot,
     AutoSpeakMetadataProvider,
     AutoSpeakService,
@@ -32,6 +33,7 @@ class MessageAutoSpeakService(Protocol):
         recent_group_context: str | None,
         *,
         trigger_message: str,
+        agent_name: str | None = None,
         chat_context_provider: AutoSpeakMetadataProvider | None = None,
         no_reply_recorder: Callable[[str], Awaitable[None]] | None = None,
     ) -> bool:
@@ -55,6 +57,7 @@ class GroupAutoSpeakTrigger:
         service_provider: ServiceProvider,
         recent_context_store_provider: ContextStoreProvider,
         record_recent_group_text: RecentTextRecorder,
+        agent_name_provider: AgentNameProvider,
         chat_context_provider: ChatContextProvider | None = None,
         no_reply_recorder: Callable[[Bot, GroupMessageEvent, str], Awaitable[None]] | None = None,
     ) -> None:
@@ -63,6 +66,7 @@ class GroupAutoSpeakTrigger:
         self._service_provider = service_provider
         self._recent_context_store_provider = recent_context_store_provider
         self._record_recent_group_text = record_recent_group_text
+        self._agent_name_provider = agent_name_provider
         self._chat_context_provider = chat_context_provider
         self._no_reply_recorder = no_reply_recorder
         self._group_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -82,15 +86,18 @@ class GroupAutoSpeakTrigger:
         lock = self._group_locks.setdefault((bot_id, group_id), asyncio.Lock())
         async with lock:
             await self._record_recent_group_text(bot, event)
+            agent_name = await self._agent_name_provider(bot_id, group_id)
             context = await asyncio.to_thread(
                 self._recent_context_store_provider().context,
                 bot_id=bot_id,
                 group_id=group_id,
+                agent_name=agent_name,
             )
             # 原事件正文与本轮快照一起固化；不能用渲染文本末行猜测当前消息。
             await service.handle_group_message(
                 bot, group_id, context,
                 trigger_message=event.original_message.extract_plain_text(),
+                agent_name=agent_name,
                 chat_context_provider=(
                     (lambda: self._chat_context_provider(bot, event))
                     if self._chat_context_provider is not None else None

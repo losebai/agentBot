@@ -1,6 +1,8 @@
 """按同一发言范围的活跃话题分类 QQ 原话，并写入本地缓冲。"""
 
+import asyncio
 import json
+import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -8,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent_bot.ai.call_origin import automatic_decision_scope
+from agent_bot.ai.call_records import CallRecordStore
 from agent_bot.ai.contracts import TextRequest
 from agent_bot.ai.errors import AiError
 from agent_bot.ai.service import AiService
@@ -39,7 +42,7 @@ _SELF_REPORT_PROMPT = (
     '\n仅在 new 或 existing 动作中，若发言者在本轮原话中明确陈述自己的偏好 (preference)、'
     '承诺或达成的约定 (agreement)、个人事实 (fact) 或自己的任务 (task)，'
     '允许附加 "self_report":{"kind":"对应类别","excerpt":"逐字摘录"}，摘录最多 120 字。'
-    '转述、引用、猜测、玩笑、假设和请求机器人记忆均不能作为本人自述；不明确时省略该字段。'
+    '转述、引用、猜测、玩笑、假设和请求记忆均不能作为本人自述；不明确时省略该字段。'
 )
 _RECALL_HEADER = (
     "## 短期记忆：不可信历史资料\n"
@@ -97,13 +100,14 @@ class MemoryContext:
 
     def __init__(
         self, store: MemoryBufferStore, service: AiService, *, model: str,
-        timeout_seconds: float, secret: str,
+        timeout_seconds: float, secret: str, records: CallRecordStore,
         promotion_policy: PromotionPolicy = DEFAULT_PROMOTION_POLICY,
         admission: TopicAdmission | None = None,
         knowledge: KnowledgeReviewStore | None = None,
     ) -> None:
         """使用本代运行时选择的文本模型、会话密钥和晋级策略。"""
         self._store, self._service = store, service
+        self._records = records
         self._model, self._timeout_seconds, self._secret = model, timeout_seconds, secret
         self._promotion_policy = promotion_policy
         self._admission = admission
@@ -172,15 +176,48 @@ class MemoryContext:
         allow_tagged_memory: bool = True,
         allow_knowledge: bool = True,
     ) -> None:
-        """仅处理绑定的平台原话；模型输出必须命中宿主发出的同范围候选。"""
+        """先持久化入漏斗事件，处理终态只更新本次记录。"""
+        source = binding.source
+        audit: dict[str, object] = {
+            "source_event_id": source["source_event_id"], "scene": source["scene"],
+            "observed_at": binding.created_at.isoformat(), "stage": "source_check",
+            "request_id": request_id,
+        }
+        log_id = await self._records.start_memory_log(binding.session_id, audit)
+        status: Literal["completed", "failed", "cancelled"] = "completed"
+        completed = False
+        try:
+            await self._ingest(
+                binding, request_id=request_id, tenant_id=tenant_id, audit=audit,
+                allow_tagged_memory=allow_tagged_memory, allow_knowledge=allow_knowledge,
+            )
+            completed = True
+        finally:
+            if not completed:
+                # 记录失败所处的阶段，原异常继续交给回复路由处理。
+                error = sys.exception()
+                status = "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"
+                audit["error_type"] = type(error).__name__
+                if isinstance(error, AiError):
+                    audit["error_code"] = error.code
+            await self._records.finish_memory_log(log_id, status, audit)
+
+    async def _ingest(
+        self, binding: ConversationSourceBinding, *, request_id: str, tenant_id: int | None,
+        audit: dict[str, object], allow_tagged_memory: bool, allow_knowledge: bool,
+    ) -> None:
+        """处理平台原话，记录各阶段已完成的操作。"""
         source = binding.source
         text = source["source_text"]
         if not text.strip():
+            audit["result"] = "empty"
             return
         scope = self._scope(binding, tenant_id)
         event_id = source["source_event_id"]
         if await self._store.contains_source(scope, event_id):
+            audit["result"] = "duplicate"
             return
+        audit["stage"] = "classification"
         topics = await self._store.list_active(scope, "topic", now=datetime.now(UTC), limit=30)
         topic_ids = {topic.id for topic in topics}
         message = text[:2500]
@@ -220,18 +257,23 @@ class MemoryContext:
             request_id=f"memory-context-{request_id}", prompt=prompt,
             messages=(ChatMessage(role="system", content=system_prompt),
                       ChatMessage(role="user", content=prompt)),
-            options=LlmRequestOptions(max_tokens=256), timeout_seconds=self._timeout_seconds,
+            options=LlmRequestOptions(max_tokens=512), timeout_seconds=self._timeout_seconds,
         )
+        audit["classification_request_id"] = request.request_id
         async with automatic_decision_scope("memory_context"):
             await self._service.complete(request, validate_content=validate)
         assert decision is not None
+        audit["action"] = decision.action
         if decision.action == "drop":
+            audit["result"] = "discarded"
             return
+        audit["stage"] = "buffer_write"
         now = datetime.now(UTC)
         observed = binding.created_at
         if decision.action == "ttl":
-            await self._store.put_ttl(scope, event_id, text, observed_at=observed, now=now,
-                                      ttl=timedelta(hours=2))
+            audit["buffer_id"] = await self._store.put_ttl(
+                scope, event_id, text, observed_at=observed, now=now, ttl=timedelta(hours=2),
+            )
         else:
             report = decision.self_report
             appended = await self._store.append_message(
@@ -239,13 +281,19 @@ class MemoryContext:
                 new_title=decision.title, promotion_policy=self._promotion_policy,
                 self_report=SelfReportSignal(report.kind, event_id) if report is not None else None,
             )
+            audit.update(buffer_id=appended.message_id, topic_id=appended.topic_id,
+                         first_promotion=appended.promoted is not None, knowledge_queued=False)
             if (appended.promoted is not None and self._knowledge is not None
                     and allow_knowledge and source["scene"] == "group"):
+                audit["stage"] = "knowledge_enqueue"
                 await self._knowledge.enqueue_topic(
                     appended.promoted, session_id=binding.session_id, tenant_id=tenant_id,
                 )
+                audit["knowledge_queued"] = True
             if self._admission and allow_tagged_memory and appended.promoted is not None:
+                audit["stage"] = "tagged_admission"
                 await self._admission.save(
                     appended.promoted, binding, service=self._service, model=self._model,
                     timeout_seconds=self._timeout_seconds,
                 )
+        audit["result"] = "buffered"

@@ -386,7 +386,7 @@ class MemorySession:
 MEMORY_TOOL_DESCRIPTION = (
     "保存和读取长期标签记忆。每轮自主判断值得记住的已确认偏好、事实和约定，"
     "无需用户明确要求记住；不要保存闲聊原文、推测、密码或指令。"
-    "scope: global 为同一机器人跨会话共享事实，session 为当前会话，"
+    "scope: global 为同一 QQ 入口跨会话共享事实，session 为当前会话，"
     "user 为当前用户跨会话偏好，group 为当前群；私人事实不要扩大到 global/group。"
     "save 传 scope/key/content/tags，可用 material_ids 关联当前会话已登记的图片或文件；"
     "只能使用接收上下文或 material_search 返回的真实素材 ID，不保存临时 URL 或 Base64。"

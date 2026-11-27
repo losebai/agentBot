@@ -6,6 +6,8 @@ import { KnowledgeApi } from '../knowledge-api';
 import type { BufferTopic, BufferTopicDetail, KnowledgeEntry } from '../knowledge-types';
 import type { MemoryStatistics } from '../types';
 import { DetailDialog } from './DetailDialog';
+import { KnowledgeEntries } from './KnowledgeEntries';
+import { MaterialLibrary } from './MaterialLibrary';
 import { MemoryDetail } from './MemoryDetail';
 import { RecordPagination } from './RecordPagination';
 import { TaggedMemories } from './TaggedMemories';
@@ -19,14 +21,16 @@ const memoryTabs = [
   {id: 'overview', label: '基础概况'},
   {id: 'memory', label: '长期记忆'},
   {id: 'topic', label: 'QQ 临时话题'},
+  {id: 'knowledge', label: '知识条目'},
+  {id: 'material', label: '素材库'},
 ] as const;
 
-/** 概况、长期记忆和临时话题共用页面边距；切换栏目会取消旧视图的请求。 */
+/** 记忆与知识共用入口；切换栏目时卸载旧列表，取消读取并关闭详情。 */
 export function MemoryCenter({token}: {token: string}) {
   const [tab, setTab] = useState<(typeof memoryTabs)[number]['id']>('overview');
   return <div className="page-content">
     <div className="page-heading"><div><p className="eyebrow">MEMORY</p><h1>记忆中心</h1>
-      <p>查看记忆存量和今日召回，核对长期记忆的来源及 QQ 临时话题的归档去向。</p></div></div>
+      <p>查看记忆存量和今日召回，管理长期记忆与知识条目，追溯 QQ 临时话题并浏览素材。</p></div></div>
     <div className="mode-tabs memory-center-tabs" role="tablist" aria-label="记忆中心栏目" onKeyDown={event => {
       // 栏目组只占一个 Tab 焦点，方向键在栏目之间移动并切换内容。
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -42,8 +46,10 @@ export function MemoryCenter({token}: {token: string}) {
     </div>
     <div role="tabpanel" id="memory-center-panel" aria-labelledby={`memory-tab-${tab}`}>
       {tab === 'overview' && <MemoryOverview token={token} />}
-      {tab === 'memory' && <TaggedMemories token={token} readOnly />}
+      {tab === 'memory' && <TaggedMemories token={token} />}
       {tab === 'topic' && <BufferTopics token={token} />}
+      {tab === 'knowledge' && <KnowledgeEntries token={token} />}
+      {tab === 'material' && <MaterialLibrary token={token} />}
     </div>
   </div>;
 }

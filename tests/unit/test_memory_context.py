@@ -12,6 +12,7 @@ import pytest
 
 from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority
 from agent_bot.ai.automatic_decision import AutomaticDecisionService
+from agent_bot.ai.call_records import CallRecordStore
 from agent_bot.ai.contracts import TextRequest
 from agent_bot.ai.errors import AiError
 from agent_bot.ai.routing import RoutingAiClient
@@ -82,6 +83,7 @@ def build_memory_runtime(tmp_path):
         settings.initialize(config)
         context = MemoryContext(
             store, service, model="model:1", timeout_seconds=30, secret=SECRET,
+            records=CallRecordStore(params, connect=database_connector(params)),
             promotion_policy=settings.load().config.chat_memory_buffer_promotion,
             admission=TopicAdmission(
                 TaggedMemoryStore(params, secret=SECRET), AutomaticDecisionService(service, config),
@@ -107,6 +109,42 @@ async def ingest(context: MemoryContext, job: ConversationJob, *, tenant_id=None
     await context.ingest(binding, request_id=job.request_id, tenant_id=tenant_id)
 
 
+async def test_memory_logs_keep_dropped_replayed_and_failed_events(memory_runtime):
+    """从统一归档读取真实处理结果，日志不复制原话或贡献模型统计。"""
+    context, classify, answer, path = memory_runtime
+    await ingest(context, qq_job(101))
+    await ingest(context, qq_job(101))
+    answer.content = '{"action":"drop"}'
+    await ingest(context, qq_job(102))
+    classify.side_effect = AiError("AI_TIMEOUT", status_code=504)
+    with pytest.raises(AiError, match="AI_TIMEOUT"):
+        await ingest(context, qq_job(103))
+    classify.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await ingest(context, qq_job(104))
+
+    params = DatabaseParams(backend="sqlite", sqlite_path=str(path))
+    records = CallRecordStore(params, connect=database_connector(params))
+    filters = {"category": "system", "system_kind": "memory_log"}
+    page = await records.list_calls(**filters, page=1)
+    assert (await records.count_calls(**filters)).total == 5
+    assert not (await records.list_calls(category="conversation")).items
+    logs = [await records.get_call(row.id) for row in reversed(page.items)]
+    assert [log.status for log in logs] == [
+        "completed", "completed", "completed", "failed", "cancelled",
+    ]
+    assert [log.data.get("result") for log in logs] == [
+        "buffered", "duplicate", "discarded", None, None,
+    ]
+    assert logs[0].data["source_event_id"] == logs[1].data["source_event_id"]
+    assert logs[0].data["request_id"] == "qq-101" and logs[0].data["topic_id"] > 0
+    assert logs[0].data["classification_request_id"] == "memory-context-qq-101"
+    assert logs[3].data["stage"] == "classification" and logs[3].data["error_code"] == "AI_TIMEOUT"
+    assert logs[4].data["error_type"] == "CancelledError"
+    assert all(log.content is None and log.model is None for log in logs)
+    assert (await records.statistics()).model_call_count == 0
+
+
 async def test_context_groups_only_original_scoped_events_and_does_not_extend_replays(
     memory_runtime,
 ):
@@ -122,7 +160,9 @@ async def test_context_groups_only_original_scoped_events_and_does_not_extend_re
     second = qq_job(2)
     second = second.model_copy(update={"source_message_time": datetime.now(UTC).timestamp()})
     await ingest(context, second, tenant_id=1)
-    assert json.loads(classify.await_args.args[0].prompt) == {
+    request = classify.await_args.args[0]
+    assert request.options.max_tokens == 512
+    assert json.loads(request.prompt) == {
         "message": "真人原话 2", "topics": [{"id": topic, "title": "排班"}],
     }
     await ingest(context, second, tenant_id=1)
@@ -301,6 +341,12 @@ async def test_promoted_group_topics_reuse_knowledge_queue(build_memory_runtime)
     group = qq_job(61).model_copy(update={"memory_source_text": fact})
     await ingest(context, group)
     await ingest(context, group)
+    with sqlite3.connect(path) as conn:
+        queued = conn.execute(
+            "SELECT json_extract(data,'$.first_promotion'),json_extract(data,'$.knowledge_queued') "
+            "FROM agent_bot_call_record WHERE source='python:agent_bot_memory_log' ORDER BY id",
+        ).fetchall()
+    assert queued == [(1, 1), (None, None)]
     await ingest(context, qq_job(62).model_copy(update={"scene": "private", "group_id": None}))
     answer.content = '{"action":"ttl"}'
     await ingest(context, qq_job(63))
@@ -333,7 +379,8 @@ async def test_promoted_group_topics_reuse_knowledge_queue(build_memory_runtime)
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT content FROM chat_knowledge").fetchall() == [(fact,)]
         assert conn.execute(
-            "SELECT knowledge_review_status FROM agent_bot_call_record ORDER BY id",
+            "SELECT knowledge_review_status FROM agent_bot_call_record "
+            "WHERE source='python:chat_memory_buffer' ORDER BY id",
         ).fetchall() == [("accepted",), ("accepted",)]
 
 

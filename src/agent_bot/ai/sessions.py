@@ -48,11 +48,6 @@ def session_row(row: dict[str, Any], *, detail: bool = False) -> dict[str, Any]:
 class AiSessionStore(AiDatabase):
     """保留普通执行仓储接口，所有持久化只发生在统一调用记录表。"""
 
-    def __init__(self, database, *, connect, knowledge_review_enabled=False):
-        """本代调用显式授权知识判断，默认关闭且不补录历史调用。"""
-        super().__init__(database, connect=connect)
-        self.knowledge_review_enabled = knowledge_review_enabled
-
     async def save(self, record: SessionWrite) -> None:
         """单事务仅保存一份归档，失败不会留下另一张表中的独立副本。"""
         values = record.model_dump(exclude={"request_context"})
@@ -60,7 +55,6 @@ class AiSessionStore(AiDatabase):
             lambda connection: insert_record(
                 connection, python_record(
                     values, "ordinary", record.request_context,
-                    knowledge_review_enabled=self.knowledge_review_enabled,
                 ),
             ), write=True,
         )

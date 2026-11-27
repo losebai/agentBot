@@ -28,7 +28,7 @@ async def test_sticker_analysis_is_system_ordinary_call():
         'model': 'model', 'status': 'completed',
     }
     async with automatic_decision_scope('sticker_analysis'):
-        record = python_record(row, 'ordinary', knowledge_review_enabled=True)
+        record = python_record(row, 'ordinary')
     assert record['type'] == 'ordinary'
     assert record['data']['system_kind'] == 'command'
     assert record['data']['decision_action'] == 'sticker_analysis'

@@ -25,7 +25,7 @@ def group_pipeline(project: Any = None) -> tuple[Any, ...]:
     async def record_sent(scope: Any, delivery_id: str, text: str) -> None:
         """接收确认后的可见文本，去重和快照读写使用生产实现。"""
         recent.record(bot_id=scope.bot_id, group_id=scope.group_id, sender_id=scope.bot_id,
-                      sender_name="机器人[桃桃]", content=text, delivery_id=delivery_id)
+                      sender_name="旧配置别名", content=text, delivery_id=delivery_id)
 
     recorder, gateway, bot, journal, _, _ = setup_recorder()
     recorder.group_message_recorder = project or record_sent
@@ -43,7 +43,9 @@ async def test_confirmed_answer_then_followup_reaches_decision_and_generation() 
                                   group_id="88888"):
             await gateway.send_bot_exact_part(bot, scene="group", target_id="88888", reply=reply)
     bot.send_group_msg.assert_awaited_once()
-    assert recent.context(bot_id="90009", group_id="88888").count(reply.text) == 1
+    assert recent.context(
+        bot_id="90009", group_id="88888", agent_name="当前 Agent",
+    ).count(reply.text) == 1
     client, jobs = FakeDecisionClient([decision(True)]), FakeJobSubmitter()
     service = make_service(
         job_submitter=jobs, decision_client=client, context_store=recent,
@@ -56,11 +58,18 @@ async def test_confirmed_answer_then_followup_reaches_decision_and_generation() 
                       sender_id=str(event.user_id), sender_name="成员",
                       content=event.get_plaintext())
 
-    trigger = GroupAutoSpeakTrigger(service_provider=lambda: service,
-                                   recent_context_store_provider=lambda: recent,
-                                   record_recent_group_text=record_received)
+    async def current_agent_name(bot_id: str, group_id: str) -> str:
+        return "当前 Agent"
+
+    trigger = GroupAutoSpeakTrigger(
+        service_provider=lambda: service,
+        recent_context_store_provider=lambda: recent,
+        record_recent_group_text=record_received,
+        agent_name_provider=current_agent_name,
+    )
     event = group_event("为什么？", group_id=88888).model_copy(update={"self_id": 90009})
     await trigger.handle(bot, event)
+    assert client.calls[0]["agent_name"] == "当前 Agent"
     assert reply.text in client.calls[0]["state"] and "为什么？" in client.calls[0]["state"]
     assert jobs.jobs[0].prompt == "为什么？"
     assert reply.text in jobs.jobs[0].recent_group_context
@@ -69,7 +78,8 @@ async def test_confirmed_answer_then_followup_reaches_decision_and_generation() 
         recent_group_context=jobs.jobs[0].recent_group_context,
     )
     background = next(message.content for message in messages if reply.text in message.content)
-    assert "机器人已确认发送" in background
+    assert "你已确认发送" in background
+    assert "旧配置别名" not in background
     assert "追问" in background
     await trigger.handle(bot, event.model_copy(update={"user_id": 90009}))
     assert len(client.calls) == 1
@@ -118,7 +128,7 @@ async def test_interval_does_not_reply_to_own_last_message() -> None:
     """已发送的机器人回答仅作背景，不成为定时发言的新输入。"""
     _, _, bot, recent, _ = group_pipeline()
     recent.record(bot_id="90009", group_id="88888", sender_id="90009",
-                  sender_name="机器人[桃桃]", content="已回答。")
+                  sender_name="旧配置别名", content="已回答。")
     client, jobs = FakeDecisionClient([decision(True)]), FakeJobSubmitter()
     service = make_service(job_submitter=jobs, decision_client=client, context_store=recent,
                           bot_provider=lambda _: bot, decision_backend="llm")

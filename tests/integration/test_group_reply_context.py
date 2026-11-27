@@ -22,6 +22,10 @@ async def test_host_projects_confirmed_group_reply_only_when_enabled(
     monkeypatch.setattr(chat_plugin, "group_recent_context_store", recent)
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_group_recent_context_enabled", enabled)
     monkeypatch.setattr(chat_plugin.plugin_config, "nickname", {nickname})
+    monkeypatch.setattr(
+        chat_plugin.chat_service.client, "current_agent_name",
+        AsyncMock(return_value="当前 Agent"),
+    )
     recorder = chat_plugin._outgoing_recorder
     journal = Journal()
     monkeypatch.setattr(recorder, "store_provider", lambda: journal)
@@ -33,13 +37,16 @@ async def test_host_projects_confirmed_group_reply_only_when_enabled(
     ):
         await recorder.send(Message("这是已经发送的回答。"), sender, key="text")
     sender.assert_awaited_once()
-    context = recent.context(bot_id="90001", group_id="20001")
+    context = recent.context(
+        bot_id="90001", group_id="20001", agent_name="当前 Agent",
+    )
     if enabled:
         name = recent.snapshot(bot_id="90001", group_id="20001").latest_message.sender_name
-        assert name.startswith("机器人[")
+        assert name == "当前 Agent"
         assert len(name.encode("utf-8")) <= 512
         if nickname == "桃桃":
-            assert "机器人[桃桃]" in context
+            assert "当前 Agent" in context
+            assert "桃桃" not in context
         assert "这是已经发送的回答。" in context
     else:
         assert context is None

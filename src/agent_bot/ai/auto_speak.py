@@ -125,7 +125,9 @@ class AutoSpeakDecisionService:
         except Exception as error:
             logger.warning("自动发言决策记录失败：error=%s", type(error).__name__)
 
-    async def decide_auto_speak(self, *, state, session_id, request_id):
+    async def decide_auto_speak(
+        self, *, state, session_id, request_id, agent_name: str | None = None,
+    ):
         """输入先校验，异常交给群聊门控层静默处理，取消等连接清理后返回。"""
         if any(
             not isinstance(value, str) or not value.strip() or len(value) > maximum

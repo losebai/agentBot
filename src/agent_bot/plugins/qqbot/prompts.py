@@ -16,11 +16,11 @@ PLUGIN_USAGE_PROMPT = (
 
 USAGE_PROMPTS = {
     "bot_config_get": (
-        "需要查询机器人配置时先读取真实字段和 revision，"
+        "需要查询运行配置时先读取真实字段和 revision，"
         "不猜测配置名称或密钥内容。"
     ),
     "bot_config_update": (
-        "修改机器人配置前先确认字段、权限和最新 revision；"
+        "修改运行配置前先确认字段、权限和最新 revision；"
         "只提交本次明确修改的值。"
         "保存成功不代表已经生效，需重启的字段由用户手动重启后端。"
     ),

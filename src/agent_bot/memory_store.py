@@ -1075,11 +1075,15 @@ class MySqlRecentGroupContextStore:
         except (InterfaceError, OperationalError, DatabaseError) as exc:
             raise ChatMemoryStoreError("failed to persist group context") from exc
 
-    def context(self, *, bot_id: str, group_id: str) -> str | None:
+    def context(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> str | None:
         """保留普通聊天读取群背景的原接口及既有续期策略。"""
-        return self.snapshot(bot_id=bot_id, group_id=group_id).context
+        return self.snapshot(bot_id=bot_id, group_id=group_id, agent_name=agent_name).context
 
-    def snapshot(self, *, bot_id: str, group_id: str) -> RecentGroupSnapshot:
+    def snapshot(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> RecentGroupSnapshot:
         """在同一事务内读取背景和最后消息，避免定时输入与群背景发生版本偏差。"""
 
         policy = self.policy
@@ -1120,7 +1124,11 @@ class MySqlRecentGroupContextStore:
         if not messages:
             return RecentGroupSnapshot(None, None)
         return RecentGroupSnapshot(
-            "\n".join(message.render() for message in messages), messages[-1],
+            "\n".join(
+                message.render(bot_id=bot_id, agent_name=agent_name)
+                for message in messages
+            ),
+            messages[-1],
         )
 
     def cleanup_expired(self, *, limit: int = _MAX_CLEANUP_ROWS) -> int:

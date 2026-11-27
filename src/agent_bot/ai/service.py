@@ -187,10 +187,14 @@ class AiService:
         async with self._slot():
             with request_deadline(request.timeout_seconds), timing_scope(execution_id):
                 result: ProviderResult | None = None
+                model = request.model
                 try:
 
                     async def invoke():
+                        """在上游返回前保留本次实际请求的模型，供失败归档使用。"""
+                        nonlocal model
                         provider, call = await self._prepare(request)
+                        model = call.resolved.model.upstream_model
                         result = await provider.complete(call)
                         require_text(result.content)
                         return result
@@ -206,7 +210,7 @@ class AiService:
                         started,
                         status="cancelled",
                         content="",
-                        model=request.model,
+                        model=model,
                         stats=TokenUsage(),
                     )
                     raise
@@ -228,7 +232,7 @@ class AiService:
                         status="failed",
                         # 协议校验失败时模型已经产生用量，不能丢失实际响应元数据。
                         content=result.content if result is not None else "",
-                        model=result.model if result is not None else request.model,
+                        model=result.model if result is not None else model,
                         stats=result.usage if result is not None else TokenUsage(),
                         error_code=error.code,
                     )

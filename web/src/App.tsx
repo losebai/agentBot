@@ -1,4 +1,4 @@
-import { Alert, Button, ConfigProvider, Drawer, Input, Spin, Tabs } from 'antd';
+import { Alert, Button, ConfigProvider, Drawer, Input, Spin } from 'antd';
 import { DashboardOutlined, LogoutOutlined, MenuOutlined, MessageOutlined, SettingOutlined, ApiOutlined, RobotOutlined, HistoryOutlined, TagsOutlined } from '@ant-design/icons';
 import { useEffect, useState } from 'react';
 import { ApiClient, errorMessage } from './api';
@@ -15,7 +15,6 @@ import { Plugins } from './pages/Plugins';
 import { PluginConfiguration } from './pages/PluginConfiguration';
 import { PluginMenu } from './components/PluginMenu';
 import { hasPluginConfiguration, useRunningPlugins } from './plugin-runtime';
-import { Knowledge } from './pages/Knowledge';
 import { MemoryCenter } from './components/MemoryCenter';
 import { AutomaticTasks } from './pages/AutomaticTasks';
 import { Autonomy } from './pages/Autonomy';
@@ -48,7 +47,7 @@ const titles: Record<string, string> = {overview:'运行概览', settings:'机�
   chat:'对话测试', providers:'供应商与模型', sessions:'会话记录', agents:'角色配置',
   'agent-evolution':'自我演进',
   autonomy: '持续智能体', 'automatic-tasks': '自动任务',
-  'remote-services':'远程服务', knowledge:'标签与知识库', memory:'记忆中心'};
+  'remote-services':'远程服务', memory:'记忆中心'};
 
 const mobilePrimaryItems = [
   { key: 'overview', label: '概览', icon: <DashboardOutlined aria-hidden /> },
@@ -60,7 +59,6 @@ const mobilePrimaryItems = [
 const mobileMoreItems = [
   { key: 'settings', label: '机器人配置', icon: <SettingOutlined aria-hidden /> },
   { key: 'providers', label: '供应商与模型', icon: <ApiOutlined aria-hidden /> },
-  { key: 'knowledge', label: '标签与知识库', icon: <TagsOutlined aria-hidden /> },
   { key: 'memory', label: '记忆中心', icon: <TagsOutlined aria-hidden /> },
   { key: 'sessions', label: '会话记录', icon: <HistoryOutlined aria-hidden /> },
   { key: 'remote-services', label: '远程服务', icon: <ApiOutlined aria-hidden /> },
@@ -193,7 +191,6 @@ export function App() {
         { key: 'agents', label: '角色和人格', icon: <RobotOutlined /> },
         { key: 'settings', label: '机器人配置', icon: <SettingOutlined /> },
         { key: 'providers', label: '供应商与模型', icon: <ApiOutlined /> },
-        { key: 'knowledge', label: '标签与知识库', icon: <TagsOutlined /> },
         { key: 'memory', label: '记忆中心', icon: <TagsOutlined /> },
         { key: 'chat', label: '对话测试', icon: <MessageOutlined /> },
         { key: 'sessions', label: '会话记录', icon: <HistoryOutlined /> },
@@ -205,13 +202,10 @@ export function App() {
         <MobileBottomNav token={token} page={page} canLogout={Boolean(token)} onNavigate={navigate} onLogout={logout} />
         <main className="main-area"><header className="topbar"><span className="topbar-title">{titles[page]}</span><span className="workspace-label">taobot</span></header>
           <section hidden={page !== 'overview'}>{visited.includes('overview') && <Overview token={token} />}</section>
-          {/* 完整查看包含停用插件及未启用模式的保存值，原编辑入口保留现有权限和草稿。 */}
-          <section hidden={page !== 'settings'}>{visited.includes('settings') && <Tabs defaultActiveKey="edit" items={[
-            { key: 'edit', label: '配置编辑', children: <Settings token={token}
-              categoryKeys={['quick', 'decision', 'basic', 'llm', 'memory', 'reply']} onPlugins={() => navigate('plugin-center')} /> },
-            { key: 'complete', label: '完整配置', children: <Settings token={token} viewOnly
-              description="查看全部平台保存值，包括停用插件和未启用模式的配置。" /> },
-          ]} />}</section>
+          {/* 单实例只编辑平台配置，常用字段和完整字段共用同一份草稿。 */}
+          <section hidden={page !== 'settings'}>{visited.includes('settings') && <Settings token={token} complete
+            onPlugins={() => navigate('plugin-center')}
+            description="修改机器人通用配置，切换分类保留草稿。插件配置请前往各自的插件页面。" />}</section>
           <section hidden={page !== 'plugin-center'}>
             {visited.includes('plugin-center') && <Plugins token={token}
               onConfigure={id => { if (hasPluginConfiguration(id)) navigate(`plugin-${id}`); }} />}
@@ -229,7 +223,6 @@ export function App() {
           <section hidden={page !== 'chat'}>{page === 'chat' && <Chat token={token} />}</section>
           <section hidden={page !== 'providers'}>{visited.includes('providers') && <Providers token={token} />}</section>
           <section hidden={page !== 'sessions'}>{page === 'sessions' && <Sessions token={token} />}</section>
-          <section hidden={page !== 'knowledge'}>{page === 'knowledge' && <Knowledge token={token} />}</section>
           {page === 'memory' && <MemoryCenter token={token} />}
           <section hidden={page !== 'agents'}>{visited.includes('agents') && <AgentManagement token={token}
             active={page === 'agents'} />}</section>

@@ -2,6 +2,7 @@ import { ApiClient } from './api';
 
 export type Traits = Record<'verbosity' | 'warmth' | 'humor' | 'initiative', number>;
 export interface EvolutionConfig { enabled: boolean; revision: number }
+export interface PersonState { profile: string | null; mood: number | null }
 export interface EvolutionProfile {
   id: number; agent_id: number | null; scope_key: string; subject_key: string; traits: Traits; revision: number;
 }
@@ -45,6 +46,12 @@ export interface EvolutionResearch {
 
 /** 管理控制只能研究既有证据并按版本应用，不能伪造原话、身份或任意档位。 */
 export class EvolutionApi extends ApiClient {
+  /** 档案按当前范围读取，指定 Agent 时同时返回它的心情。 */
+  personState(agent: number | null, signal: AbortSignal) {
+    const query = agent === null ? '' : `?agent_id=${agent}`;
+    return this.request<PersonState>(`evolution/person-state${query}`, 'GET', undefined, signal);
+  }
+
   /** 仅读取已成功收录的来源，页码和总数均不包含未收录的判断。 */
   learning(signal: AbortSignal, page = 1, limit = 10) {
     return this.request<EvolutionLearningPage>(`evolution/learning?page=${page}&limit=${limit}`,

@@ -10,8 +10,8 @@
 | --- | --- | --- |
 | 本地目录 | `D:\items\web\agentBot` | `D:\items\web\taobot-tenant` |
 | 发布包名 | `taobot` | `taobot-tenant` |
-| `pyproject.toml` 版本 | `0.7.1.1` | `0.7.1.1` |
-| 当前分支 | `0.7.1.1` | `0.7.1.1` |
+| `pyproject.toml` 版本 | `0.7.1.2` | `0.7.1.2` |
+| 当前分支 | `0.7.1.2` | `0.7.1.2` |
 | 本次发布准备起点 | `840360c` | `7857bb4` |
 | 产品定位 | 单实例机器人管理工作台 | 多租户 Agent 网关与租户工作台 |
 
@@ -84,6 +84,145 @@
 5. 未完成或验证失败的修改必须明确标记，不能写成已完成或已兼容。
 
 ## 变更记录
+
+### 2026-11-27（QQ 群聊提示词中的 Agent 称呼）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：确认送达的群聊回复以当前 Agent 名称写入近期快照；旧快照读取时动态使用当前 Agent 名称。自动发言提示词使用当前 Agent 称呼而非配置别名。清除 Agent 面向模型的 QQ、记忆和素材规则中的“机器人”身份措辞，保留实际权限及执行边界。
+- 影响：QQ 群聊、自动发言及 Agent 面向模型的 QQ、记忆、素材规则。配置别名继续用于入站消息触发。
+- 验证：两仓运行离线群快照、群聊追问、QQ 来源和独立自动发言决策相关测试，以及目标文件 Ruff 和 `git diff --check`。
+- 实际结果：确认发送回执写入当前 Agent 名称，读取历史群快照时按 QQ 入口身份动态显示当前名称，不再展示存储的旧别名。自动发言的独立决策提示使用动态当前名称，群聊状态结构和长度预算保持原样；Agent 面向模型的 QQ、记忆、素材及任务规则不再用“机器人”描述自身。配置别名仍只用于消息触发。
+- 验证结果：两仓同一组离线定向测试均为 **178 passed、1 deselected**；目标 Python 文件 Ruff 和本次修改文件 `git diff --check` 均通过。完整测试命令为 `uv run pytest --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 -q tests/unit/test_group_context.py tests/unit/test_group_followups.py tests/unit/test_memory_store.py tests/integration/test_group_reply_context.py tests/unit/test_auto_speak.py tests/unit/test_auto_speak_trigger.py tests/unit/test_auto_speak_metadata.py tests/jobs/test_auto_speak.py tests/integration/test_auto_speak_plugin.py tests/ai/test_llm_auto_speak.py tests/ai/test_routing.py -k 'not test_shutdown_stops_auto_speak_before_closing_clients'`。
+- 未解决风险：两仓单独运行 `tests/integration/test_auto_speak_plugin.py::test_shutdown_stops_auto_speak_before_closing_clients` 均失败，`ConversationQueue.stop()` 报 `Future attached to a different loop`；本次未改动关闭清理逻辑，保留此失败，不宣称该项验证通过。
+- 状态：**部分验收**。两仓实现已同步，名称和提示词相关定向验证通过；关闭测试的事件循环失败仍待独立处理，未部署。
+
+### 2026-11-26（共享人物档案与 Agent 心情：功能同步，定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 实现：主仓全局共用一份档案，租户仓每租户共用一份独立档案，只归纳有效的显式共享长期记忆。心情以 Agent ID 隔离，初始 80，成功互动后由统一自动决策模型判断 −5 至 +5 的变化，主人互动乘 2，结果限于 0–100。
+- 影响：两仓对话上下文、演进后台及只读 `GET /evolution/person-state`。平台从「自我演进」读取状态，租户工作台从「角色和人格」读取本租户档案和所选 Agent 心情。初始化及 `0.7.1.2` 增量包含 `agent_bot_person_profile`、`agent_bot_agent_mood` 和 `agent_bot_agent_mood_event`。设计见 [人物档案与 Agent 心情](docs/PERSON_PROFILE_MOOD_DESIGN.md)。
+- 验证：两仓 `uv run pytest --no-cov` 定向档案与心情、演进路由、发布资源及 SQLite 补丁升级测试通过，覆盖已登记 `0.7.1.2` 的旧构建。`npm --prefix web test -- --run src/components/PersonState.test.tsx`、`npm --prefix web run typecheck`、改动文件 `uv run ruff check`、`uv run python tools/ci/check_build_inputs.py --root .` 和 `git diff --check` 通过。MySQL 初始化与增量的三条建表语句相同。
+- 状态：部分同步。两仓功能和迁移已同步，完整历史迁移套件仍有旧断言与夹具失败。主仓涉及旧迁移数量、清单版本顺序和 MySQL `agent-media-models-v1` 替身。租户仓涉及旧 B 站表夹具、已归档 SQL 路径和 CLI 替身。此次新增迁移影响的主仓 `0.6.2` 升级断言已更新。真实 MySQL 和模型未实测，未构建或部署发布包。
+
+### 2026-11-26（QQ 记忆分类输出上限修正：代码同步，定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：根据请求 `qq-3df9381ec2004d28bf30377ca440d9c6` 的失败归档，将 QQ 记忆分类请求输出上限从 256 调整为 512，并在离线记忆分类测试中验证请求参数。
+- 影响：仅影响 QQ 记忆缓冲分类调用，不改变模型选择、分类契约、存储结构或回复调用。
+- 实际结果：两仓语境分类 `max_tokens` 从 256 提高到 512，并在分类用例中断言请求预算；现有设置页实现了「自动发言决策模型」下拉，本轮未改其代码。
+- 验证：主仓/租户 `tests/unit/test_memory_context.py` 分别 **31 passed**、**33 passed**；两仓 `AutoSpeakSettings.test.tsx` 均 **4 passed**；目标 Python 文件 Ruff 和两仓 `git diff --check` 通过。不重放真实模型调用。
+- 状态：代码两仓同步且定向验证通过。归档记录显示同一 WorkBuddy 模型的 3 次分类均在 256 上限下失败，而该模型 512 上限的其他自动决策调用有成功记录；这支持预算不足的判断，但没有上游终态/正文证据证明 `AI_RESPONSE_INVALID` 具体由截断引起，不能声称线上错误已端到端消除。
+
+### 2026-11-26（系统调用执行轨迹：两仓同步，已验证）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：在「会话记录 → 系统调用 → 查看详情」及关联的系统调用中加入默认折叠的执行轨迹，复用归档请求消息、调用结果和现有 Agent 步骤；记忆日志只显示宿主处理状态，不推断模型调用。
+- 影响：两仓调用详情前端及说明文档，不改 API、数据库或权限；普通对话详情保持原样。
+- 验证计划：两仓定向调用详情 Vitest、TypeScript 类型检查及差异空白检查。
+- 实际结果：两仓系统调用和归类为系统调用的关联记录均可展开轨迹，按归档顺序展示请求消息及调用结果。记忆日志展示宿主处理状态；主仓保留 Agent 多轮轨迹，租户仓将已有工具步骤纳入系统调用轨迹。两仓 `README.md` 已同步，无需迁移。
+- 验证：两仓 `npm --prefix web test -- --run src/pages/CallRecords.test.tsx` 各 11 项通过；`src/pages/RecordDialogs.test.tsx` 各 7 项通过。首轮各有 1 项因断言同时匹配请求 JSON 与轨迹正文失败，限定到原请求上下文区域后通过。两仓 `npm --prefix web run typecheck` 与改动文件 `git diff --check` 通过。
+- 边界：未归档的历史消息、步骤或耗时不补填；未重新生成打包静态资源。
+
+### 2026-11-26（记忆漏斗处理日志与知识审核：代码同步，运行入口部分同步）
+
+- 仓库：`agentBot`、`taobot-tenant`；先登记两仓，再保存设计和实现。
+- 计划：每次实际进入 QQ 记忆漏斗均写入处理日志，包括分类、缓冲与晋级、知识送审、失败和取消。管理端「系统调用 → 记忆日志」按现有权限查询。
+- 范围调整：删除普通对话、Agent 调用及人格演变证据的独立知识送审；后台只领取达标话题，跳过上述来源的旧待审记录。
+- 影响：记忆漏斗、知识审核、统一归档和系统调用筛选；复用现有表，保留历史归档和已收录条目。
+- 验证计划：双仓离线 SQLite 漏斗及归档用例、前端系统调用测试与类型检查、目标文件 Ruff 和空白检查。
+- 实际结果：两仓为每次入漏斗保存独立日志，可在系统调用筛选；自动知识审核只领取首次达标群聊话题，普通对话、Agent 回复、人格演变停止独立送审。旧旁路待审记录跳过，原归档和已收录知识保留。`MEMORY_FUNNEL.md` 已同步，无 SQL 迁移。
+- 验证：`uv run --no-sync pytest -q --no-cov` 离线定向检查，主仓 `tests/autonomy/test_knowledge_review.py`、`tests/unit/test_memory_context.py`、`tests/jobs/test_worker.py`、`tests/stickers/test_system_decision.py` 共 71 项通过。租户仓审核和漏斗 58 项、任务和表情 10 项通过；首轮单参数绑定错误及任务夹具旧路径已修正。两仓系统调用前端用例各 10 项原用例通过，新日志用例修正按钮空白及弹窗等待后定向通过；`npm --prefix web run typecheck`、目标文件 Ruff 和 `git diff --check` 通过。
+- 未解决：租户仓已有的 `serve_reviews` 未由常规宿主启动，离线验证覆盖明确调用的审核函数，未启用新后台任务。未重建发布静态资源、未部署。
+
+### 2026-11-26（项目设计归档规则与记忆漏斗文档补全）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划范围：在两仓 `AGENTS.md` 固定每次项目设计的归档要求，在 `MEMORY_FUNNEL.md` 补记记忆中心、来源追溯和记忆处理失败的排查方式。
+- 影响：仅协作规则与设计说明，涉及记忆中心和系统调用的文档。
+- 验证计划：对照两仓现有实现核对补记内容，比较双仓文档，检查目标文件差异与空白。
+- 实际结果：两仓已写入设计归档规则，并补齐记忆中心概况、话题来源和归档去向、记忆错误处理与系统调用排查说明。
+- 验证：对照两仓现有路由和管理页面；PowerShell 比对归档规则及漏斗文档正文一致；两仓 `git diff --check -- AGENTS.md MEMORY_FUNNEL.md VERSION_DIFFERENCES.md` 通过。仅文档修改，无需运行应用测试。
+
+### 2026-11-26（记忆中心合并标签与知识库：代码同步，验证部分同步）
+
+- 仓库：`agentBot`、`taobot-tenant`；两仓先登记差异。
+- 计划范围：管理员桌面侧栏和移动端更多菜单只保留“记忆中心”；合并为基础概况、长期记忆、QQ 临时话题、知识条目和素材库五个栏目，长期记忆统一到可管理列表。
+- 影响：保留原有知识、素材及标签记忆管理能力和来源追溯；租户独立工作台及其权限、后端和数据库不变。
+- 验证计划：两仓运行记忆中心、知识与素材相关前端测试、定向导航测试、TypeScript 类型检查和目标文件 `git diff --check`。
+- 实际结果：两仓管理员端统一到“记忆中心”，长期记忆保留管理和来源追溯，临时话题中的归档详情保持只读。主仓移除旧页面，租户仓仅为独立租户工作台保留原有入口及权限。
+- 验证：两仓 `npm --prefix web run typecheck` 通过；`npm --prefix web test -- --run src/components/MemoryCenter.test.tsx src/pages/Knowledge.test.tsx src/components/MaterialLibrary.test.tsx` 中记忆中心用例两仓各 2 项通过，主仓合计 10 项通过、9 项失败（旧分页断言或超时），租户仓合计 13 项通过、6 项超时。目标文件 `git diff --check` 通过。按失败即停要求未运行后续桌面／手机导航用例，未改分页实现、重建发布资源或部署。
+
+### 2026-11-26（机器人配置排除插件配置：两仓同步）
+
+- 仓库：`agentBot`、`taobot-tenant`；先登记两仓差异，再修改前端。
+- 计划范围：机器人配置的完整表单仅展示平台级非插件配置；QQ、游戏资讯、Comfy、表情包、GPT-SoVITS 等插件分类及插件启停字段继续只从各自插件入口管理。保留插件独立配置页和原有保存接口。
+- 影响：机器人配置不再显示或提交插件配置，平台配置仍可跨非插件分类编辑；不改数据库、后端接口、插件运行逻辑或租户独立配置协议。
+- 验证计划：两仓运行机器人配置与插件导航定向前端测试、TypeScript 类型检查和目标文件 `git diff --check`；核对机器人配置分类不含插件、插件页仍可编辑其配置。
+- 实际结果：平台表单的分类、快速设置和保存均排除插件专属字段及插件启停选择；保留通用字段、未启用的通用模式、独立插件页和租户独立设置。仅修改前端与直接测试。
+- 验证：两仓 `npm --prefix web test -- --run src/pages/Settings.test.tsx src/App.test.tsx src/pages/PluginNavigation.test.tsx --testTimeout 10000` 首轮主仓 48 通过、3 失败（两处仍期望插件重复出现、一处未等设置加载）；租户 50 通过、2 失败（设置加载时序和 QQ 导航超时）。修正旧断言、等待和查询范围后，使用同三文件及 `-t` 定向复核（不调整超时），主仓 7 项、租户 5 项通过；两仓 `npm --prefix web run typecheck` 与目标文件 `git diff --check` 通过。未重跑完整三文件组，未重建发布资源或部署。
+
+### 2026-11-26（机器人配置入口按仓库区分：已验证）
+
+- 仓库：`agentBot`、`taobot-tenant`；先登记两仓差异，再修改前端。
+- 计划范围：主仓取消“配置编辑 / 完整配置”的重复页签，直接显示一份完整平台配置表单；保留快速设置、常用模型选择及队列维护能力。只有租户版需要区分平台和租户配置，租户页签与表单的间距单独调整。
+- 影响：保留可编辑的停用插件、未启用模式配置以及原有字段权限和保存接口；不改数据库和启动配置协议。
+- 验证计划：两仓运行直接相关的前端测试、TypeScript 类型检查和变更空白检查，核对租户桌面和窄屏页签布局。
+- 实际结果：主仓机器人配置直接进入完整平台表单，快速设置与各字段分类共用一份草稿；常用模型选择和基础设置中的队列维护保留，工作流及 QQ 账号管理仍在插件页。租户独立配置仍仅在租户仓提供。
+- 验证：主仓 `npm --prefix web test -- --run src/App.test.tsx src/pages/Settings.test.tsx src/pages/PluginNavigation.test.tsx` 按本次变更筛选 7 项；首轮 5 项通过，Comfy 旧入口断言和 QQ 测试超时各 1 项失败。更新 Comfy 入口断言并把 QQ 查询缩小至对应表单后，两项定向复核通过，未增加超时。租户定向 2 项通过，前台离线浏览器核对 1360px、390px 页签布局。两仓 `npm --prefix web run typecheck`、目标文件 `git diff --check` 通过。未重建发布静态资源或部署。
+
+### 2026-11-26（系统调用来源与真实模型：两仓同步，验收通过）
+
+- 仓库：`agentBot` 与 `taobot-tenant` 同步。
+- 范围：「系统调用」列表增加业务来源列，详情显示同一来源和实际模型；文本模型失败时保留已解析的上游模型名，旧记录仅按已有模型引用核对。复用现有归档，无迁移。
+- 结果：列表和详情展示归档业务来源，例如 QQ 语境分类、话题晋级审核；超时保留实际请求的上游模型名，旧引用可按原 ID 解析，缺乏依据时显示「未记录模型」。诊断 JSON 保留原配置引用。
+- 验证：两仓 `uv run --no-sync pytest -q --no-cov tests/ai/test_service.py tests/ai/test_call_records.py` 首轮各 36 通过、3 失败；新增用例将异步上下文写成同步，修正后 `uv run --no-sync pytest -q --no-cov tests/ai/test_call_records.py` 各 26 通过，普通模型服务各 13 项已通过。Ruff 首轮报告测试行超长，修正后通过。两仓 `npm --prefix web test -- --run src/pages/CallRecords.test.tsx` 各 10 通过，TypeScript 类型检查及变更空白检查通过。
+- 验证边界：离线测试，未重建静态资源、未部署；无需执行 SQL。
+
+### 2026-11-26（聊天回复不展示共享知识来源）
+
+- 仓库：`agentBot`、`taobot-tenant`；先在两仓登记，再同步修改。
+- 计划范围：撤销上次的标题式引用；共享知识只在与当前话题相关时自然融入正文，不展示条目标题、编号、引用标记、来源列表或检索过程。
+- 影响：仅调整新聊天回复的生成指令，不变更检索权限、返回数据、管理页面或历史回复。
+- 验证计划：两仓运行提示词与知识工具定向离线测试、Ruff、差异空白和旧引用格式残留检查。
+- 实际结果：两仓已同步。普通轮和收尾轮均要求只将相关信息自然融入聊天；不另列知识来源，也不复述内部检索过程。工具结果仍保留内部条目数据。
+- 验证：两仓 `.venv/Scripts/python.exe -m pytest tests/agent/test_prompt_cache.py tests/agent/test_knowledge_tool.py --no-cov --allow-hosts=127.0.0.1,::1` 各 7 项通过，变更文件 Ruff、`git diff --check` 和源码旧引用格式检查均通过。未调用真实模型验证生成表现，未部署。
+
+### 2026-11-26（共享知识回复引用格式）
+
+- 仓库：`agentBot`、`taobot-tenant`；先在两仓登记，再同步修改。
+- 计划范围：替换 Agent 提示词、知识工具说明和结果中的旧引用格式，实际引用时在正文末尾按标题注明来源，不显示内部编号。
+- 影响：只调整新生成的共享知识回复格式，不改检索、权限、历史记录或管理页面。
+- 验证计划：两仓运行提示词与知识工具定向离线测试，检查变更文件的 Ruff、差异空白及旧格式残留。
+- 实际结果：两仓已同步。实际使用共享知识时，回复末尾按「参考：《条目标题》」标注本轮采用的来源，不显示知识编号；未使用则不标注。收尾轮保留格式指令，不要求重新检索。
+- 验证：两仓 `.venv/Scripts/python.exe -m pytest tests/agent/test_prompt_cache.py tests/agent/test_knowledge_tool.py --no-cov --allow-hosts=127.0.0.1,::1` 各 6 项通过。首次 Ruff 检出新提示词超长，拆行后两仓变更文件 Ruff、差异空白及旧格式残留检查均通过。未调用真实模型验证生成表现，未部署。
+
+### 2026-11-25（构建 0.7.1.2：两仓产物完成，回归部分通过）
+
+- 仓库：`taobot-tenant`、`agentBot`；用户指定版本 `0.7.1.2`，两仓同名分支均不存在。先登记本记录，再分别创建并切换 `0.7.1.2` 分支，保留已有工作区修改与暂存状态。
+- 计划范围：同步 Python/前端版本及锁文件、当前版本断言、0.7.1.2 升级说明和包资源检查；纳入管理员完整配置编辑修复。两仓前台构建前端静态资源、wheel 和 sdist 到各自 `dist/release-0.7.1.2`，不提交、推送或部署。
+- 数据库：无结构变更，不创建空版本迁移；包内保留各仓 MySQL/SQLite 完整初始化 SQL 和全部登记迁移。从各自已完成升级的 0.7.1.1 数据库启动，仅推进总版本，保持结构、迁移流水、配置与业务数据。
+- 验证计划：构建输入预检、版本/发布资源和数据库升级离线测试、锁文件一致性、前端构建、wheel 包检查，核对 sdist/wheel 版本、初始化 SQL、迁移资源与管理员编辑文案，生成 SHA256SUMS。
+- 已知限制：上一轮主仓快速设置测试和主动问候超时未解决；此次不扩大修改范围，不宣称全量回归通过。构建基于当前工作区，主仓已有 SQL 暂存状态不重置。
+- 执行失败记录：首次使用系统 `python` 预检因缺少 `tomllib` 失败，改用项目 `uv run --locked python`（Python 3.12.10）后通过。首次 pytest 使用 `--disable-socket` 阻止 Windows 事件循环本地 socketpair，租户 43、主仓 49 项均在 setup 报错；按仓库要求修正为 `--allow-hosts=127.0.0.1,::1`，未修改业务代码或断言。
+- 测试结果：`uv run --locked pytest tests/agent/test_release.py tests/unit/test_database_upgrade.py --no-cov --allow-hosts=127.0.0.1,::1 --tb=short`：租户 **29 passed / 14 failed**，主仓 **43 passed / 6 failed**。两仓版本一致性、发布资源和 `0.7.1.1 → 0.7.1.2` 保留结构/流水/数据的测试均通过。租户失败为历史夹具移除 B站表与当前升级器基线冲突，以及 CLI 测试引用已不存在的 `database_cli.upgrade_database`；主仓失败为旧迁移数量/集合断言及自定义迁移顺序不符合当前校验。相关逻辑未在本次修改，按最小范围规则只记录，不修复范围外迁移测试。
+- 构建与校验：两仓 `uv run --locked python tools/ci/check_build_inputs.py --root .`、本次 Python 文件 Ruff、`npm --prefix web run build`、`uv build --out-dir dist/release-0.7.1.2`、对应 wheel 的 `tools/check_package.py` 均通过；前端保留大于 500 kB 的分块提示。包检查分别为租户 401、主仓 413 个条目。源码包重建 wheel 成功。
+- 产物复核：wheel/sdist 的 Python 和前端版本均为 0.7.1.2；逐字节核对 SQL/升级说明与当前源文件一致，租户 30、主仓 37 项；两仓包内存在管理员完整配置可编辑文案且不含旧只读提示。源码包未含运行数据库、日志或真实 `.env`；各产物目录已生成 `SHA256SUMS`。
+- 租户产物：`dist/release-0.7.1.2/taobot_tenant-0.7.1.2-py3-none-any.whl`（1,773,353 字节，SHA256 `2830d11a0ccd61efd44b1708b6b09430ea298b26ed5a9a557bfb30c5175e9ef9`）和 `taobot_tenant-0.7.1.2.tar.gz`（7,208,850 字节，SHA256 `0f5d32c986d26e316bcb0810e0a21bd4ed7a2ac2c5dafded6279ea304a1ea5f7`）。
+- 主仓产物：`dist/release-0.7.1.2/taobot-0.7.1.2-py3-none-any.whl`（1,890,204 字节，SHA256 `ea1d722558beb0c9d27faa3f0a7918c1bcfdfe6912a4907a733e26bb7d5fc3f8`）和 `taobot-0.7.1.2.tar.gz`（7,956,247 字节，SHA256 `92cc9803de50fc06cae66481b48a3df7d8adc3718ed7d4211d9d82a8918cc7dd`）。
+- 实际结果：**两仓构建完成；部分同步（回归未全通过）**。两仓均在新建的 `0.7.1.2` 分支，版本和构建资源已同步；不宣称完整回归通过。没有提交、推送、远端镜像构建或部署，没有连接真实业务数据库或重启业务。差异空白检查通过。
+
+
+### 2026-11-25（管理员完整配置恢复编辑：实现已同步，回归部分通过）
+
+- 仓库：`taobot-tenant`、`agentBot`；先在两仓登记，再修改实现。
+- 计划范围：将 `Settings.tsx` 的完整只读模式改为完整编辑模式，展示全部后端公开字段、允许修改并通过现有保存接口提交；同步 `App.tsx` 入口及直接相关回归测试。租户仓库的平台配置读写明确不带租户筛选，管理员无需先选租户即可编辑平台配置，租户独立配置继续使用独立接口。
+- 影响：管理员完整配置中的停用插件、未启用模式及原先隐藏的可写字段可保存；仅提交编辑草稿，保留后端字段权限、环境变量覆盖规则、密钥脱敏和双版本校验，不改数据库或启动进程。
+- 验证计划：两仓运行设置页与 App 定向离线测试、TypeScript 类型检查及差异空白检查；覆盖跨分类保存、密钥新值、启动版本、平台/租户隔离。无需发布构建或真实业务调用。
+- 首轮验证：两仓 TypeScript 类型检查通过；两仓设置页与 App 测试各 38 通过、2 失败。本次完整配置跨分类/密钥保存测试及主仓完整入口保存测试通过。租户失败为原“未选择租户”夹具缺少 `restart_required_fields`（新入口实际读取后暴露）及租户切换保存测试超过 15 秒；已补全该夹具，并把保存按钮定位限定到当前页签，减少整页可访问性计算，不放宽断言或超时。
+- 主仓范围外失败：快速设置测试未展开默认收起的“常用开关”便查找“会话记忆”；主动问候频率测试超出原有 5 秒限时。这两处测试与功能逻辑不在本次变更范围，不顺带修改；保留失败记录。
+- 验证命令：两仓 `npm --prefix web test -- --run src/pages/Settings.test.tsx src/App.test.tsx` 均首轮 38 passed / 2 failed；两仓 `npm --prefix web run typecheck` 均通过。租户修正直接相关夹具和按钮定位后，`npm --prefix web test -- --run src/App.test.tsx -t '管理员机器人配置|管理员未选择租户'` 为 2 passed / 10 skipped，租户类型检查再次通过；未重复执行已通过的设置页测试。两仓本次修改文件 `git diff --check` 通过。
+- 实际结果：两仓实现及本次管理员完整编辑回归已同步并通过；租户平台保存不带租户参数，独立租户保存继续校验自己的修订号，未选择租户也能打开平台配置。因主仓范围外测试仍有上述两项失败，按仓库规则总体标记为**部分同步（回归未全通过）**，不宣称整个设置页与 App 测试集通过。未打包、发布或部署，未修改数据库、后端权限、环境变量规则及现有密钥。
+
 
 ### 2026-11-25（0.7.1.1 服务器重建启用 pip 缓存：已同步，租户 CI 构建成功）
 

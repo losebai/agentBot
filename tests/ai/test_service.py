@@ -175,6 +175,7 @@ async def test_deadline_is_total_and_nested_budget_shrinks(
         assert len(records.items) == 1
         record = await service.sessions.get_record(records.items[0].execution_id)
         assert record.error_code == "AI_TIMEOUT" and record.request_id == "r"
+        assert record.model == "exact/model"
         attempts = [entry.llm_timing for entry in caplog.records
                     if hasattr(entry, "llm_timing")
                     and entry.llm_timing["stage"] == "model_http_attempt"]

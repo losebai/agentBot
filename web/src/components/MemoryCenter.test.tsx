@@ -4,8 +4,8 @@ import { expect, it, vi } from 'vitest';
 import type { MemoryEntry } from '../knowledge-types';
 import { MemoryCenter } from './MemoryCenter';
 
-/** 来源与历史来自管理 API；有冲突的记忆也不能从只读入口处置。 */
-it('在记忆中心查看来源证据和版本，不提供写操作', async () => {
+/** 长期记忆在同一栏目提供管理、来源证据与版本追溯。 */
+it('在长期记忆栏目同时提供管理入口、来源证据和版本历史', async () => {
   const memory: MemoryEntry = {
     id: 42, key: '答复顺序', content: '默认先给结论', tags: ['表达'],
     scope: 'user', scope_id: 'a'.repeat(64), scope_title: '测试用户',
@@ -53,12 +53,16 @@ it('在记忆中心查看来源证据和版本，不提供写操作', async () =
   for (const value of ['12', '26', '8', '命中 3 次']) expect(overview.getByText(value)).toBeVisible();
   fireEvent.keyDown(overviewTab, {key: 'ArrowRight'});
   expect(tablist.getByRole('tab', {name: '长期记忆', selected: true})).toHaveFocus();
+  const memories = within(screen.getByRole('tabpanel', {name: '长期记忆'}));
+  expect(memories.getByRole('button', {name: '新增记忆'})).toBeVisible();
+  expect(await memories.findByRole('button', {name: '编辑答复顺序'})).toBeEnabled();
+  expect(memories.getByRole('button', {name: '遗忘答复顺序'})).toBeEnabled();
   fireEvent.click(await screen.findByRole('button', {name: '查看答复顺序'}));
   const detail = within(await screen.findByRole('dialog'));
   await waitFor(() => expect(detail.getByText('以后回答我时先给结论')).toBeVisible());
   expect(detail.getByText('来源引用：qq:offline:78')).toBeVisible();
   expect(detail.getByText('状态：有冲突')).toBeVisible();
-  expect(screen.queryByRole('button', {name: /新增记忆|编辑答复顺序|遗忘答复顺序|查看冲突/})).toBeNull();
+  expect(detail.getByRole('button', {name: '查看冲突'})).toBeVisible();
   fireEvent.click(detail.getByRole('button', {name: '版本历史'}));
   expect(await detail.findByText('首次保存')).toBeVisible();
 });

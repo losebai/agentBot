@@ -18,9 +18,10 @@ def test_confirmed_bot_reply_deduplicates_and_keeps_followup_order() -> None:
                      sender_name="机器人[桃桃]", content="先完成第一步。", delivery_id="a" * 64)
     store.record(bot_id="90001", group_id="20001", sender_id="10001",
                  sender_name="成员", content="为什么？")
-    snapshot = store.snapshot(bot_id="90001", group_id="20001")
+    snapshot = store.snapshot(bot_id="90001", group_id="20001", agent_name="当前 Agent")
     assert snapshot.context.count("先完成第一步。") == 1
-    assert snapshot.context.index("机器人[桃桃]") < snapshot.context.index("为什么？")
+    assert snapshot.context.index("当前 Agent(QQ 90001)") < snapshot.context.index("为什么？")
+    assert "桃桃" not in snapshot.context
     assert snapshot.latest_message.content == "为什么？"
     assert store.context(bot_id="90001", group_id="20002") is None
 

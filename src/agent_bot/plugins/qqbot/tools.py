@@ -27,7 +27,7 @@ def qqbot_tool_definitions():
     return [
         ChatToolDefinition(
             name="bot_config_get",
-            description=("QQ 会话可用，无需主人身份。查询机器人配置、字段用途和版本；"
+            description=("QQ 会话可用，无需主人身份。查询运行配置、字段用途和版本；"
                          "target 可选 settings、agent_bot_agent、agent_bot_ai_model；"
                          "目录可按 id 读取，返回记录 revision 和 editable_fields。"
                          "可按 names 或 query 筛选，用 offset 分页。密钥仅展示设置状态。"
@@ -37,7 +37,7 @@ def qqbot_tool_definitions():
         ),
         ChatToolDefinition(
             name="bot_config_update",
-            description=("仅机器人主人可用。按用户明确要求修改查询得到的可编辑非密钥配置，"
+            description=("仅 QQ 主人可用。按用户明确要求修改查询得到的可编辑非密钥配置，"
                          "target 与查询一致；目录必须传 id，expected_revision 用记录 revision。"
                          "values 只提交本次修改，expected_revision 使用最新查询版本；"
                          "静态字段还须 startup_revision。冲突后重新查询，不盲目覆盖。"

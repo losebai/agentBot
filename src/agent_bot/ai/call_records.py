@@ -6,6 +6,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
+from uuid import uuid4
 
 from pydantic import Field
 
@@ -16,7 +17,6 @@ from agent_bot.ai.call_origin import (
     autonomy_call,
     command_call,
     failure_parent_request,
-    reply_review_request,
 )
 from agent_bot.ai.contracts import AiModel, Page, TokenUsage
 from agent_bot.ai.database import AiDatabase, page_limit, query, sql_columns
@@ -26,14 +26,20 @@ from agent_bot.services.llm_timing import timing_snapshot
 CallType = Literal["ordinary", "agent", "auto_speak", "unknown"]
 CallCategory = Literal["conversation", "system"]
 SystemKind = Literal["auto_speak", "command"]
+SystemFilter = Literal["auto_speak", "command", "memory_log"]
 _TABLE = "agent_bot_call_record"
+_MEMORY_LOG_SOURCE = "python:agent_bot_memory_log"
 _RECORD_TIMEZONE = timezone(timedelta(hours=8))
 _MODEL_METADATA = """
 JSON_OBJECT(
  'configured_model',COALESCE(JSON_EXTRACT(data,'$.configured_model'),
                             JSON_EXTRACT(data,'$.original_data.configured_model')),
  'primary_model',JSON_EXTRACT(request_context,'$.model_routes.primary'),
- 'fallback_model',JSON_EXTRACT(request_context,'$.model_routes.fallback')
+ 'fallback_model',JSON_EXTRACT(request_context,'$.model_routes.fallback'),
+ 'call_origin',COALESCE(JSON_EXTRACT(data,'$.call_origin'),
+                        JSON_EXTRACT(data,'$.original_data.call_origin')),
+ 'decision_action',COALESCE(JSON_EXTRACT(data,'$.decision_action'),
+                            JSON_EXTRACT(data,'$.original_data.decision_action'))
 ) AS model_metadata
 """
 # 分类规则由数据库生成列维护，索引保存分类值，计数不再扫描历史大 JSON。
@@ -113,8 +119,8 @@ def source_record_time(value: datetime | str) -> datetime:
     return stamp.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def python_record(row, type, context=None, *, knowledge_review_enabled=False):
-    """归档输入输出、分类和安全计时，终态可入知识判断，决策调用不递归入队。"""
+def python_record(row, type, context=None):
+    """归档执行正文、用量和来源；对话调用不创建知识审核任务。"""
     data = {
         key: json_value(row[key]) if key in {"usage", "revisions"} else row[key]
         for key in ("usage", "revisions", "configured_model", "backend", "entry", "error_code")
@@ -167,19 +173,6 @@ def python_record(row, type, context=None, *, knowledge_review_enabled=False):
         if timings := timing_snapshot(row['execution_id']):
             # 放在兼容包装之外，超长正文也能直接按请求 ID 读取诊断；不补写历史记录。
             result['data']['timings'] = timings
-    # 管理端识图、检索等内部 Agent 调用只服务图库管理，不属于可复用知识来源。
-    # entry 由 AgentService 绑定真实入口，不能根据 session_id 推断权限边界。
-    if (knowledge_review_enabled and row.get("entry") != "admin"
-            and not automatic_decision_action.get()
-            and row['status'] in {'completed', 'failed'}):
-        # 标记放在有界记录最外层，超长正文的兼容包装不能使待收录状态丢失。
-        result['data']['knowledge_review'] = {'status': 'pending'}
-        if row.get('request_id') == reply_review_request.get():
-            # 崩溃后过期来源可交还后台；期限覆盖正常生成和回复侧决策的等待时间。
-            result['data']['knowledge_review'] = {
-                'status': 'reply_pending',
-                'expires_at': (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat(),
-            }
     return result
 
 
@@ -273,6 +266,8 @@ class CallSummary(AiModel):
     request_id: str | None
     type: CallType
     system_kind: SystemKind | None = None
+    call_origin: str | None = None
+    decision_action: str | None = None
     source: str
     source_id: str
     execution_id: str | None
@@ -316,13 +311,13 @@ class CallCount(AiModel):
 
 def _call_conditions(
     type: CallType | None, session_id: str | None, status: str | None,
-    category: CallCategory | None, system_kind: SystemKind | None,
+    category: CallCategory | None, system_kind: SystemFilter | None,
 ) -> tuple[list[str | None], list[str], list[Any]]:
     """列表和计数共用分类及筛选校验，防止总页数与实际记录范围不一致。"""
     if type not in {None, "ordinary", "agent", "auto_speak", "unknown"}:
         raise AiError("AI_INVALID_PAGE", status_code=422)
     if category not in {None, "conversation", "system"} or system_kind not in {
-        None, "auto_speak", "command",
+        None, "auto_speak", "command", "memory_log",
     }:
         raise AiError("AI_INVALID_PAGE", status_code=422)
     filters = [type, session_id, status, category, system_kind]
@@ -339,7 +334,10 @@ def _call_conditions(
             f"{_SYSTEM_KIND} IN ('auto_speak','command')" if category == "system"
             else f"{_SYSTEM_KIND} IS NULL"
         )
-    if system_kind is not None:
+    if system_kind == "memory_log":
+        conditions.append("source=%s")
+        args.append(_MEMORY_LOG_SOURCE)
+    elif system_kind is not None:
         conditions.append(f"({_SYSTEM_KIND})=%s")
         args.append(system_kind)
     return filters, conditions, args
@@ -389,14 +387,17 @@ def _usage_from_row(row: dict[str, Any]) -> TokenUsage:
     return TokenUsage.model_validate(values)
 
 
-def _add_provider_names(connection, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按记录中的稳定模型路由补齐供应商，同名上游模型不做猜测。"""
+def _add_record_metadata(connection, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """提取归档来源，按稳定引用还原旧记录的模型；无历史依据时不猜测。"""
     identities: list[tuple[dict[str, Any], list[str]]] = []
     references: set[str] = set()
     ids: set[int] = set()
     names: set[str] = set()
     for row in rows:
         metadata = json_value(row.pop("model_metadata")) or {}
+        for field in ("call_origin", "decision_action"):
+            value = metadata.get(field)
+            row[field] = value if isinstance(value, str) else None
         routes = [
             value for value in (
                 metadata.get("configured_model"), metadata.get("primary_model"),
@@ -407,7 +408,7 @@ def _add_provider_names(connection, rows: list[dict[str, Any]]) -> list[dict[str
         identities.append((row, routes))
         references.update(routes)
         if isinstance(row.get("model"), str):
-            names.add(row["model"])
+            references.add(row["model"])
     for reference in references:
         match = re.fullmatch(r"model:([1-9][0-9]*)", reference)
         if match:
@@ -430,7 +431,14 @@ def _add_provider_names(connection, rows: list[dict[str, Any]]) -> list[dict[str
         + " OR ".join(conditions),
         tuple(args),
     ) if conditions else []
+    by_id = {f'model:{model["id"]}': model for model in models}
     for row, routes in identities:
+        if isinstance(row["model"], str) and re.fullmatch(r"model:[1-9][0-9]*", row["model"]):
+            # 旧失败记录只存了目录引用。仅用原 ID 查询，避免误用当前配置里的模型。
+            model = by_id.get(row["model"])
+            row["model"] = model["upstream_model"] if model is not None else None
+            row["provider_name"] = model["provider_name"] if model is not None else None
+            continue
         routed = []
         for reference in routes:
             routed.extend(model for model in models if reference in {
@@ -448,6 +456,40 @@ def _add_provider_names(connection, rows: list[dict[str, Any]]) -> list[dict[str
 class CallRecordStore(AiDatabase):
     """统一记录分页和幂等历史导入，时间相同时由自增主键稳定排序。"""
 
+    async def start_memory_log(
+        self, session_id: str, audit: dict[str, object],
+    ) -> str:
+        """单独记录每次入漏斗尝试，重放也保留独立结果。"""
+        source_id = uuid4().hex
+        await self.run(lambda connection: insert_record(connection, {
+            "session_Id": session_id, "request_id": f"memory-log-{source_id}",
+            "create_time": call_record_time(datetime.now(timezone.utc)),
+            "type": "unknown", "source": _MEMORY_LOG_SOURCE, "source_id": source_id,
+            "status": "running",
+            "data": {"system_kind": "command", "call_origin": "memory_funnel", **audit},
+        }), write=True)
+        return source_id
+
+    async def finish_memory_log(
+        self, source_id: str, status: Literal["completed", "failed", "cancelled"],
+        audit: dict[str, object],
+    ) -> None:
+        """更新当前处理结果，保留入口阶段写下的时间与来源。"""
+        data = {"system_kind": "command", "call_origin": "memory_funnel", **audit}
+
+        def write(connection):
+            """仅结算本次运行中的漏斗日志。"""
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"UPDATE {_TABLE} SET status=%s,data=%s "
+                    "WHERE source=%s AND source_id=%s AND status='running'",
+                    (status, json.dumps(data, ensure_ascii=False), _MEMORY_LOG_SOURCE, source_id),
+                )
+                if cursor.rowcount != 1:
+                    raise AiError("MEMORY_LOG_NOT_RUNNING", status_code=409)
+
+        await self.run(write, write=True)
+
     async def statistics(
         self, *, start_time: datetime | None = None, end_time: datetime | None = None,
     ) -> CallStatistics:
@@ -456,7 +498,7 @@ class CallRecordStore(AiDatabase):
         失败率只计算明确成功或失败的调用；独立 MCP 决策不属于模型调用。
         不传区间的内部调用继续汇总完整归档，空分母保持未知。
         """
-        conditions, args = [], []
+        conditions, args = ["source <> %s"], [_MEMORY_LOG_SOURCE]
         if start_time is not None:
             conditions.append("create_time >= %s")
             args.append(start_time)
@@ -579,7 +621,7 @@ class CallRecordStore(AiDatabase):
         """单次事务批量读取详情、关联调用与轮次步骤，仅按同会话请求身份关联。"""
         columns = sql_columns(set(CallDetail.model_fields) - {
             "tool_steps", "model_steps", "system_kind", "usage", "provider_name",
-            "related_records",
+            "related_records", "call_origin", "decision_action",
         })
 
         def read(connection):
@@ -605,7 +647,7 @@ class CallRecordStore(AiDatabase):
                     "AND request_id IN (%s,%s) AND id<>%s ORDER BY create_time,id",
                     (row["session_Id"], parent, f"{parent[:120]}-failure", id),
                 )
-            rows = _add_provider_names(connection, [row, *peers])
+            rows = _add_record_metadata(connection, [row, *peers])
             executions = {
                 item["execution_id"] for item in rows
                 if item["source"] == "python:agent_bot_agent_run" and item["execution_id"]
@@ -645,7 +687,7 @@ class CallRecordStore(AiDatabase):
     async def count_calls(
         self, *, type: CallType | None = None, session_id: str | None = None,
         status: str | None = None, category: CallCategory | None = None,
-        system_kind: SystemKind | None = None,
+        system_kind: SystemFilter | None = None,
     ) -> CallCount:
         """按可索引分类精确计数，不为历史兼容解析正文或 JSON，也不缓存陈旧总数。"""
         _, conditions, args = _call_conditions(type, session_id, status, category, system_kind)
@@ -658,7 +700,7 @@ class CallRecordStore(AiDatabase):
     async def list_calls(
         self, *, type: CallType | None = None, session_id: str | None = None,
         status: str | None = None, limit: int = 10, cursor: str | None = None,
-        category: CallCategory | None = None, system_kind: SystemKind | None = None,
+        category: CallCategory | None = None, system_kind: SystemFilter | None = None,
         page: int | None = None,
     ) -> Page[CallSummary]:
         """兼容游标与直接页码，先限定当前页主键，再提取用量，避免深页重复解析 JSON。"""
@@ -701,7 +743,8 @@ class CallRecordStore(AiDatabase):
         def read(connection):
             """当前页记录与模型目录在同一快照解析，列表不加载完整 JSON。"""
             columns = sql_columns(
-                set(CallSummary.model_fields) - {"system_kind", "usage", "provider_name"}
+                set(CallSummary.model_fields)
+                - {"system_kind", "usage", "provider_name", "call_origin", "decision_action"}
             )
             rows = query(
                 connection,
@@ -710,7 +753,7 @@ class CallRecordStore(AiDatabase):
                 "ORDER BY create_time DESC,id DESC" + ("" if page is not None else " LIMIT %s"),
                 (*args, *paging),
             )
-            return _add_provider_names(connection, rows)
+            return _add_record_metadata(connection, rows)
 
         rows = await self.run(read)
         items = []

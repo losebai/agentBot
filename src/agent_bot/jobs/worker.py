@@ -33,11 +33,6 @@ async def run_cycle(settings: SettingsStore, service: JobService) -> float:
     """领取前刷新开关、预算与全局指令；任务独立保留创建时的 Agent 人设。"""
     stored = await finish_database_write(settings.load)
     if stored.config.chat_job_enabled and not stored.config.chat_active_actions_paused:
-        # 独立Job入口与桌面共用来源队列，每轮热更新收录授权，不沿用启动时开关。
-        enabled = stored.config.chat_auto_decision_knowledge_enabled
-        service.ai_service.sessions.knowledge_review_enabled = enabled
-        if service.agent_executor is not None:
-            service.agent_executor.agent.records.knowledge_review_enabled = enabled
         service.automatic_decision = AutomaticDecisionService(service.ai_service, stored.config)
         service.ai_service.maximum_context_chars = stored.config.chat_llm_context_max_chars
         service.ai_service.providers["openai-responses"].system_prompt = (

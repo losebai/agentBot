@@ -33,6 +33,9 @@ AUTONOMY_TABLES = frozenset({
     'agent_bot_autonomy_profile', 'agent_bot_autonomy_task', 'agent_bot_autonomy_episode',
     'agent_bot_autonomy_proposal', 'agent_bot_autonomy_audit',
 })
+PERSON_STATE_TABLES = frozenset({
+    'agent_bot_person_profile', 'agent_bot_agent_mood', 'agent_bot_agent_mood_event',
+})
 AUTONOMY_INDEXES = {
     'agent_bot_autonomy_profile': (
         (('namespace', 'owner_key'), True), (('namespace', 'next_wake_at', 'id'), False),
@@ -103,6 +106,8 @@ MIGRATIONS = (
               "sqlite/v0.6.7.sql#agent-media-models", True),
     Migration("0.7.1", "memory-buffer-v1", "mysql/v0.7.1.sql#memory-buffer-v1",
               "sqlite/v0.7.1.sql#memory-buffer-v1", True),
+    Migration("0.7.1.2", "person-profile-mood-v1", "mysql/v0.7.1.2.sql#person-profile-mood-v1",
+              "sqlite/v0.7.1.2.sql#person-profile-mood-v1", True),
 )
 
 
@@ -813,6 +818,7 @@ def upgrade_database(
                         actual, baseline,
                         exclude=(METADATA_TABLES | BILIBILI_TABLES | MATERIAL_CLASSIFICATION_TABLES
                                  | STICKER_TABLES | EVOLUTION_TABLES | AUTONOMY_TABLES
+                                 | PERSON_STATE_TABLES
                                  | {"agent_bot_job_attempt", "agent_bot_agent_portrait",
                                     "chat_memory_buffer"}),
                     )
@@ -904,6 +910,9 @@ def upgrade_database(
                                     cursor.execute(statement)
                     else:
                         _execute(connection, script)
+                    if item.name == 'person-profile-mood-v1':
+                        _validate(_schema(connection, params.backend),
+                                  {key: expected[key] for key in PERSON_STATE_TABLES})
                     if item.name == "job-agent-execution-v1":
                         _validate_job_execution(connection, params.backend)
                     if item.name == 'agent-portrait-v1':
@@ -930,6 +939,9 @@ def upgrade_database(
                 # 历史目标和测试传入的旧清单不要求创建后续版本的缓冲表。
                 if not any(item.name == "memory-buffer-v1" for item in active):
                     expected.pop("chat_memory_buffer", None)
+                if not any(item.name == 'person-profile-mood-v1' for item in active):
+                    for table in PERSON_STATE_TABLES:
+                        expected.pop(table, None)
                 _validate(_schema(connection, params.backend), expected)
                 if any(item.name == "agent-media-models-v1" for item in active):
                     _upgrade_agent_media_models(connection, params.backend, "")

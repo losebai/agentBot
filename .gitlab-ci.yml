@@ -15,6 +15,8 @@ default:
 variables:
   UV_VERSION: "0.11.2"
   UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+  # pip 引导安装复用同一持久化缓存目录，避免每个作业重新下载 uv。
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache/pip"
   UV_LINK_MODE: "copy"
   PYTHONUTF8: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
@@ -30,7 +32,7 @@ variables:
   before_script:
     # 依赖安装会构建项目；先明确检查检出资源，避免到 Hatch 阶段才发现遗漏文件。
     - python tools/ci/check_build_inputs.py
-    - python -m pip install --no-cache-dir "uv==$UV_VERSION"
+    - python -m pip install "uv==$UV_VERSION"
     - uv sync --locked --extra dev
 
 python-check:

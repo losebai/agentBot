@@ -167,6 +167,7 @@ class BufferAppend:
     """消息写入结果；只有产生新资格的写入携带晋级证据。"""
 
     message_id: int
+    topic_id: int
     promoted: PromotedTopic | None
 
 
@@ -332,8 +333,8 @@ class MemoryBufferStore:
                         row["source_event_id"], row["content"],
                         datetime.fromisoformat(str(row["observed_at"])).replace(tzinfo=timezone.utc),
                     ) for row in cursor.fetchall())
-                    return BufferAppend(message_id, PromotedTopic(parent_id, evidence))
-            return BufferAppend(message_id, None)
+                    return BufferAppend(message_id, parent_id, PromotedTopic(parent_id, evidence))
+            return BufferAppend(message_id, parent_id, None)
 
         return await self._run(insert, write=True)
 

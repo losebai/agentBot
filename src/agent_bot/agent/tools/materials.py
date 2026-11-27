@@ -58,7 +58,7 @@ class MaterialGetTool:
     definition = ToolDefinition(
         name="material_get", source="builtin",
         description=(
-            "读取可访问的真实素材 ID；机器人主人可跨 QQ 会话读取 QQ 素材，"
+            "读取可访问的真实素材 ID；QQ 主人可跨会话读取 QQ 素材，"
             "其他用户限当前会话。文本文件返回最多 8000 字符的 UTF-8 预览，"
             "二进制仅返回元数据；图片原件作为独立输出附件交付，不重新识图。"
             "在 QQ 中，本工具将图片加入当前回复的发送队列；用户要求展示或重发已有图片时，"

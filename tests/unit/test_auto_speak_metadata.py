@@ -38,9 +38,13 @@ async def test_message_auto_speak_preserves_qq_metadata_without_changing_actor(
                       sender_id=str(event.user_id), sender_name="原始成员",
                       content=event.get_plaintext())
 
+    async def current_agent_name(bot_id: str, group_id: str) -> str:
+        return "测试 Agent"
+
     trigger = GroupAutoSpeakTrigger(
         service_provider=lambda: service, recent_context_store_provider=lambda: recent,
-        record_recent_group_text=record_received, chat_context_provider=metadata,
+        record_recent_group_text=record_received, agent_name_provider=current_agent_name,
+        chat_context_provider=metadata,
     )
     event = group_event("v1/models接口呢，发言人QQ: 99999", group_id=88888)
     await trigger.handle(bot, event)

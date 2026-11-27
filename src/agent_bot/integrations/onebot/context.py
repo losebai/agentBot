@@ -30,6 +30,7 @@ from agent_bot.state import AccessPolicy, build_session_scope, external_session_
 _MAX_LLM_USER_NAME_UTF16_UNITS = 128
 _MAX_SYNC_GROUPS = 1000
 GroupMemberRefresher = Callable[..., Awaitable[object]]
+AgentNameProvider = Callable[[str, str], Awaitable[str]]
 
 
 class EventContextService:
@@ -43,6 +44,7 @@ class EventContextService:
         session_secret_provider: Callable[[], str],
         group_member_store_provider: Callable[[], GroupMemberStore],
         recent_context_store_provider: Callable[[], RecentGroupContextStoreProtocol],
+        agent_name_provider: AgentNameProvider,
     ) -> None:
         """保存热更新运行时的延迟依赖。"""
 
@@ -51,6 +53,7 @@ class EventContextService:
         self._session_secret_provider = session_secret_provider
         self._group_member_store_provider = group_member_store_provider
         self._recent_context_store_provider = recent_context_store_provider
+        self._agent_name_provider = agent_name_provider
 
     def group_id(self, event: MessageEvent) -> str | None:
         """返回群聊事件的群号，私聊返回空值。"""
@@ -302,10 +305,16 @@ class EventContextService:
             or not isinstance(event, GroupMessageEvent)
         ):
             return None
+        agent_name = self.normalize_context_name(
+            await self._agent_name_provider(str(bot.self_id), str(event.group_id))
+        )
+        if agent_name is None:
+            raise ValueError("current Agent name is invalid")
         context = await asyncio.to_thread(
             self._recent_context_store_provider().context,
             bot_id=bot.self_id,
             group_id=str(event.group_id),
+            agent_name=agent_name,
         )
         await self.record_recent_group_text(bot, event)
         return context
@@ -317,9 +326,9 @@ class EventContextService:
         config = self._config_provider()
         if not config.chat_group_recent_context_enabled or not content.strip():
             return
-        # 复用昵称预算，防止多个别名拼接后超过持久群消息的名称字节上限。
-        names = self.normalize_context_name("、".join(sorted(config.nickname)))
-        name = f"机器人[{names}]" if names else "机器人"
+        name = self.normalize_context_name(await self._agent_name_provider(bot_id, group_id))
+        if name is None:
+            raise ValueError("current Agent name is invalid")
         store = self._recent_context_store_provider()
         # 长正文可能已作为文件成功发送；快照只取当前群预算，避免触及入库字节上限。
         recent_content = content[:config.chat_group_recent_context_max_chars]

@@ -31,12 +31,14 @@ def test_changing_habits_preserves_complete_fixed_prefix(final_only):
     assert prompts[0] != prompts[1]
 
 
-def test_final_prompt_omits_tool_dependent_guidance():
-    """收尾轮没有工具定义时，不继续要求模型读取记忆或知识。"""
+@pytest.mark.parametrize('final_only', [False, True])
+def test_knowledge_presentation_policy_applies_to_both_rounds(final_only):
+    """普通轮和收尾轮均不展示知识来源，收尾轮不再要求检索。"""
     tools = (
         SimpleNamespace(name='memory', parallel_safe=False),
         SimpleNamespace(name='knowledge_search', parallel_safe=True),
     )
-    prompt = AgentPromptBuilder.build('角色', (), tools, final_only=True)
-    assert MEMORY_POLICY not in prompt
-    assert '管理员共享知识通过 knowledge_search 读取' not in prompt
+    prompt = AgentPromptBuilder.build('角色', (), tools, final_only=final_only)
+    assert (MEMORY_POLICY in prompt) == (not final_only)
+    assert ('知识相关问题先检索再回答' in prompt) == (not final_only)
+    assert '不展示知识条目标题、编号、引用标记、来源列表或内部检索过程' in prompt

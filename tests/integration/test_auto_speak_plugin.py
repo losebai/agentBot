@@ -24,6 +24,7 @@ class SpeakDecisionClient:
         state: str,
         session_id: str,
         request_id: str,
+        agent_name: str | None = None,
     ) -> AutoSpeakDecisionResponse:
         """Always choose speak without contacting dispatch-ai."""
 
@@ -35,12 +36,16 @@ class SpeakDecisionClient:
 
 
 class StaticContextStore:
-    def context(self, *, bot_id: str, group_id: str) -> str:
+    def context(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> str:
         """Return deterministic group context for the offline integration test."""
 
         return "群聊上下文"
 
-    def snapshot(self, *, bot_id: str, group_id: str) -> RecentGroupSnapshot:
+    def snapshot(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> RecentGroupSnapshot:
         """返回一次读取的群聊背景与最后消息，避免引入真实数据库。"""
         return RecentGroupSnapshot("群聊上下文", RecentGroupMessage("10001", None, "群聊上下文"))
 
@@ -64,6 +69,9 @@ async def test_auto_speak_submits_a_normal_group_conversation_job(
 
         return ConversationContext(memory="", messages=())
 
+    async def current_agent_name(bot_id: str, group_id: str) -> str:
+        return "当前 Agent"
+
     async with app.test_api() as ctx:
         adapter = nonebot.get_adapter(Adapter)
         ctx.create_bot(base=Bot, adapter=adapter, self_id="90001")
@@ -74,6 +82,7 @@ async def test_auto_speak_submits_a_normal_group_conversation_job(
             decision_client=SpeakDecisionClient(),
             context_builder=AutoSpeakContextBuilder(),
             recent_context_store=StaticContextStore(),
+            agent_name_provider=current_agent_name,
             bot_provider=lambda bot_id: nonebot.get_bots().get(bot_id),
             bot_id="90001",
             group_ids={"20001"},

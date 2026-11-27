@@ -765,7 +765,7 @@ def _group_store(
 
 
 def test_confirmed_group_reply_deduplicates_after_store_reconstruction(memory_database) -> None:
-    """投递标识随原 JSON 持久化，重建仓库后不能重复追加同一机器人回答。"""
+    """投递标识持久化后不重复追加，旧别名读取时替换为当前 Agent 名称。"""
     values = dict(bot_id="90001", group_id="20001", sender_id="90001",
                   sender_name="机器人[桃桃]", content="这是刚刚发出的回答。", delivery_id="b" * 64)
     _group_store(memory_database).record(**values)
@@ -773,9 +773,15 @@ def test_confirmed_group_reply_deduplicates_after_store_reconstruction(memory_da
     restored.record(**values)
     restored.record(bot_id="90001", group_id="20001", sender_id="10001",
                     sender_name="小明", content="为什么？")
-    snapshot = _group_store(memory_database).snapshot(bot_id="90001", group_id="20001")
+    snapshot = _group_store(memory_database).snapshot(
+        bot_id="90001", group_id="20001", agent_name="当前 Agent",
+    )
     assert snapshot.context.count("这是刚刚发出的回答。") == 1
-    assert "机器人[桃桃]" in snapshot.context
+    assert "当前 Agent(QQ 90001)" in snapshot.context
+    assert "机器人[桃桃]" not in snapshot.context
+    without_name = _group_store(memory_database).snapshot(bot_id="90001", group_id="20001")
+    assert "QQ 90001" in without_name.context
+    assert "机器人[桃桃]" not in without_name.context
     assert snapshot.latest_message.content == "为什么？"
     assert restored.context(bot_id="90002", group_id="20001") is None
 
@@ -789,16 +795,21 @@ async def test_confirmed_large_reply_uses_recent_context_budget(memory_database)
     store = _group_store(memory_database)
     config = SimpleNamespace(chat_group_recent_context_enabled=True, nickname={"桃桃"},
                              chat_group_recent_context_max_chars=1000)
+
+    async def current_agent_name(bot_id: str, group_id: str) -> str:
+        return "当前 Agent"
+
     service = EventContextService(
         config_provider=lambda: config, access_policy_provider=lambda: None,
         session_secret_provider=lambda: "unused", group_member_store_provider=lambda: None,
         recent_context_store_provider=lambda: store,
+        agent_name_provider=current_agent_name,
     )
     await service.record_sent_group_text(
         bot_id="90001", group_id="20001", delivery_id="c" * 64, content="长" * 400_000,
     )
-    context = store.context(bot_id="90001", group_id="20001")
-    assert "机器人[桃桃]" in context and "长" in context
+    context = store.context(bot_id="90001", group_id="20001", agent_name="当前 Agent")
+    assert "当前 Agent" in context and "桃桃" not in context and "长" in context
     assert len(context) <= 1000
 
 

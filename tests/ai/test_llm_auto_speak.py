@@ -28,13 +28,15 @@ async def test_llm_decision_is_fresh_ordinary_call(catalog, ai_params, ai_databa
 
     ordinary = await make_service(catalog, ai_params, ai_database, respond)
     client = LlmAutoSpeakDecisionService(
-        ordinary, model="local", prompt="独立决策提示词", bot_id="90001", bot_name="桃桃",
+        ordinary, model="local", prompt="独立决策提示词",
     )
     try:
         for index in range(2):
             decision = await client.decide_auto_speak(
-                state=f"近期群聊{index}\n当前收到消息{index}", session_id="group-session",
+                state=f"近期群聊{index}\n当前收到消息{index}",
+                session_id="group-session",
                 request_id=f"auto-decision-{index}",
+                agent_name="桃桃",
             )
             assert decision.should_speak is (choice == "speak")
         for index, request in enumerate(requests):
@@ -42,10 +44,12 @@ async def test_llm_decision_is_fresh_ordinary_call(catalog, ai_params, ai_databa
             assert [item["role"] for item in request["messages"]] == ["system", "user"]
             assert "独立决策提示词" in request["messages"][0]["content"]
             assert "群聊资料" in request["messages"][0]["content"]
-            assert "90001" in request["messages"][0]["content"]
-            assert "桃桃" in request["messages"][0]["content"]
+            assert "机器人" not in request["messages"][0]["content"]
+            assert "当前称呼：桃桃" in request["messages"][0]["content"]
             assert "追问" in request["messages"][0]["content"]
-            assert request["messages"][1]["content"] == f"近期群聊{index}\n当前收到消息{index}"
+            assert request["messages"][1]["content"] == (
+                f"近期群聊{index}\n当前收到消息{index}"
+            )
             assert f"近期群聊{1 - index}" not in json.dumps(request, ensure_ascii=False)
         records = CallRecordStore(ai_params, connect=ai_database.connect)
         page = await records.list_calls(category="system", system_kind="auto_speak")
@@ -55,7 +59,9 @@ async def test_llm_decision_is_fresh_ordinary_call(catalog, ai_params, ai_databa
         for row in page.items:
             detail = await records.get_call(row.id)
             index = int(row.request_id.rsplit("-", 1)[1])
-            assert detail.content == f"近期群聊{index}\n当前收到消息{index}"
+            assert detail.content == (
+                f"近期群聊{index}\n当前收到消息{index}"
+            )
             assert "独立决策提示词" in detail.request_context["messages"][0]["content"]
         saved = await ordinary.sessions.list_records(session_id="group-session")
         detail = await ordinary.sessions.get_record(saved.items[0].execution_id)

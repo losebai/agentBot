@@ -7,9 +7,11 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from agent_bot.agent.errors import AgentError
-from agent_bot.ai.call_records import call_record_time, insert_record
 from agent_bot.ai.database import AiDatabase, query
 from agent_bot.evolution.rules import TRAITS, extract_feedback, extract_preference
+from agent_bot.memory.policy import utc_now
+
+DEFAULT_MOOD = 80
 
 
 def _profile(row: dict) -> dict:
@@ -20,12 +22,10 @@ def _profile(row: dict) -> dict:
 class EvolutionStore(AiDatabase):
     """演化范围行锁串行化观察、暂停与重置；角色关联可空且不拥有审计生命周期。"""
 
-    def __init__(self, database, *, connect, clock: Callable[[], datetime] | None = None,
-                 knowledge_review_enabled=False):
-        """观察窗口以处理时钟为准；显式授权后仅将实际变化入队进行知识判断。"""
+    def __init__(self, database, *, connect, clock: Callable[[], datetime] | None = None):
+        """观察窗口以处理时钟为准。"""
         super().__init__(database, connect=connect)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self.knowledge_review_enabled = knowledge_review_enabled
 
     def _agent(self, connection, agent_id: int, *, lock: bool = False) -> None:
         """显式关联必须指向真实 Agent；独立演化路径不调用此校验。"""
@@ -33,6 +33,66 @@ class EvolutionStore(AiDatabase):
                     + (' FOR UPDATE' if lock else ''), (agent_id,), one=True)
         if row is None:
             raise AgentError('AGENT_CONFIG_NOT_FOUND', status_code=404)
+
+    async def person_state(self, agent_id: int | None) -> dict:
+        """读取全局档案和指定 Agent 心情，初次使用时无需写库。"""
+        def read(connection):
+            """通过真实 Agent 验证需要读取的心情。"""
+            profile = query(connection, 'SELECT content FROM agent_bot_person_profile '
+                            'WHERE scope_key=%s', ('global',), one=True)
+            mood = None
+            if agent_id is not None:
+                self._agent(connection, agent_id)
+                row = query(connection, 'SELECT score FROM agent_bot_agent_mood '
+                            'WHERE agent_id=%s', (agent_id,), one=True)
+                mood = row['score'] if row else DEFAULT_MOOD
+            return {'profile': profile['content'] if profile else None, 'mood': mood}
+        return await self.run(read)
+
+    async def profile_evidence(self) -> tuple[str | None, list[dict]]:
+        """只取明确全局共享且当前有效的记忆，使用摘要识别证据变化。"""
+        def read(connection):
+            """限制模型输入的条数，失效或已删除的记忆不参加归纳。"""
+            profile = query(connection, 'SELECT evidence_digest FROM agent_bot_person_profile '
+                            'WHERE scope_key=%s', ('global',), one=True)
+            now = utc_now()
+            evidence = query(connection, 'SELECT id,revision,content FROM chat_tagged_memory '
+                             "WHERE scope='global' AND status='active' AND is_deleted=0 "
+                             'AND (valid_from IS NULL OR valid_from<=%s) '
+                             'AND (valid_until IS NULL OR valid_until>%s) '
+                             'ORDER BY update_time DESC,id DESC LIMIT 8', (now, now))
+            return profile['evidence_digest'] if profile else None, evidence
+        return await self.run(read)
+
+    async def save_person_profile(self, content: str | None, digest: str) -> None:
+        """保存共享记忆快照对应的档案；证据清空时清除档案正文。"""
+        def write(connection):
+            """使用范围主键覆盖此前生成的快照。"""
+            with connection.cursor() as cursor:
+                cursor.execute('INSERT INTO agent_bot_person_profile '
+                               '(scope_key,content,evidence_digest) VALUES (%s,%s,%s) '
+                               'ON DUPLICATE KEY UPDATE content=VALUES(content),'
+                               'evidence_digest=VALUES(evidence_digest)',
+                               ('global', content, digest))
+        await self.run(write, write=True)
+
+    async def change_mood(self, agent_id: int, delta: int, *, source_key: str) -> None:
+        """以 Agent 行锁串行应用变化，限制在 0 到 100 并防止重复计分。"""
+        def write(connection):
+            """先登记已处理来源，分数和来源在同一事务提交。"""
+            self._agent(connection, agent_id, lock=True)
+            if query(connection, 'SELECT source_key FROM agent_bot_agent_mood_event '
+                     'WHERE agent_id=%s AND source_key=%s', (agent_id, source_key), one=True):
+                return
+            row = query(connection, 'SELECT score FROM agent_bot_agent_mood '
+                        'WHERE agent_id=%s FOR UPDATE', (agent_id,), one=True)
+            score = max(0, min(100, (row['score'] if row else DEFAULT_MOOD) + delta))
+            with connection.cursor() as cursor:
+                cursor.execute('INSERT INTO agent_bot_agent_mood (agent_id,score) VALUES (%s,%s) '
+                               'ON DUPLICATE KEY UPDATE score=VALUES(score)', (agent_id, score))
+                cursor.execute('INSERT INTO agent_bot_agent_mood_event (agent_id,source_key) '
+                               'VALUES (%s,%s)', (agent_id, source_key))
+        await self.run(write, write=True)
 
     def _scope(self, connection, agent_id: int | None, *, write: bool = False) -> dict:
         """通用范围独立存在；角色范围仅在显式关联有效角色时按需建立。"""
@@ -447,23 +507,10 @@ class EvolutionStore(AiDatabase):
         if before == after:
             return
         profile['traits'][dimension] = after
-        event = self._event(connection, profile['id'], uuid.uuid4().hex, 'change', dimension,
+        self._event(connection, profile['id'], uuid.uuid4().hex, 'change', dimension,
                     direction, ('手动确认真实反馈及有效偏好记忆，净支持达到一次。' if manual
                                 else '独立反馈净支持达到三次，不要求跨日期等待。'),
                     stamp, before=before, after=after, evidence=[row['id'] for row in rows])
-        if self.knowledge_review_enabled:
-            # 与真实变化同事务入队，不预先调用模型，也不把用户偏好直接当公共知识。
-            insert_record(connection, {
-                'source': 'python:agent_bot_evolution_record', 'source_id': str(event),
-                'type': 'unknown', 'status': 'completed',
-                'request_id': f'evolution-{event}', 'create_time': call_record_time(stamp),
-                'content': json.dumps({'dimension': dimension, 'before': before, 'after': after,
-                                      'evidence': [row['excerpt'][:500] for row in rows[:10]]},
-                                     ensure_ascii=False),
-                'replay_context': '真实反馈推动了该主体的习惯变化；仅供判断知识价值。',
-                'data': {'system_kind': 'command', 'call_origin': 'evolution',
-                         'evolution_record_id': event, 'knowledge_review': {'status': 'pending'}},
-            })
         with connection.cursor() as cursor:
             cursor.execute('UPDATE agent_bot_evolution_state SET traits=%s,'
                            'revision=revision+1 WHERE id=%s',

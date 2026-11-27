@@ -38,6 +38,7 @@ JobSubmitter = Callable[[ConversationJob], Awaitable[str]]
 AvailableToolsProvider = Callable[[], Sequence[ChatToolName]]
 ConversationContextProvider = Callable[[str], Awaitable[ConversationContext]]
 AutoSpeakMetadataProvider = Callable[[], Awaitable[ChatContext]]
+AgentNameProvider = Callable[[str, str], Awaitable[str]]
 
 _DECISION_LOCK = asyncio.Lock()
 _AUTO_SPEAK_CONTEXT_RULE = (
@@ -68,6 +69,7 @@ class AutoSpeakService:
         decision_client: AutoSpeakDecisionClient,
         context_builder: AutoSpeakContextBuilder,
         recent_context_store: RecentGroupContextStoreProtocol,
+        agent_name_provider: AgentNameProvider,
         bot_provider: BotProvider,
         bot_id: str,
         group_ids: set[str] | frozenset[str],
@@ -110,6 +112,7 @@ class AutoSpeakService:
         self._decision_client = decision_client
         self._context_builder = context_builder
         self._recent_context_store = recent_context_store
+        self._agent_name_provider = agent_name_provider
         self._bot_provider = bot_provider
         self._bot_id = bot_id
         self._group_ids = tuple(sorted(group_ids))
@@ -177,16 +180,19 @@ class AutoSpeakService:
         failed = 0
         for group_id in self._group_ids:
             try:
+                agent_name = await self._agent_name_provider(self._bot_id, group_id)
                 snapshot = await asyncio.to_thread(
                     self._recent_context_store.snapshot,
                     bot_id=self._bot_id,
                     group_id=group_id,
+                    agent_name=agent_name,
                 )
                 if (snapshot.latest_message is None
                         or snapshot.latest_message.sender_id == self._bot_id):
                     continue
                 if await self._evaluate_group(
                     bot, group_id, snapshot.context, snapshot.latest_message.content,
+                    agent_name=agent_name,
                     chat_context=ChatContext(
                         scene="group", groupId=group_id,
                         senderId=snapshot.latest_message.sender_id,
@@ -206,6 +212,7 @@ class AutoSpeakService:
         recent_group_context: str | None,
         *,
         trigger_message: str,
+        agent_name: str | None = None,
         chat_context_provider: AutoSpeakMetadataProvider | None = None,
         no_reply_recorder: Callable[[str], Awaitable[None]] | None = None,
     ) -> bool:
@@ -221,6 +228,7 @@ class AutoSpeakService:
         try:
             replied = await self._evaluate_group(
                 bot, group_id, recent_group_context, trigger_message,
+                agent_name=agent_name,
                 chat_context_provider=chat_context_provider,
             )
         except Exception as exc:
@@ -242,6 +250,7 @@ class AutoSpeakService:
         trigger_message: str,
         *,
         chat_context: ChatContext | None = None,
+        agent_name: str | None = None,
         chat_context_provider: AutoSpeakMetadataProvider | None = None,
     ) -> bool:
         """按配置绑定发送会话；LLM 决策独立于该会话的记忆、历史和 Agent。"""
@@ -249,6 +258,8 @@ class AutoSpeakService:
         # 时段限制只作用于自动发言；显式呼叫走独立处理入口。
         if not in_active_time_range(self._active_time_range, self._wall_clock()):
             return False
+        if agent_name is None:
+            agent_name = await self._agent_name_provider(self._bot_id, group_id)
         # 共享群复用普通事件的规范身份；未共享时不能借主动发言扩大用户素材权限。
         scope = (
             build_session_scope(
@@ -289,6 +300,7 @@ class AutoSpeakService:
                 state=state,
                 session_id=session_id,
                 request_id=f"auto-decision-{uuid.uuid4().hex}",
+                agent_name=agent_name,
             )
         if not result.should_speak:
             return False

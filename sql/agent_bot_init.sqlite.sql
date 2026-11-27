@@ -1260,6 +1260,26 @@ CREATE INDEX IF NOT EXISTS idx_evolution_record_pending
 -- 按事件类型和主键支持管理记录列表倒序分页。
 CREATE INDEX IF NOT EXISTS idx_evolution_record_kind ON agent_bot_evolution_record(kind,id);
 
+-- 新库在 Agent 表就绪后创建人物档案与心情表，不预设档案事实。
+CREATE TABLE IF NOT EXISTS agent_bot_person_profile (
+    scope_key VARCHAR(80) NOT NULL PRIMARY KEY, -- 档案范围键，全局或租户唯一
+    content TEXT NULL, -- 按共享记忆归纳的人物档案，空值表示证据不足
+    evidence_digest CHAR(64) NOT NULL -- 生成时使用的记忆快照摘要
+);
+
+CREATE TABLE IF NOT EXISTS agent_bot_agent_mood (
+    agent_id BIGINT NOT NULL PRIMARY KEY, -- Agent 主键，保证心情隔离
+    score INTEGER NOT NULL DEFAULT 80 CHECK (score BETWEEN 0 AND 100), -- 当前心情
+    FOREIGN KEY (agent_id) REFERENCES agent_bot_agent(id) ON DELETE CASCADE -- 回收心情
+);
+
+CREATE TABLE IF NOT EXISTS agent_bot_agent_mood_event (
+    agent_id BIGINT NOT NULL, -- 已评分互动所属 Agent
+    source_key CHAR(64) NOT NULL, -- 可信互动的匿名摘要
+    PRIMARY KEY (agent_id,source_key), -- 同一 Agent 的同一互动最多计分一次
+    FOREIGN KEY (agent_id) REFERENCES agent_bot_agent_mood(agent_id) ON DELETE CASCADE
+);
+
 -- 用途：为完整 0.6.2 业务库增加持续身份、任务、情节及审批审计；由显式升级清单执行。
 -- 顺序：现有任务恢复及调用分类迁移之后；数据影响仅新增表，不启用自主循环、不改身份或密钥。
 CREATE TABLE IF NOT EXISTS agent_bot_autonomy_profile (

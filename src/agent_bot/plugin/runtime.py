@@ -24,7 +24,7 @@ from agent_bot.memory_store import (
     MySqlRecentGroupContextStore,
 )
 from agent_bot.model_router import AgentContentModelRouter
-from agent_bot.models import ChatToolName
+from agent_bot.models import ChatContext, ChatToolName
 from agent_bot.runtime_fields import RESTART_REQUIRED_FIELDS
 from agent_bot.sent_messages import SentMessageStore
 from agent_bot.services.auto_speak_decision import AutoSpeakContextBuilder, AutoSpeakDecisionClient
@@ -182,6 +182,13 @@ def build_runtime_state(
     auto_speak_service: AutoSpeakService | None = None
     if config.chat_auto_speak_enabled and not config.chat_active_actions_paused:
         assert config.chat_auto_speak_bot_id is not None
+
+        async def current_agent_name(bot_id: str, group_id: str) -> str:
+            """按当前运行 Agent 生成自动发言上下文中的当前称呼。"""
+            return await ai_client.current_agent_name(ChatContext(
+                scene="group", botId=bot_id, groupId=group_id, senderId=bot_id,
+            ))
+
         decision_client: AutoSpeakDecisionClient
         if config.chat_auto_decision_enabled:
             decision_client = ai_client.automatic_decision
@@ -190,8 +197,6 @@ def build_runtime_state(
             decision_client = LlmAutoSpeakDecisionService(
                 ai_client.python_service, model=config.chat_auto_speak_decision_model,
                 prompt=config.chat_auto_speak_llm_prompt,
-                bot_id=config.chat_auto_speak_bot_id.get_secret_value(),
-                bot_name="、".join(sorted(config.nickname)),
             )
         else:
             assert config.chat_auto_speak_mcp_code is not None
@@ -207,6 +212,7 @@ def build_runtime_state(
             decision_client=decision_client,
             context_builder=AutoSpeakContextBuilder(),
             recent_context_store=group_recent_context_store,
+            agent_name_provider=current_agent_name,
             bot_provider=bot_provider,
             bot_id=config.chat_auto_speak_bot_id.get_secret_value(),
             group_ids=config.chat_auto_speak_groups,

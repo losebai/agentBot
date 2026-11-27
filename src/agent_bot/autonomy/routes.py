@@ -37,7 +37,6 @@ def install_autonomy_routes(router: APIRouter, runtime) -> None:
             )
             yield AutonomyService(
                 store, memories, agent_catalog=getattr(runtime, "agent_catalog", None),
-                knowledge_review_enabled=runtime.config.chat_auto_decision_knowledge_enabled,
             )
 
     @router.get("/autonomy/profiles")

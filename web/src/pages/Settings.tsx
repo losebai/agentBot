@@ -27,6 +27,7 @@ const categories = [
   { key: 'gpt_sovits', label: 'GPT-SoVITS', description: '固定参考音色、语言、语速、输出目录和请求限制。' },
 ] as const;
 type Category = typeof categories[number]['key'];
+const pluginCategoryKeys = new Set<Category>(['qq', 'games', 'comfy', 'stickers', 'gpt_sovits']);
 // null 仅表示显式清除可空密钥，空字符串仍是表单输入或静态密钥的保留操作。
 type DraftValue = string | boolean | null;
 const llmSettingNames = new Set([
@@ -99,6 +100,11 @@ function fieldCategory(field: SettingField): Category {
   return 'basic';
 }
 
+/** 完整机器人配置只保留平台字段，插件启停和插件字段由插件入口管理。 */
+function isPlatformSetting(field: SettingField): boolean {
+  return field.name !== 'app_enabled_plugins' && !pluginCategoryKeys.has(fieldCategory(field));
+}
+
 /** 结构值使用 JSON 编辑器，兼容旧接口对泛型类型的误判；密钥保留脱敏控件。 */
 function settingKind(field: SettingField): SettingField['kind'] {
   if (field.kind !== 'secret' && field.value !== null && typeof field.value === 'object') return 'json';
@@ -158,10 +164,10 @@ function patchValue(field: SettingField, value: DraftValue): JsonValue {
   return String(value);
 }
 
-/** 完整只读视图保留全部已存字段；编辑视图沿用原有草稿、权限和版本边界。 */
-export function Settings({ token, onPlugins, categoryKeys, embedded = false, title = '机器人配置', description, active = true, viewOnly = false }: {
+/** 完整机器人配置可编辑非插件字段，沿用现有草稿、字段权限和版本校验。 */
+export function Settings({ token, onPlugins, categoryKeys, embedded = false, title = '机器人配置', description, active = true, complete = false }: {
   token: string; onPlugins?: () => void; categoryKeys?: readonly Category[];
-  embedded?: boolean; title?: string; description?: string; active?: boolean; viewOnly?: boolean;
+  embedded?: boolean; title?: string; description?: string; active?: boolean; complete?: boolean;
 }) {
   const api = useMemo(() => new ApiClient(token), [token]);
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>();
@@ -171,18 +177,17 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState('');
-  const [category, setCategory] = useState<Category>(categoryKeys?.[0] || 'basic');
+  const [category, setCategory] = useState<Category>(categoryKeys?.[0] || (complete ? 'quick' : 'basic'));
   // 默认只展开最常用的模型、角色、提示词和接入配置，减少快速入口的首屏负担。
   const [quickOpenGroups, setQuickOpenGroups] = useState<string[]>(['identity', 'prompts', 'onebot']);
   const [pluginsRevision, setPluginsRevision] = useState(0);
   const { runningPlugins, pluginsError } = useRunningPlugins(token, pluginsRevision);
   const qqRunning = runningPlugins.has('qqbot');
   const gptSoVitsRunning = runningPlugins.has('gpt_sovits');
-  // 只读查看不依赖插件启停；编辑入口仍按运行状态限制资源管理能力。
   const visibleCategories = categories.filter(item => (!categoryKeys || categoryKeys.includes(item.key))
-    && (viewOnly || ((qqRunning || !['qq', 'games'].includes(item.key))
-    && (item.key !== 'stickers' || runningPlugins.has('stickers'))
-    && (item.key !== 'gpt_sovits' || gptSoVitsRunning))));
+    && (complete ? !pluginCategoryKeys.has(item.key) : (qqRunning || !['qq', 'games'].includes(item.key))
+      && (item.key !== 'stickers' || runningPlugins.has('stickers'))
+      && (item.key !== 'gpt_sovits' || gptSoVitsRunning)));
   const currentCategory = visibleCategories.some(item => item.key === category) ? category : visibleCategories[0]?.key;
   const [comfyTab, setComfyTab] = useState('connection');
   const [workflowBusy, setWorkflowBusy] = useState(false);
@@ -198,8 +203,11 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
   function inCurrentCategory(field: SettingField): boolean {
     return currentCategory === 'quick' ? quickSettingNames.has(field.name) : fieldCategory(field) === currentCategory;
   }
-  const showModels = !viewOnly && !!snapshot?.fields.some(field => modelSettingNames.has(field.name)
-    && inCurrentCategory(field) && visibleDecisionField(field.name, decisionBackend, unifiedDecision));
+  /** 使用中的模型仍可从目录选择；未启用的决策模型保留原始引用供编辑。 */
+  function usesModelPicker(field: SettingField): boolean {
+    return modelSettingNames.has(field.name) && visibleDecisionField(field.name, decisionBackend, unifiedDecision);
+  }
+  const showModels = !!snapshot?.fields.some(field => inCurrentCategory(field) && usesModelPicker(field));
   const models = useSettingsModels(token, showModels);
   const load = useCallback(async (refreshPlugins = true) => {
     if (refreshPlugins) setPluginsRevision(previous => previous + 1);
@@ -225,7 +233,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
   /** 动态草稿写入数据库，静态草稿带启动文件版本保存，等待用户手动重启。 */
   async function save() {
     // 仅提交实际编辑且允许修改的字段，不将完整快照中的陈旧静态值写回文件。
-    if (viewOnly || !snapshot || saving || workflowBusy || settingsRefreshing) return;
+    if (!snapshot || saving || workflowBusy || settingsRefreshing) return;
     setError(''); setSaved(false); setSaving(true);
     try {
       const values: Record<string, JsonValue> = {};
@@ -233,7 +241,8 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
       for (const field of snapshot.fields) {
         if ((!categoryKeys || categoryKeys.includes(fieldCategory(field))
           || (categoryKeys.includes('quick') && quickSettingNames.has(field.name)))
-          && !hiddenSettingNames.has(field.name) && !isReadOnly(field) && Object.hasOwn(draft, field.name)) {
+          && (complete ? isPlatformSetting(field) : !hiddenSettingNames.has(field.name))
+          && !isReadOnly(field) && Object.hasOwn(draft, field.name)) {
           values[field.name] = patchValue(field, draft[field.name]);
           if (field.scope === 'static') startupChanged = true;
         }
@@ -245,9 +254,9 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
     finally { setSaving(false); }
   }
 
-  // 完整查看保留后端公开的全部字段及未启用模式的已存值；秘密仍由后端脱敏。
-  const fields = snapshot?.fields.filter(field => (viewOnly || !hiddenSettingNames.has(field.name)) && inCurrentCategory(field)
-    && (viewOnly || (visibleDecisionField(field.name, decisionBackend, unifiedDecision)
+  // 完整编辑保留平台级字段及未启用模式的已存值；插件字段由独立插件页管理。
+  const fields = snapshot?.fields.filter(field => (complete ? isPlatformSetting(field) : !hiddenSettingNames.has(field.name)) && inCurrentCategory(field)
+    && (complete || (visibleDecisionField(field.name, decisionBackend, unifiedDecision)
       && visibleTriggerField(field.name, triggerMode)))
     && `${field.name} ${settingLabel(field)} ${field.description}`.toLowerCase().includes(filter.toLowerCase()))
     // 名称是群聊触发入口，在 QQ 分类中优先展示。
@@ -256,7 +265,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
   function renderField(field: SettingField) {
     const kind = settingKind(field);
     const value = Object.hasOwn(draft, field.name) ? draft[field.name] ?? '' : initialValue(field);
-    const readOnly = viewOnly || isReadOnly(field);
+    const readOnly = isReadOnly(field);
     // 静态密钥手动留空保留原值；显式清除按钮使用 null，避免两种操作混淆。
     const change = (next: DraftValue) => {
       if (!readOnly) setDraft(previous => {
@@ -266,8 +275,8 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         return updated;
       });
     };
-    // 完整查看与编辑表单可同时保留，标签不能关联到隐藏的另一份控件。
-    const id = `setting-${viewOnly ? 'view-' : ''}${field.name}`;
+    // 完整配置与分类表单可同时保留，标签不能关联到隐藏的另一份控件。
+    const id = `setting-${complete ? 'complete-' : ''}${field.name}`;
     // 后端按消息数裁到半容量，一轮仅按两条消息估算；实际还受字符与活动请求约束。
     const retainedHistoryMessages = field.name === 'chat_history_turns'
       ? Math.max(0, Math.floor(Number(value))) : 0;
@@ -290,7 +299,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
           <option value="off">关闭</option><option value="low">低频（1 小时）</option>
           <option value="medium">中频（30 分钟）</option><option value="high">高频（10 分钟）</option>
         </ChoiceSelect>
-          : !viewOnly && modelSettingNames.has(field.name) ? <SettingsModelSelect id={id} value={String(value)}
+          : usesModelPicker(field) ? <SettingsModelSelect id={id} value={String(value)}
           readOnly={readOnly} nullable={modelCanClear}
           directory={models} onChange={change} vision={field.name === 'chat_sticker_model'} />
           : field.name === 'nickname' ? <Input.TextArea id={id} disabled={readOnly}
@@ -347,10 +356,10 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_greeting_owner_id' && <small>填写接收私聊问候的主人 QQ 号；也可以只填写下方目标群。</small>}
         {field.name === 'chat_greeting_prompt' && <small>问候任务会把此提示词交给当前 Agent；系统仍会限制为一条简短问候，不暴露定时任务和内部配置。</small>}
         {field.name === 'chat_greeting_groups' && <small>每行填写一个 QQ 群号，最多 20 个；可与主人私聊同时启用，留空则不向群发送。</small>}
-        {!viewOnly && field.name === 'onebot_v11_access_token' && <small>{readOnly
+        {field.name === 'onebot_v11_access_token' && <small>{readOnly
           ? '当前字段由启动环境覆盖或缺少启动文件，请检查启动配置；与 NapCat Token 保持一致。'
           : '静态启动配置，可在这里保存；手动“服务→重启后端”后生效，请与 NapCat Token 保持一致。留空不修改。'}</small>}
-        {!viewOnly && field.scope === 'static' && readOnly && field.name !== 'onebot_v11_access_token' && <small>此字段由启动环境提供或缺少启动文件，请检查启动配置。</small>}
+        {field.scope === 'static' && readOnly && field.name !== 'onebot_v11_access_token' && <small>此字段由启动环境提供或缺少启动文件，请检查启动配置。</small>}
         {field.name === 'chat_session_secret' && <small>修改并重启后会使用新的会话与身份命名空间；旧历史和记忆数据保留，供应商与 MCP 密钥不受影响。留空不修改。</small>}
         {field.scope === 'static' && draft[field.name] === null && <small>已标记清除此密钥，保存后重启生效。</small>}
         {!readOnly && field.kind === 'secret' && field.nullable && field.secret_is_set && <Button size="small" type="text" danger onClick={() => change(field.scope === 'static' ? null : '')}>清除此密钥</Button>}
@@ -369,9 +378,9 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         <p>{description || '按用途调整配置，切换分类保留草稿，保存时统一提交所有修改。'}</p></div>}
       <div className="heading-actions"><Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading} disabled={saving || workflowBusy || settingsRefreshing}>
         {Object.keys(draft).length ? '放弃修改并重新加载' : '重新加载'}</Button>
-        {!viewOnly && <Button type="primary" icon={<SaveOutlined aria-hidden />} loading={saving} disabled={!Object.keys(draft).length || loading || workflowBusy || settingsRefreshing} onClick={() => void save()}>保存修改</Button>}</div>
+        <Button type="primary" icon={<SaveOutlined aria-hidden />} loading={saving} disabled={!Object.keys(draft).length || loading || workflowBusy || settingsRefreshing} onClick={() => void save()}>保存修改</Button></div>
     </div>
-    {viewOnly && <Alert message="当前为完整配置只读视图，显示平台保存值；密钥仅显示是否已设置。" type="info" showIcon className="notice" />}
+    {complete && <Alert message="管理员可修改并保存机器人通用配置；密钥不回显，填写新值即可更换。" type="info" showIcon className="notice" />}
     {error && <Alert message={error} type="error" showIcon className="notice" />}
     {pluginsError && <Alert message={'插件状态读取失败：' + pluginsError} type="error" showIcon className="notice" />}
     {saved && <Alert message="配置已保存；请查看应用版本与重启提示。" type="success" showIcon className="notice" />}
@@ -391,19 +400,19 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
           <h2>{categories.find(item => item.key === currentCategory)?.label}</h2>
           <p>{categories.find(item => item.key === currentCategory)?.description}</p>
         </div>}
-        {!viewOnly && currentCategory === 'comfy' && <Tabs activeKey={comfyTab} onChange={setComfyTab} items={[
+        {!complete && currentCategory === 'comfy' && <Tabs activeKey={comfyTab} onChange={setComfyTab} items={[
           { key: 'connection', label: '连接设置', disabled: workflowBusy || settingsRefreshing },
           { key: 'workflows', label: '工作流管理', disabled: loading || saving },
         ]} />}
-        {!viewOnly && currentCategory === 'comfy' && comfyTab === 'workflows'
+        {!complete && currentCategory === 'comfy' && comfyTab === 'workflows'
           // 离开插件页取消工作流读取，连接表单仍挂载以保留未保存草稿。
           ? active && <ComfyWorkflows token={token} disabled={loading || saving || settingsRefreshing}
             onSettingsChanged={workflowSettingsChanged} onBusyChange={setWorkflowBusy} />
           : <>
     {currentCategory === 'basic' && onPlugins && <Button type="link" onClick={onPlugins}>管理内置插件</Button>}
-    {!viewOnly && qqRunning && (categoryKeys ? categoryKeys.includes('qq') && currentCategory === 'qq'
+    {qqRunning && (categoryKeys ? categoryKeys.includes('qq') && currentCategory === 'qq'
       : currentCategory === 'basic') && <QueueMaintenance token={token} />}
-    {!viewOnly && fields.some(field => field.scope === 'static' && field.restart_required) && <Alert message="标记为“重启生效”的启动配置保存后需手动“服务→重启后端”；其他可热刷新的启动配置会在保存后生效。环境变量覆盖或缺少启动文件的字段只读。" type="info" showIcon className="notice" />}
+    {fields.some(field => field.scope === 'static' && field.restart_required) && <Alert message="标记为“重启生效”的启动配置保存后需手动“服务→重启后端”；其他可热刷新的启动配置会在保存后生效。环境变量覆盖或缺少启动文件的字段只读。" type="info" showIcon className="notice" />}
     {currentCategory === 'reply' && fields.some(field => field.name === 'chat_multi_reply_enabled') && <Alert
       message="自动多条回复开启后，由模型按语义决定消息边界，短回答可只发送一条；最多条数、发送间隔和分条提示词可在下方调整。"
       type="info" showIcon className="notice" />}

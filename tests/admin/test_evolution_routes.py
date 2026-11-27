@@ -14,6 +14,22 @@ EVOLUTION_SQL = (read_sql_file(Path('sql/sqlite/v0.6.0.sql#agent-evolution'))
                  + read_sql_file(Path('sql/sqlite/v0.6.0.sql#evolution-independent')))
 
 
+async def test_person_state_requires_auth_and_checks_agent(agent_api, agent_database, agent_params):  # noqa: F811
+    """具名 Agent 必须存在才返回默认心情，未选择时仍可独立读取档案。"""
+    api, _, runtime = agent_api
+    agent_database.connection.executescript(
+        read_sql_file(Path('sql/sqlite/v0.7.1.2.sql#person-profile-mood-v1')),
+    )
+    runtime.agent_service.evolution = EvolutionService(
+        EvolutionStore(agent_params, connect=agent_database.connect), secret='offline',
+    )
+    path = '/api/v1/evolution/person-state'
+    assert (await api.get(path)).status_code == 401
+    response = await api.get(path, headers=HEADERS)
+    assert response.json() == {'profile': None, 'mood': None}
+    assert (await api.get(f'{path}?agent_id=999', headers=HEADERS)).status_code == 404
+
+
 async def test_learning_status_is_authenticated_paginated_and_independent_of_habit_profiles(
     agent_api, agent_database, agent_params,  # noqa: F811
 ):

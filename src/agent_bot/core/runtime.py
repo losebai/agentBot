@@ -15,6 +15,7 @@ from agent_bot.agent.tools.host import HostTools
 from agent_bot.agent.tools.media import AdminMediaTools
 from agent_bot.agent.tools.runtime import ToolRuntime
 from agent_bot.ai.automatic_decision import AutomaticDecisionService
+from agent_bot.ai.call_records import CallRecordStore
 from agent_bot.ai.catalog import AiCatalog
 from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.providers.langchain import LangChainProvider
@@ -102,8 +103,7 @@ def build_core_state(
     job_store = JobStore(database, connect=database_pool.connect)
     python_service = AiService(
         catalog,
-        AiSessionStore(database, connect=database_pool.connect,
-                       knowledge_review_enabled=config.chat_auto_decision_knowledge_enabled),
+        AiSessionStore(database, connect=database_pool.connect),
         CredentialResolver(),
         {
             "openai-responses": LangChainProvider(
@@ -145,7 +145,6 @@ def build_core_state(
             database,
             connect=database_pool.connect,
             media_store=media_resources.store if media_resources else None,
-            knowledge_review_enabled=config.chat_auto_decision_knowledge_enabled,
         ),
         CredentialResolver(),
         {
@@ -187,10 +186,10 @@ def build_core_state(
         maximum_tool_calls=config.chat_agent_max_steps,
         maximum_context_chars=config.chat_llm_context_max_chars,
         evolution=EvolutionService(
-            EvolutionStore(database, connect=database_pool.connect,
-                           knowledge_review_enabled=config.chat_auto_decision_knowledge_enabled),
+            EvolutionStore(database, connect=database_pool.connect),
             secret=config.chat_session_secret.get_secret_value(),
             memories=memories if config.chat_tagged_memory_enabled else None,
+            superusers=frozenset(config.superusers),
             automatic_decision=AutomaticDecisionService(evolution_ai, config),
         ),
     )
@@ -204,6 +203,7 @@ def build_core_state(
         memory_context = MemoryContext(
             MemoryBufferStore(database),
             python_service, model=config.chat_auto_decision_model,
+            records=CallRecordStore(database, connect=database_pool.connect),
             timeout_seconds=config.chat_auto_decision_timeout_seconds,
             secret=config.chat_session_secret.get_secret_value(),
             promotion_policy=config.chat_memory_buffer_promotion,

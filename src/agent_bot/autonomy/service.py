@@ -43,14 +43,12 @@ class AutonomyService:
     """每轮最多一个步骤，外部调用在事务外完成；步骤间重新读取策略与当前任务。"""
 
     def __init__(self, store: AutonomyStore, memories, ai=None, *, read_resource=None,
-                 agent_catalog=None, agent_executor=None, automatic_decision=None,
-                 knowledge_review_enabled=False):
-        """生成模型与动作决策分开注入；知识判断独立授权且只处理已发生的结果。"""
+                 agent_catalog=None, agent_executor=None, automatic_decision=None):
+        """生成模型与动作决策分开注入。"""
         self.store, self.memories, self.ai = store, memories, ai
         self.read_resource, self.agent_catalog = read_resource, agent_catalog
         self.agent_executor = agent_executor
         self.automatic_decision = automatic_decision
-        self.knowledge_review_enabled = knowledge_review_enabled
 
     async def _allows(self, action, *, context: str, session_id: str) -> bool:
         """兼容未启用统一决策的旧部署；已装配的决策失败直接中止本次动作。"""
@@ -228,8 +226,7 @@ class AutonomyService:
         preferences = await finish_database_write(
             lambda: self.memories.evolution_preferences(memory_identity(profile['owner'])))
         evolution = EvolutionStore(self.store.params, connect=self.store.connect,
-                                   clock=self.store.clock,
-                                   knowledge_review_enabled=self.knowledge_review_enabled)
+                                   clock=self.store.clock)
         if auto_advance and not (await evolution.profiles(None, limit=1))['config']['enabled']:
             await self.store.record_evolution_check(id, {'status': 'scope_paused'})
             return evolution, None, preferences

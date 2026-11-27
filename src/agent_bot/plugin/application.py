@@ -312,18 +312,38 @@ _reply_gateway = OneBotReplyGateway(lambda: plugin_config, recorder=_outgoing_re
 _runtime_state = _build_runtime_state(plugin_config) if _context is None else None
 if _runtime_state is not None:
     _publish_runtime_state(_runtime_state)
+
+
+async def _current_agent_name_for_group(bot_id: str, group_id: str) -> str:
+    """按当前运行 Agent 读取群聊上下文所用名称。"""
+
+    name = await chat_service.client.current_agent_name(ChatContext(
+        scene="group", botId=bot_id, groupId=group_id, senderId=bot_id,
+    ))
+    normalized = _event_context.normalize_context_name(name)
+    if normalized is None:
+        raise ValueError("current Agent name is invalid")
+    return normalized
+
+
 _event_context = EventContextService(
     config_provider=lambda: plugin_config,
     access_policy_provider=lambda: access_policy,
     session_secret_provider=lambda: _session_secret,
     group_member_store_provider=lambda: _group_member_store,
     recent_context_store_provider=lambda: group_recent_context_store,
+    agent_name_provider=lambda bot_id, group_id: _current_agent_name_for_group(
+        bot_id, group_id,
+    ),
 )
 _group_auto_speak_trigger = GroupAutoSpeakTrigger(
     service_provider=lambda: auto_speak_service,
     recent_context_store_provider=lambda: group_recent_context_store,
     record_recent_group_text=lambda bot, event: (
         _event_context.record_recent_group_text(bot, event)
+    ),
+    agent_name_provider=lambda bot_id, group_id: _current_agent_name_for_group(
+        bot_id, group_id,
     ),
     chat_context_provider=lambda bot, event: _chat_context(bot, event),
     no_reply_recorder=lambda bot, event, reason: _conversation_handler.record_no_reply(

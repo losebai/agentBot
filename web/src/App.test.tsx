@@ -2,13 +2,13 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { expect, it, vi } from 'vitest';
 import { App } from './App';
 
-it('管理员保留配置编辑并可查看完整的停用插件配置', async () => {
-  // 同一管理员入口提供完整查看，切换查看不会提交原表单。
-  const fetcher = vi.fn(async url => {
+it('管理员无需切换平台表单即可修改并保存平台配置', async () => {
+  // 单实例直接进入完整平台表单，不依赖插件正在运行。
+  const fetcher = vi.fn(async (url, _options?: RequestInit) => {
     if (String(url).endsWith('/auth')) return Response.json({ password_required: false });
     if (String(url).endsWith('/settings')) return Response.json({
       database_revision: 1, applied_revision: 1, restart_required_fields: [], startup_revision: null,
-      fields: [{ name: 'nickname', description: '机器人名称', kind: 'json', value: ['桃桃'],
+      fields: [{ name: 'chat_llm_temperature', description: '温度', kind: 'number', value: 0.7,
         nullable: false, secret_is_set: false, restart_required: false }],
     });
     return managementResponse(String(url));
@@ -16,14 +16,20 @@ it('管理员保留配置编辑并可查看完整的停用插件配置', async (
   vi.stubGlobal('fetch', fetcher);
   render(<App />);
   fireEvent.click(getVisibleButton('机器人配置', await screen.findByLabelText('主导航')));
-  expect(screen.getByText('配置编辑', { selector: '[role="tab"]' })).toHaveAttribute('aria-selected', 'true');
-  fireEvent.click(screen.getByText('完整配置', { selector: '[role="tab"]' }));
-  const tab = screen.getByText('完整配置', { selector: '[role="tab"]' });
-  const panel = document.getElementById(tab.getAttribute('aria-controls')!)!;
-  fireEvent.click(within(panel).getByText('QQ', { selector: 'button' }));
-  expect(await within(panel).findByLabelText('机器人名称')).toHaveValue('桃桃');
-  expect(within(panel).getByLabelText('机器人名称')).toBeDisabled();
-  expect(within(panel).queryByText('保存修改')).not.toBeInTheDocument();
+  const panel = screen.getByRole('heading', { name: '机器人配置' }).closest<HTMLElement>('.page-content')!;
+  expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+  fireEvent.click(within(panel).getByText('LLM设置', { selector: 'button' }));
+  expect(await within(panel).findByLabelText('温度')).toHaveValue(0.7);
+  expect(within(panel).getByLabelText('温度')).toBeEnabled();
+  fireEvent.change(within(panel).getByLabelText('温度'), { target: { value: '0.8' } });
+  fireEvent.click(within(panel).getByRole('button', { name: '保存修改' }));
+  await within(panel).findByText('配置已保存；请查看应用版本与重启提示。');
+  const writes = fetcher.mock.calls.filter(([, options]) => options?.method === 'PATCH');
+  expect(writes).toHaveLength(1);
+  expect(writes[0][0]).toBe('/api/v1/settings');
+  expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
+    expected_revision: 1, values: { chat_llm_temperature: 0.8 },
+  });
 });
 
 /** 以具体按钮文本定位并验证真实可见性，避免对整页所有按钮重复计算样式。 */
@@ -95,10 +101,15 @@ it.each(['侧边菜单', '插件中心'])('%s 可以进入真实表情包配置�
   expect(fetcher.mock.calls.every(([, options]) => options?.method !== 'PATCH')).toBe(true);
 });
 
-it('主导航可进入标签与知识库，离开后不保留详情页', async () => {
+it('主导航从记忆中心管理知识条目，离开后卸载栏目', async () => {
   vi.stubGlobal('fetch', vi.fn(async url => {
     const path = String(url);
     if (path.endsWith('/auth')) return Response.json({password_required: false});
+    if (path.includes('/memory-buffer/topics?')) return Response.json({items: [], total: 0, next_cursor: null});
+    if (path.endsWith('/status')) return Response.json({
+      ...await managementResponse(path).json(),
+      memory_statistics: {memory_count: 0, recall_count: 0, recall_hit_count: 0, recall_rate: null},
+    });
     if (path.includes('knowledge-tags')) return Response.json([]);
     if (path.includes('/knowledge/count')) return Response.json({total: 0});
     if (path.includes('/knowledge?')) return Response.json({items: [], next_cursor: null});
@@ -106,7 +117,10 @@ it('主导航可进入标签与知识库，离开后不保留详情页', async (
   }));
   render(<App />);
   const nav = await screen.findByRole('navigation');
-  fireEvent.click(getVisibleButton('标签与知识库', nav));
+  expect(within(nav).queryByRole('button', {name: '标签与知识库'})).not.toBeInTheDocument();
+  fireEvent.click(getVisibleButton('记忆中心', nav));
+  expect(await screen.findByText('有效长期记忆')).toBeVisible();
+  fireEvent.click(screen.getByRole('tab', {name: '知识条目'}));
   expect(await screen.findByText('新增知识', { selector: 'button > span' })).toBeVisible();
   fireEvent.click(getVisibleButton('运行概览', nav));
   expect(screen.queryByText('新增知识', { selector: 'button > span' })).not.toBeInTheDocument();
@@ -132,6 +146,7 @@ it('机器人配置默认打开快速设置，并提供与 LLM 同级的记忆�
     '快速设置', '自动决策', '基础设置', 'LLM设置', '记忆设置', '自动回复设置',
   ]);
   expect(within(categories).getByRole('button', { name: '快速设置' })).toHaveAttribute('aria-current', 'page');
+  fireEvent.click(await screen.findByText('常用开关'));
   expect(await screen.findByLabelText('会话记忆')).toBeVisible();
   fireEvent.click(within(categories).getByRole('button', { name: '记忆设置' }));
   expect(await screen.findByLabelText('会话记忆')).toBeVisible();
@@ -216,6 +231,9 @@ it('手机底栏只显示一级入口，角色和其他页面从左侧子菜单�
   const moreDrawer = await screen.findByRole('dialog', { name: '更多功能' });
   await waitFor(() => expect(within(moreDrawer).getByRole('button', { name: '机器人配置' })).toBeInTheDocument());
   expect(within(moreDrawer).queryByRole('button', { name: '自我演进' })).not.toBeInTheDocument();
+  expect(within(moreDrawer).queryByRole('button', { name: '标签与知识库' })).not.toBeInTheDocument();
+  fireEvent.click(within(moreDrawer).getByRole('button', { name: '记忆中心' }));
+  expect(screen.getByRole('heading', { name: '记忆中心' })).toBeVisible();
 });
 
 it('查询登录模式失败时显示错误，不能误进入系统', async () => {

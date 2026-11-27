@@ -13,6 +13,7 @@ import pytest
 from agent_bot import __version__
 from agent_bot.database_upgrade import (
     MIGRATIONS,
+    PERSON_STATE_TABLES,
     Migration,
     UpgradeError,
     _expected,
@@ -20,7 +21,7 @@ from agent_bot.database_upgrade import (
     upgrade_database,
 )
 from agent_bot.settings import DatabaseParams
-from agent_bot.sql_scripts import read_sql_file
+from agent_bot.sql_scripts import read_sql_file, split_sql
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -156,27 +157,45 @@ def query(params, statement):
         return connection.execute(statement).fetchall()
 
 
-def test_patch_release_preserves_completed_071_database(tmp_path):
-    """四段修订版只推进总版本，保留已完成库的结构、迁移凭证和业务数据。"""
+@pytest.mark.parametrize('previous_version', ['0.7.1.1', '0.7.1.2'])
+def test_patch_release_preserves_completed_071_database(tmp_path, previous_version):
+    """新旧补丁构建均能补人物状态表，同时保留原结构、迁移凭证和数据。"""
     params = DatabaseParams(backend="sqlite", sqlite_path=str(tmp_path / "patch.sqlite3"))
     with closing(sqlite3.connect(params.sqlite_path)) as connection, connection:
         connection.executescript(resource("agent_bot_init.sqlite.sql"))
+        for table in ('agent_bot_agent_mood_event', 'agent_bot_agent_mood',
+                      'agent_bot_person_profile'):
+            connection.execute(f'DROP TABLE {table}')
         connection.execute(
             "INSERT INTO chat_memory_buffer(scope_id,buffer_type,title,created_at,expires_at) "
             "VALUES('release-check','topic','保留原话题','2026-11-25','2026-11-26')"
         )
-    upgrade_database(params, target_version="0.7.1", read_resource=resource)
+    prior = tuple(item for item in MIGRATIONS if item.name != 'person-profile-mood-v1')
+    upgrade_database(params, target_version=previous_version, migrations=prior,
+                     read_resource=resource)
+    tables = ','.join(f"'{table}'" for table in sorted(PERSON_STATE_TABLES))
     statements = (
-        "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name",
-        "SELECT * FROM agent_bot_schema_migration ORDER BY migration_id",
+        f"SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name NOT IN ({tables}) "
+        "ORDER BY type,name",
+        "SELECT * FROM agent_bot_schema_migration WHERE migration_id<>'person-profile-mood-v1' "
+        "ORDER BY migration_id",
         "SELECT * FROM chat_memory_buffer ORDER BY id",
     )
     before = [query(params, statement) for statement in statements]
     result = upgrade_database(params, read_resource=resource)
     assert (result.previous_version, result.current_version, result.applied) == (
-        "0.7.1", "0.7.1.1", (),
+        previous_version, "0.7.1.2", ('person-profile-mood-v1',),
     )
-    assert query(params, "SELECT version FROM agent_bot_schema_version") == [("0.7.1.1",)]
+    with closing(sqlite3.connect(':memory:')) as fresh:
+        fresh.executescript(resource('agent_bot_init.sqlite.sql'))
+        structure = f"SELECT sql FROM sqlite_master WHERE type='table' AND name IN ({tables}) " \
+                    "ORDER BY name"
+        upgraded_sql = '\n'.join(f'{sql};' for (sql,) in query(params, structure))
+        fresh_sql = '\n'.join(f'{sql};' for (sql,) in fresh.execute(structure))
+        assert [statement.split() for statement in split_sql(upgraded_sql)] == [
+            statement.split() for statement in split_sql(fresh_sql)
+        ]
+    assert query(params, "SELECT version FROM agent_bot_schema_version") == [("0.7.1.2",)]
     assert [query(params, statement) for statement in statements] == before
     assert upgrade_database(params, read_resource=resource).applied == ()
     assert [query(params, statement) for statement in statements] == before
@@ -465,7 +484,8 @@ def test_autonomy_upgrade_from_released_version_matches_fresh_schema(legacy_data
     assert result.applied == ('persistent-agent-v1', 'agent-portrait-v1',
                               'job-agent-execution-v1', 'call-record-read-indexes-v1',
                               'job-recurring-v1', 'knowledge-review-index-v1',
-                              'mcp-usage-prompt-v1', 'agent-media-models-v1', 'memory-buffer-v1')
+                              'mcp-usage-prompt-v1', 'agent-media-models-v1', 'memory-buffer-v1',
+                              'person-profile-mood-v1')
     with sqlite3.connect(legacy_database.sqlite_path) as upgraded, sqlite3.connect(
         tmp_path / 'fresh-autonomy.db'
     ) as fresh:
@@ -622,7 +642,7 @@ def test_memory_buffer_upgrade_preserves_data_and_matches_fresh_schema(
 
     result = upgrade_database(params, read_resource=resource)
     assert result.previous_version == previous_version
-    assert result.current_version == __version__ == "0.7.1.1"
+    assert result.current_version == __version__ == "0.7.1.2"
     assert "memory-buffer-v1" in result.applied
     if previous_version == __version__:
         assert result.applied == ("memory-buffer-v1",)

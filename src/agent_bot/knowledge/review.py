@@ -1,4 +1,4 @@
-"""后台仅判断调用或演变的知识价值；使用既有调用JSON保存进度，不控制原动作。"""
+"""审核由记忆漏斗送入的达标群聊话题，复用调用归档保存结果。"""
 
 import asyncio
 import json
@@ -95,51 +95,6 @@ class KnowledgeReviewStore(AiDatabase):
             })
         await self.run(write, write=True)
 
-    async def release_reply(self, session_id: str, request_id: str) -> None:
-        """不适合统一回复决策的 QQ 调用交还原后台审核，不遗留等待状态。"""
-        def write(connection):
-            """仅解除本轮来源的等待标记，不改动已领取或已完成的判断。"""
-            rows = query(connection,
-                'SELECT id,data FROM agent_bot_call_record WHERE knowledge_review_status=%s '
-                'AND session_Id=%s AND request_id=%s FOR UPDATE',
-                ('reply_pending', session_id, request_id))
-            for row in rows:
-                data = json_value(row['data'])
-                data['knowledge_review'] = {'status': 'pending'}
-                self._save(connection, row['id'], data)
-        await self.run(write, write=True)
-
-    async def claim_reply(self, session_id: str, request_id: str, timeout: float) -> dict | None:
-        """同轮 QQ 回复只审一次主调用；其他同轮调用不再额外请求模型。"""
-        def write(connection):
-            """锁定当前会话与请求的待处理来源，优先选取汇总 Agent 输出。"""
-            rows = query(connection,
-                'SELECT id,type,status,content,replay_context,data FROM agent_bot_call_record '
-                'WHERE knowledge_review_status=%s AND session_Id=%s AND request_id=%s '
-                'ORDER BY id FOR UPDATE', ('reply_pending', session_id, request_id))
-            if not rows:
-                return None
-            primary = next((row for row in rows if row['type'] == 'agent'), rows[-1])
-            token = uuid.uuid4().hex
-            for row in rows:
-                data = json_value(row['data'])
-                review = data['knowledge_review']
-                if row['id'] != primary['id']:
-                    review.update(status='rejected', reason='同轮回复由主调用统一审查')
-                else:
-                    review.update(status='reviewing', token=token,
-                        expires_at=(datetime.now(timezone.utc) +
-                                    timedelta(seconds=timeout + 10)).isoformat())
-                self._save(connection, row['id'], data)
-            full = json_value(primary['data']).get('full_fields', {})
-            return {'id': primary['id'], 'token': token,
-                    'status': primary['status'],
-                    'input': sanitize_context(
-                        full.get('content', primary['content']) or '')[:12000],
-                    'output': sanitize_context(full.get('replay_context',
-                                                       primary['replay_context']) or '')[:12000]}
-        return await self.run(write, write=True)
-
     async def records(self, *, page: int = 1, limit: int = 10) -> dict:
         """只分页展示已成功收录的来源，计数使用同一条件且不读取私人正文。"""
         page_limit(limit)
@@ -173,52 +128,29 @@ class KnowledgeReviewStore(AiDatabase):
                            (json.dumps(data, ensure_ascii=False), id))
 
     async def claim(self, timeout: float) -> dict | None:
-        """多宿主不能重复领取；过期在途判断标记失败，不自动再次消费模型。"""
+        """只领取记忆漏斗的来源；旧待审对话或人格证据不能进入模型。"""
         def write(connection):
             """先走两个状态索引端点，再只锁候选主键；模型请求在释放事务后进行。"""
-            entry_expression = (
-                "JSON_UNQUOTE(JSON_EXTRACT(data,'$.entry'))"
-                if self.params.backend == "mysql" else
-                "json_extract(data,'$.entry')"
-            )
-            eligible = f"COALESCE({entry_expression}, '') <> 'admin'"
             candidate = query(connection,
                 'SELECT MIN(id) AS id FROM ('
                 'SELECT MIN(id) AS id FROM agent_bot_call_record '
-                f'WHERE knowledge_review_status=%s AND {eligible} UNION ALL '
+                'WHERE knowledge_review_status=%s AND source=%s UNION ALL '
                 'SELECT MIN(id) AS id FROM agent_bot_call_record '
-                f'WHERE knowledge_review_status=%s AND {eligible}) AS candidates',
-                ('pending', 'reviewing'), one=True)
+                'WHERE knowledge_review_status=%s AND source=%s) AS candidates',
+                ('pending', _TOPIC_SOURCE,
+                 'reviewing', _TOPIC_SOURCE), one=True)
             if candidate['id'] is None:
-                # 崩溃后尚未被回复侧领取的来源，在期限届满后由后台继续审查。
-                expires_expression = (
-                    "JSON_UNQUOTE(JSON_EXTRACT(data,'$.knowledge_review.expires_at'))"
-                    if self.params.backend == 'mysql' else
-                    "json_extract(data,'$.knowledge_review.expires_at')"
-                )
-                candidate = query(connection,
-                    'SELECT MIN(id) AS id FROM agent_bot_call_record '
-                    f'WHERE knowledge_review_status=%s AND {eligible} '
-                    f'AND {expires_expression}<=%s',
-                    ('reply_pending', datetime.now(timezone.utc).isoformat()), one=True)
-                if candidate['id'] is None:
-                    return None
+                return None
             row = query(connection,
-                'SELECT id,type,source,status,content,replay_context,data,knowledge_review_status '
-                'FROM agent_bot_call_record WHERE id=%s FOR UPDATE',
-                (candidate['id'],), one=True)
-            # 候选查询不持锁；其他宿主可能已完成领取或收尾，锁内必须重新核对状态。
-            if (row is None or row['knowledge_review_status'] not in (
-                    'pending', 'reviewing', 'reply_pending')
-                    or json_value(row['data']).get('entry') == 'admin'):
+                'SELECT id,source,status,content,data,knowledge_review_status '
+                'FROM agent_bot_call_record WHERE id=%s AND source=%s FOR UPDATE',
+                (candidate['id'], _TOPIC_SOURCE), one=True)
+            # 候选查询不持锁，锁内排除已经完成处理的记录。
+            if row is None or row['knowledge_review_status'] not in ('pending', 'reviewing'):
                 return None
             data = json_value(row['data'])
             review = data['knowledge_review']
             now = datetime.now(timezone.utc)
-            if review['status'] == 'reply_pending':
-                if datetime.fromisoformat(review['expires_at']) > now:
-                    return None
-                review.pop('expires_at', None)
             if review['status'] == 'reviewing':
                 if datetime.fromisoformat(review['expires_at']) <= now:
                     review.update(status='failed', error_code='KNOWLEDGE_REVIEW_INTERRUPTED')
@@ -227,11 +159,8 @@ class KnowledgeReviewStore(AiDatabase):
             review.update(status='reviewing', token=uuid.uuid4().hex,
                           expires_at=(now + timedelta(seconds=timeout + 10)).isoformat())
             self._save(connection, row['id'], data)
-            full = data.get('full_fields', {})
             return {**row, 'token': review['token'],
-                    'input': sanitize_context(full.get('content', row['content']) or '')[:12000],
-                    'output': sanitize_context(full.get('replay_context',
-                                                       row['replay_context']) or '')[:12000]}
+                    'input': sanitize_context(row['content'])}
         return await self.run(write, write=True)
 
     async def finish(self, claim: dict, *, admission: Admission | None = None,
@@ -245,7 +174,10 @@ class KnowledgeReviewStore(AiDatabase):
                 "'chat_active_actions_paused') FOR UPDATE")
             values = {item['config_key']: json_value(item['config_value']) for item in flags}
             row = query(connection, 'SELECT data FROM agent_bot_call_record WHERE id=%s '
-                        'FOR UPDATE', (claim['id'],), one=True)
+                        'AND source=%s FOR UPDATE',
+                        (claim['id'], _TOPIC_SOURCE), one=True)
+            if row is None:
+                raise AiError('KNOWLEDGE_REVIEW_CONFLICT', status_code=409)
             data = json_value(row['data'])
             review = data['knowledge_review']
             if review.get('token') != claim['token'] or review['status'] != 'reviewing':
@@ -290,10 +222,8 @@ async def review_once(
     if claim is None:
         return False
     admission = None
-    topic = claim.get('source') == _TOPIC_SOURCE
-    originals = json.loads(claim['input']) if topic else (claim['input'], claim['output'])
-    payload = {'source_record_id': claim['id'], 'status': claim['status'],
-               'input': originals if topic else claim['input'], 'output': claim['output']}
+    originals = json.loads(claim['input'])
+    payload = {'source_record_id': claim['id'], 'input': originals}
     prompt = json.dumps(payload, ensure_ascii=False)
 
     def validate(content: str) -> None:
@@ -331,7 +261,7 @@ async def review_once(
         logger.warning('知识判断失败：source=%s code=%s', claim['id'], code)
         return True
     knowledge_id = await store.finish(claim, admission=admission)
-    if topic and knowledge_id is not None and enhancement is not None:
+    if knowledge_id is not None and enhancement is not None:
         assert admission.knowledge is not None
         await enhancement.index(knowledge_id, admission.knowledge, None)
     return True

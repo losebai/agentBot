@@ -83,6 +83,7 @@ def mysql_factory(
         parser.executescript(resource("sqlite/v0.6.2.sql#job-recovery"))
         parser.executescript(resource("sqlite/v0.6.3.sql#persistent-agent"))
         parser.executescript(resource("sqlite/v0.6.3.sql#agent-portrait"))
+        parser.executescript(resource("sqlite/v0.7.1.2.sql#person-profile-mood-v1"))
         for statement in split_sql(resource('sqlite/v0.6.0.sql#evolution-independent')):
             if statement.startswith('CREATE'):
                 parser.execute(statement)

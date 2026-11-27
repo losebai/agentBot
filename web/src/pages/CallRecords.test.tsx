@@ -25,22 +25,6 @@ it('原调用详情单独展示知识判断结果和知识编号', async () => {
     '知识收录判断：已收录 · 知识 #42 · 包含可复用知识')).toBeVisible());
 });
 
-it('模型准备失败时列表和详情不展示内部 model:60 引用', async () => {
-  const failed = { ...record, status: 'failed', model: 'model:60',
-    request_context: { model: 'model:60' }, data: { configured_model: 'model:60' } };
-  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
-    ? { total: 1 } : String(url).includes('?')
-      ? { items: [failed], next_cursor: null } : failed)));
-  render(<CallRecords token="offline" />);
-  const button = await screen.findByRole('button', { name: '查看详情' });
-  expect(within(button.closest('tr')!).getByText('所选模型')).toBeVisible();
-  fireEvent.click(button);
-  const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
-  fireEvent.click(dialog.getByText('请求上下文'));
-  await waitFor(() => expect(dialog.getByText(/所选模型/)).toBeVisible());
-  expect(dialog.queryByText(/model:60/)).not.toBeInTheDocument();
-});
-
 it.each(['conversation', 'system'] as const)('%s 列表和详情显示 Token 用量，缓存率按已上报的输入计算', async category => {
   vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
     ? { total: 1 } : String(url).includes('?') ? { items: [record], next_cursor: null } : record)));
@@ -59,6 +43,7 @@ it.each(['conversation', 'system'] as const)('%s 列表和详情显示 Token 用
   expect(dialog.getByText('输入').parentElement).toHaveTextContent('1,000');
   expect(dialog.getByText('缓存命中率').parentElement).toHaveTextContent('60.0%');
   expect(dialog.getByText(/缓存统计覆盖的输入/)).toHaveTextContent('500');
+  if (category === 'conversation') expect(dialog.queryByText('执行轨迹')).not.toBeInTheDocument();
 });
 
 it('明确零命中显示 0，未上报用量显示未知', async () => {
@@ -167,20 +152,49 @@ it('筛选重置页码和缓存，旧筛选迟到的计数不能覆盖当前总�
   expect(next).toBeDisabled();
 });
 
-it('统一自动决策详情显示业务动作及模型依据', async () => {
-  const detail = { ...record, data: { call_origin: 'automatic_decision', decision_action: 'learn_experience' },
-    system_kind: 'command', replay_context: '{"allow":false,"reason":"没有可验证的经验来源"}' };
+/** 失败的语境模型仍保留来源、真实模型和错误码，配置引用仅留在诊断 JSON。 */
+it('系统调用列表和失败详情显示语境来源与实际模型', async () => {
+  const detail = { ...record, status: 'failed', model: 'fast/model-v2',
+    call_origin: 'automatic_decision', decision_action: 'memory_context', system_kind: 'command',
+    request_context: {model: 'model:60', messages: [
+      {role: 'system', content: '已归档的分类规则'},
+      {role: 'assistant', content: '已归档的历史回复'},
+      {role: 'user', content: record.content},
+    ]}, data: {error_code: 'AI_TIMEOUT'} };
   vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
     ? { total: 1 } : String(url).includes('?') ? { items: [detail], next_cursor: null } : detail)));
   render(<CallRecords token="offline" category="system" />);
-  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const button = await screen.findByRole('button', { name: '查看详情' });
+  const row = within(button.closest('tr')!);
+  expect(screen.getByRole('columnheader', {name: '来源'})).toBeVisible();
+  expect(row.getByText('统一自动决策 · QQ 语境分类')).toBeVisible();
+  expect(row.getByText('fast/model-v2')).toBeVisible();
+  fireEvent.click(button);
   const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
-  await waitFor(() => expect(dialog.getByText('调用来源：统一自动决策 · 吸取教训')).toBeVisible());
-  expect(dialog.getByText(/没有可验证的经验来源/)).toBeVisible();
+  await waitFor(() => expect(dialog.getByText('调用来源：统一自动决策 · QQ 语境分类')).toBeVisible());
+  expect(dialog.getByText('模型：fast/model-v2 · 测试供应商')).toBeVisible();
+  expect(dialog.getByText('原调用失败：AI_TIMEOUT')).toBeVisible();
+  const summary = dialog.getByText('执行轨迹');
+  const details = summary.closest('details')!;
+  const trace = within(details);
+  expect(details).not.toHaveAttribute('open');
+  fireEvent.click(summary);
+  expect(Array.from(details.querySelectorAll('li > details > summary'), item => item.textContent))
+    .toEqual(['系统提示词', '助手消息']);
+  expect(trace.getByText('已归档的分类规则')).not.toBeVisible();
+  fireEvent.click(trace.getByText('系统提示词'));
+  expect(trace.getByText('已归档的分类规则')).toBeVisible();
+  expect(trace.getByText('调用结果：失败 · 20 ms · AI_TIMEOUT')).toBeVisible();
+  expect(trace.queryByText(record.content)).not.toBeInTheDocument();
+  expect(trace.queryByText(record.replay_context)).not.toBeInTheDocument();
+  fireEvent.click(dialog.getByText('请求上下文'));
+  expect(dialog.getByText(/model:60/)).toBeVisible();
+  expect(dialog.queryByText(/所选模型/)).not.toBeInTheDocument();
 });
 
 it('同次调用详情保留原始失败和独立失败说明，不把说明成功显示为任务成功', async () => {
   const explanation = { ...record, id: 2, request_id: 'request-failure',
+    system_kind: 'command',
     replay_context: '这次模型返回格式错误，原请求没有完成。',
     request_context: { messages: [{ role: 'user', content: '原始用户问题' }] },
     data: { call_origin: 'failure_explanation', parent_request_id: 'request' } };
@@ -198,8 +212,11 @@ it('同次调用详情保留原始失败和独立失败说明，不把说明成�
   expect(related.getByRole('heading', { name: '失败说明 #2' })).toBeVisible();
   expect(related.getByText('这次模型返回格式错误，原请求没有完成。')).toBeVisible();
   expect(related.getByText(/请求 ID：request-failure/)).toBeVisible();
-  fireEvent.click(related.getByText('关联请求上下文'));
-  expect(related.getByText(/原始用户问题/)).toBeVisible();
+  fireEvent.click(related.getByText('执行轨迹'));
+  expect(related.getByText('调用结果：已完成 · 20 ms')).toBeVisible();
+  const contextSummary = related.getByText('关联请求上下文');
+  fireEvent.click(contextSummary);
+  expect(within(contextSummary.closest('details')!).getByText(/原始用户问题/)).toBeVisible();
 });
 
 it('配置刷新拒绝请求后结束加载，显示明确提示并允许手动刷新', async () => {
@@ -210,4 +227,36 @@ it('配置刷新拒绝请求后结束加载，显示明确提示并允许手动�
   await waitFor(() => expect(screen.getByRole('button', {name: '刷新记录'})).toBeEnabled());
   expect(screen.queryByRole('status', {name: '正在加载记录'})).not.toBeInTheDocument();
   expect(screen.getByRole('status', {name: '分页信息'})).toHaveTextContent('总条数暂不可用');
+});
+
+
+it('记忆日志筛选只请求漏斗记录，并展示实际送审结果', async () => {
+  const log = {...record, id: 41, type: 'unknown', system_kind: 'command',
+    source: 'python:agent_bot_memory_log', call_origin: 'memory_funnel', model: null,
+    data: {source_event_id: 'qq:101', request_id: 'qq-101', action: 'new', result: 'buffered',
+      topic_id: 12, first_promotion: true, knowledge_queued: true},
+  };
+  const fetch = vi.fn(async url => {
+    const request = new URL(String(url), 'http://offline');
+    if (!request.search) return Response.json(log);
+    const filtered = request.searchParams.get('system_kind') === 'memory_log';
+    if (request.pathname.endsWith('/count')) return Response.json({total: filtered ? 1 : 0});
+    return Response.json({items: filtered ? [log] : [], next_cursor: null});
+  });
+  vi.stubGlobal('fetch', fetch);
+  render(<CallRecords token="offline" category="system" />);
+  await chooseSelect(screen.getByRole('combobox', {name: '类型'}), /^记忆日志$/);
+  const submit = screen.getByRole('button', {name: /^筛\s*选$/});
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.click(submit);
+  fireEvent.click(await screen.findByRole('button', {name: '查看详情'}));
+  const dialog = within(await screen.findByRole('dialog', {name: '记忆日志 #41'}));
+  await waitFor(() => expect(dialog.getByText('话题 #12 · 首次达标')).toBeVisible());
+  expect(dialog.getByText('知识审核：已送审')).toBeVisible();
+  expect(dialog.queryByText('模型回复')).not.toBeInTheDocument();
+  fireEvent.click(dialog.getByText('执行轨迹'));
+  expect(dialog.getByText(/记忆漏斗处理：已完成/)).toBeVisible();
+  expect(dialog.queryByText('未保存请求消息。')).not.toBeInTheDocument();
+  expect(fetch.mock.calls.some(([url]) => String(url).includes('/count?')
+    && String(url).includes('system_kind=memory_log'))).toBe(true);
 });

@@ -16,7 +16,8 @@ from agent_bot.sql_scripts import read_sql_file
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 EVOLUTION_SQL = (read_sql_file(Path('sql/sqlite/v0.6.0.sql#agent-evolution'))
-                 + read_sql_file(Path('sql/sqlite/v0.6.0.sql#evolution-independent')))
+                 + read_sql_file(Path('sql/sqlite/v0.6.0.sql#evolution-independent'))
+                 + read_sql_file(Path('sql/sqlite/v0.7.1.2.sql#person-profile-mood-v1')))
 
 
 @pytest.fixture

@@ -38,11 +38,16 @@ def install_agent_routes(router: APIRouter, runtime):
     async def evolution_operation(action, *args, **kwargs):
         """演化管理沿用外层管理员认证，变更必须持有正常运行时租约。"""
         async with runtime.lease(read_only=action in {'profiles', 'history', 'records',
-                                                     'record_history', 'preview'}):
+                                                     'record_history', 'preview', 'person_state'}):
             evolution = chat.service().evolution
             if evolution is None:
                 raise AgentError('AGENT_NOT_INITIALIZED', status_code=503)
             return await getattr(evolution.store, action)(*args, **kwargs)
+
+    @router.get('/evolution/person-state')
+    async def evolution_person_state(agent_id: int | None = Query(None, ge=1)):
+        """返回共享人物档案，以及明确选择的 Agent 心情。"""
+        return await evolution_operation('person_state', agent_id)
 
     @router.get('/evolution')
     async def independent_evolution_profiles(

@@ -106,11 +106,12 @@ it('Comfy 连接与工作流归属插件配置，离开返回保留连接草稿'
   expect(screen.getByText('工作流管理', { selector: '[role="tab"]' })).toBeVisible();
   fireEvent.click(within(nav).getByText('机器人配置', { selector: 'button' }));
   const settingsPage = screen.getByText('机器人配置', { selector: 'h1' }).closest<HTMLElement>('.page-content')!;
+  expect(address).not.toBeVisible();
   expect(within(settingsPage).queryByText('Comfy', { selector: 'button' })).not.toBeInTheDocument();
-  expect(screen.queryByLabelText('Comfy 服务地址')).not.toBeVisible();
+  expect(within(settingsPage).queryByLabelText('Comfy 服务地址')).not.toBeInTheDocument();
   fireEvent.click(await within(nav).findByText('Comfy 配置', { selector: 'button' }));
-  await waitFor(() => expect(screen.getByLabelText('Comfy 服务地址')).toBeVisible());
-  expect(screen.getByLabelText('Comfy 服务地址')).toHaveValue('http://127.0.0.1:9000');
+  await waitFor(() => expect(address).toBeVisible());
+  expect(address).toHaveValue('http://127.0.0.1:9000');
 });
 
 it('插件状态刷新保留当前 QQ 设置草稿，不把状态检查当作丢弃修改', async () => {
@@ -167,30 +168,33 @@ it('返回配置页先验证本次运行状态，不按离开前缓存提前读�
   expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/napcat/plugin'))).toHaveLength(1);
 });
 
-it('QQ 设置移入独立配置，共享配置不再重复展示 QQ 分类', async () => {
+it('QQ 插件页独立管理接入，机器人配置不显示插件字段', async () => {
   const fetcher = setup();
   render(<App />);
   const nav = await screen.findByLabelText('主导航');
   fireEvent.click(await within(nav).findByText('QQ 配置', { selector: 'button' }));
   expect(await screen.findByLabelText('QQ NapCat 接入')).toBeVisible();
   // QQ 设置位于配置 Tab，账号列表是默认入口。
-  fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
-  const nickname = await screen.findByLabelText('机器人名称');
-  expect(nickname).toBeVisible();
-  const categories = await screen.findByLabelText('机器人配置分类');
+  const pluginSettings = screen.getByText('QQ 配置', { selector: 'h1' }).closest<HTMLElement>('.page-content')!;
+  fireEvent.click(within(pluginSettings).getByText('配置', { selector: '[role="tab"]' }));
+  expect(await within(pluginSettings).findByLabelText('机器人名称')).toBeVisible();
+  const categories = within(pluginSettings).getByLabelText('机器人配置分类');
   expect(within(categories).queryByText('LLM设置', { selector: 'button' })).not.toBeInTheDocument();
   expect(within(categories).queryByText('自动回复设置', { selector: 'button' })).not.toBeInTheDocument();
-  fireEvent.change(nickname, { target: { value: '新名字' } });
-  fireEvent.click(screen.getByText('保存修改', { selector: 'button > span' }).closest('button')!);
+  fireEvent.change(within(pluginSettings).getByLabelText('机器人名称'), { target: { value: '新名字' } });
+  fireEvent.click(within(pluginSettings).getByText('保存修改', { selector: 'button > span' }).closest('button')!);
   await waitFor(() => expect(fetcher.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(true));
   const write = fetcher.mock.calls.find(([, options]) => options?.method === 'PATCH')?.[1];
   expect(JSON.parse(write?.body)).toEqual({ expected_revision: 1, values: { nickname: ['新名字'] } });
   fireEvent.click(within(nav).getByText('机器人配置', { selector: 'button' }));
-  const sharedCategories = screen.getAllByLabelText('机器人配置分类').find(element => !element.closest('[hidden]'))!;
-  fireEvent.click(within(sharedCategories).getByRole('button', { name: '基础设置' }));
-  expect(await screen.findByLabelText('监听端口')).toBeVisible();
+  const platformSettings = screen.getByText('机器人配置', { selector: 'h1' }).closest<HTMLElement>('.page-content')!;
+  const sharedCategories = within(platformSettings).getByLabelText('机器人配置分类');
+  fireEvent.click(within(sharedCategories).getByText('基础设置', { selector: 'button' }));
+  expect(await within(platformSettings).findByLabelText('监听端口')).toBeVisible();
   expect(within(sharedCategories).queryByText('QQ', { selector: 'button' })).not.toBeInTheDocument();
-  expect(screen.getByLabelText('机器人名称')).not.toBeVisible();
+  expect(within(sharedCategories).queryByText('Comfy', { selector: 'button' })).not.toBeInTheDocument();
+  expect(within(platformSettings).queryByLabelText('机器人名称')).not.toBeInTheDocument();
+  expect(within(platformSettings).queryByLabelText('QQ NapCat 接入')).not.toBeInTheDocument();
 });
 
 it.each([true, false])('QQ 运行状态为 %s 时通用机器人配置都可编辑保存自动回复', async running => {

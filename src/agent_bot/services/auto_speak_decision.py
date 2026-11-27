@@ -38,6 +38,7 @@ class AutoSpeakDecisionClient(Protocol):
         state: str,
         session_id: str,
         request_id: str,
+        agent_name: str | None = None,
     ) -> AutoSpeakDecisionResponse | AutoSpeakDecision:
         """Laya 使用完整有界状态；LLM 仅使用当前及近期群聊资料作单次判断。"""
 

@@ -139,6 +139,7 @@ class AgentService:
         if not messages or messages[-1].role != "user":
             messages.append(TurnMessage(role="user", text=request.prompt))
         habits = ''
+        person = ''
         if request.role_snapshot is not None:
             messages.insert(0, TurnMessage(role="system", text=request.role_snapshot))
         elif snapshot.agent:
@@ -150,6 +151,9 @@ class AgentService:
             with chat_stage("agent_habits"):
                 habits = await self.evolution.suggestions(
                     snapshot.agent.id if snapshot.agent else None, request, authority,
+                )
+                person = await self.evolution.person_context(
+                    snapshot.agent.id if snapshot.agent else None,
                 )
         images = ()
         if has_images:
@@ -193,6 +197,8 @@ class AgentService:
             messages[-1] = messages[-1].model_copy(update={
                 "text": current_text, "images": model_images,
             })
+        if person:
+            messages.insert(-1, TurnMessage(role='system', text=person, current_context=True))
         call = AgentModelCall(
             resolved=model,
             credential=credential,
@@ -488,6 +494,10 @@ class AgentService:
                                 ),
                             )
                 if status == "completed":
+                    if self.evolution is not None and request.interaction:
+                        agent = prepared.snapshot.agent
+                        self.evolution.after_reply(agent.id if agent else None, request,
+                                                   prepared.authority, text)
                     final = final.model_copy(
                         update={
                             "record_saved": saved,

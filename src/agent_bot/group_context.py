@@ -26,12 +26,14 @@ class RecentGroupMessage:
         ):
             raise ValueError("invalid group delivery ID")
 
-    def render(self) -> str:
-        sender = (
-            f"{self.sender_name}(QQ {self.sender_id})"
-            if self.sender_name
-            else f"QQ {self.sender_id}"
+    def render(
+        self, *, bot_id: str | None = None, agent_name: str | None = None,
+    ) -> str:
+        """当前入口消息使用当前 Agent 名称，不显示历史配置别名。"""
+        sender_name = (
+            agent_name if bot_id is not None and self.sender_id == bot_id else self.sender_name
         )
+        sender = f"{sender_name}(QQ {self.sender_id})" if sender_name else f"QQ {self.sender_id}"
         return f"{sender}：{self.content}"
 
 
@@ -65,9 +67,13 @@ class RecentGroupContextStoreProtocol(Protocol):
         """追加群消息；已确认的出站消息按投递标识去重。"""
         ...
 
-    def context(self, *, bot_id: str, group_id: str) -> str | None: ...
+    def context(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> str | None: ...
 
-    def snapshot(self, *, bot_id: str, group_id: str) -> RecentGroupSnapshot:
+    def snapshot(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> RecentGroupSnapshot:
         """读取同一版本的背景文本与最后一条消息。"""
         ...
 
@@ -147,11 +153,15 @@ class RecentGroupContextStore:
         while len(self._groups) > self._max_groups:
             self._groups.popitem(last=False)
 
-    def context(self, *, bot_id: str, group_id: str) -> str | None:
+    def context(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> str | None:
         """保留普通聊天读取近期背景的原接口。"""
-        return self.snapshot(bot_id=bot_id, group_id=group_id).context
+        return self.snapshot(bot_id=bot_id, group_id=group_id, agent_name=agent_name).context
 
-    def snapshot(self, *, bot_id: str, group_id: str) -> RecentGroupSnapshot:
+    def snapshot(
+        self, *, bot_id: str, group_id: str, agent_name: str | None = None,
+    ) -> RecentGroupSnapshot:
         """裁剪及过期策略作用于整个快照，最后消息不另行缓存。"""
         key = (str(bot_id), str(group_id))
         history = self._groups.get(key)
@@ -164,7 +174,11 @@ class RecentGroupContextStore:
             return RecentGroupSnapshot(None, None)
         self._groups.move_to_end(key)
         return RecentGroupSnapshot(
-            "\n".join(message.render() for message in history.messages), history.messages[-1],
+            "\n".join(
+                message.render(bot_id=bot_id, agent_name=agent_name)
+                for message in history.messages
+            ),
+            history.messages[-1],
         )
 
     def _evict_expired(self, now: float) -> None:

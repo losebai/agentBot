@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_bot.ai.call_origin import automatic_decision_scope
 from agent_bot.ai.call_records import CallRecordStore, legacy_record, sanitize_context
 from agent_bot.ai.contracts import SessionWrite, TokenUsage
 from agent_bot.ai.errors import AiError
@@ -22,8 +23,15 @@ def unified_db(ai_database):
     return ai_database
 
 
-async def test_new_calls_share_table_and_keep_field_meanings(ai_params, unified_db):
-    """普通调用仅写统一记录，正文只在详情返回，稳定模型引用补齐供应商。"""
+@pytest.mark.parametrize("archived_model,expected_model,provider", [
+    ("upstream", "upstream", "供应商甲"),
+    ("model:11", "upstream", "供应商甲"),
+    ("model:99", None, None),
+])
+async def test_new_calls_share_table_and_keep_field_meanings(
+    ai_params, unified_db, archived_model, expected_model, provider,
+):
+    """系统调用保留来源；历史失败记录只按原模型 ID 补齐模型与供应商。"""
     unified_db.connection.executemany(
         "INSERT INTO agent_bot_ai_provider (id,name) VALUES (?,?)",
         [(7, "供应商甲"), (8, "供应商乙")],
@@ -34,31 +42,34 @@ async def test_new_calls_share_table_and_keep_field_meanings(ai_params, unified_
     )
     unified_db.connection.commit()
     old = AiSessionStore(ai_params, connect=unified_db.connect)
-    await old.save(
-        SessionWrite(
+    async with automatic_decision_scope("memory_context"):
+        await old.save(SessionWrite(
             execution_id="a" * 32,
             session_id="s",
             request_id="r",
             configured_model="model:11",
-            model="upstream",
-            status="completed",
+            model=archived_model,
+            status="completed" if archived_model == "upstream" else "failed",
             duration_ms=15,
             usage=TokenUsage(total_tokens=4),
             created_at=datetime(2026, 10, 13),
             prompt="输入",
             content="回复",
             request_context={"messages": [{"role": "user", "content": "输入"}]},
-        )
-    )
+        ))
     store = CallRecordStore(ai_params, connect=unified_db.connect)
-    page = await store.list_calls()
+    page = await store.list_calls(category="system", page=1)
     assert len(page.items) == 1
-    assert page.items[0].type == "ordinary"
-    assert page.items[0].provider_name == "供应商甲"
+    summary = page.items[0]
+    assert summary.type == "ordinary"
+    assert (summary.model, summary.provider_name) == (expected_model, provider)
+    assert summary.call_origin == "automatic_decision"
+    assert summary.decision_action == "memory_context"
     assert "content" not in page.items[0].model_dump()
     detail = await store.get_call(page.items[0].id)
     assert (detail.content, detail.replay_context, detail.duration) == ("输入", "回复", 15)
-    assert detail.provider_name == "供应商甲"
+    assert (detail.model, detail.provider_name) == (expected_model, provider)
+    assert (detail.call_origin, detail.decision_action) == ("automatic_decision", "memory_context")
     assert detail.data["usage"]["total_tokens"] == 4
 
 

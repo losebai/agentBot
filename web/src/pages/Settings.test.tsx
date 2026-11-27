@@ -18,40 +18,51 @@ const snapshot = {
 };
 
 describe('配置编辑', () => {
-  it('完整只读视图展示停用插件和未启用模式的保存值且不产生写入', async () => {
-    // 管理员查看不受插件启停影响，也不能借只读视图触发共享保存或资源操作。
+  it('完整配置可跨非插件分类修改字段并排除插件配置', async () => {
+    // 完整配置只提交平台字段，插件字段仍由独立插件页管理。
     vi.mocked(ApiClient.prototype.plugins).mockResolvedValue([]);
     const fields = [
       { name: 'chat_auto_decision_enabled', description: '统一决策', kind: 'boolean', value: true },
-      { name: 'chat_auto_speak_decision_model', description: '旧独立决策模型', kind: 'string', value: 'model:7' },
+      { name: 'chat_llm_temperature', description: '温度', kind: 'number', value: 0.7 },
       { name: 'chat_auto_speak_message_interval_seconds', description: '消息触发间隔', kind: 'number', value: 42 },
+      { name: 'chat_system_prompt', description: '系统提示词', kind: 'string', value: '你好' },
       { name: 'nickname', description: '机器人名称', kind: 'json', value: ['桃桃'] },
       { name: 'chat_sticker_vision_prompt', description: '表情识图提示词', kind: 'string', value: '已保存规则' },
-      { name: 'onebot_v11_access_token', description: 'OneBot 密钥', kind: 'secret', value: null },
+      { name: 'onebot_v11_access_token', description: 'OneBot 密钥', kind: 'secret', value: null,
+        scope: 'static', read_only: false },
+      { name: 'chat_db_password', description: '环境变量数据库密码', kind: 'secret', value: null,
+        scope: 'static', read_only: true },
       { name: 'app_enabled_plugins', description: '已保存插件选择', kind: 'json', value: ['qqbot'] },
     ].map(field => ({ ...field, nullable: true, secret_is_set: field.kind === 'secret', restart_required: false }));
-    const fetcher = vi.fn(async () => Response.json({ ...snapshot, fields }));
+    const fetcher = vi.fn(async (_url, _options?: RequestInit) => Response.json({ ...snapshot, fields }));
     vi.stubGlobal('fetch', fetcher);
-    render(<Settings token="offline-token" viewOnly />);
-    expect(await screen.findByLabelText('已保存插件选择')).toBeDisabled();
+    render(<Settings token="offline-token" complete />);
     const categories = screen.getByLabelText('机器人配置分类');
+    await screen.findByLabelText('系统提示词');
+    expect(screen.queryByLabelText('机器人名称')).not.toBeInTheDocument();
+    expect(within(categories).queryByText('QQ')).not.toBeInTheDocument();
+    expect(within(categories).queryByText('Comfy')).not.toBeInTheDocument();
+    expect(within(categories).queryByText('表情包设置')).not.toBeInTheDocument();
+    expect(within(categories).queryByText('GPT-SoVITS')).not.toBeInTheDocument();
+    fireEvent.click(within(categories).getByText('基础设置'));
+    expect(await screen.findByLabelText('环境变量数据库密码')).toBeDisabled();
+    expect(screen.queryByLabelText('已保存插件选择')).not.toBeInTheDocument();
+    fireEvent.click(within(categories).getByText('LLM设置'));
+    fireEvent.change(screen.getByLabelText('温度'), { target: { value: '0.8' } });
     fireEvent.click(within(categories).getByText('自动回复设置'));
-    expect(screen.getByLabelText('旧独立决策模型')).toHaveValue('model:7');
-    expect(screen.getByLabelText('旧独立决策模型')).toBeDisabled();
     expect(screen.getByLabelText('消息触发间隔')).toHaveValue(42);
-    fireEvent.click(within(categories).getByText('QQ'));
-    expect(screen.getByLabelText('机器人名称')).toHaveValue('桃桃');
-    expect(screen.getByLabelText('机器人名称')).toBeDisabled();
-    expect(screen.getByLabelText('OneBot 密钥')).toHaveValue('');
-    expect(screen.getByLabelText('OneBot 密钥')).toHaveAttribute('placeholder', '已设置');
-    expect(screen.queryByText('清除此密钥')).not.toBeInTheDocument();
-    fireEvent.click(within(categories).getByText('表情包设置'));
-    expect(screen.getByLabelText('表情识图提示词')).toHaveValue('已保存规则');
-    fireEvent.click(within(categories).getByText('Comfy'));
-    expect(screen.queryByText('工作流管理')).not.toBeInTheDocument();
-    expect(screen.queryByText('保存修改')).not.toBeInTheDocument();
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(fetcher).toHaveBeenCalledWith('/api/v1/settings', expect.objectContaining({ method: 'GET' }));
+    fireEvent.change(screen.getByLabelText('消息触发间隔'), { target: { value: '45' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await screen.findByText('配置已保存；请查看应用版本与重启提示。');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenLastCalledWith('/api/v1/settings', expect.objectContaining({ method: 'PATCH' }));
+    expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({
+      expected_revision: 1, values: {
+        chat_llm_temperature: 0.8,
+        chat_auto_speak_message_interval_seconds: 45,
+      },
+    });
+    expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled();
   });
 
   it('主动问候选择频率后只提交编辑的机器人、主人和目标群', async () => {
@@ -91,6 +102,7 @@ describe('配置编辑', () => {
       chat_greeting_owner_id: '10001', chat_greeting_groups: ['20001', '20002', '20003'],
     } }));
   });
+
 
   it.each([
     ['chat_memory_enabled', '是否启用会话心智记忆', '是否启用会话自动压缩'],

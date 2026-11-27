@@ -4,6 +4,29 @@ import { expect, it, vi } from 'vitest';
 import type { MemoryEntry } from '../knowledge-types';
 import { MemoryCenter } from './MemoryCenter';
 
+/** 共享知识学习记录只在自己的页签内读取和展示。 */
+it('在记忆中心按需加载知识学习记录', async () => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path.endsWith('/status')) return Response.json({memory_statistics_error: 'MEMORY_UNAVAILABLE'});
+    if (path.endsWith('/topics?page=1&limit=1')) return Response.json({items: [], total: 0});
+    expect(path).toBe('/api/v1/evolution/learning?page=1&limit=10');
+    return Response.json({enabled: true, paused: false, total: 1, summary: {accepted: 1}, items: [{
+      id: 5, source: 'offline', type: 'ordinary', call_status: 'completed', create_time: null,
+      review: {status: 'accepted', reason: '可复用的事务处理方法', knowledge_id: 8},
+    }]});
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<MemoryCenter token="offline" />);
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/evolution/learning'))).toBe(false);
+  fireEvent.click(screen.getByRole('tab', {name: '知识学习记录'}));
+  const panel = within(screen.getByRole('tabpanel', {name: '知识学习记录'}));
+  expect(await panel.findByText('可复用的事务处理方法')).toBeVisible();
+  expect(panel.getByText('知识 #8')).toBeVisible();
+  fireEvent.click(screen.getByRole('tab', {name: '基础概况'}));
+  expect(screen.queryByRole('region', {name: '知识学习记录'})).not.toBeInTheDocument();
+});
+
 /** 长期记忆在同一栏目提供管理、来源证据与版本追溯。 */
 it('在长期记忆栏目同时提供管理入口、来源证据和版本历史', async () => {
   const memory: MemoryEntry = {

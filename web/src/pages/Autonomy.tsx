@@ -10,7 +10,6 @@ import type { Agent } from '../agent-types';
 import { ModelSelect } from '../components/ModelSelect';
 import { useModelDirectory } from '../components/useModelDirectory';
 import { AutonomyEvolution } from '../components/AutonomyEvolution';
-import { EvolutionLearning } from '../components/EvolutionLearning';
 import { AutonomyExperiences } from '../components/AutonomyExperiences';
 import { AutonomyConversation } from '../components/AutonomyConversation';
 import { AutonomyTaskDetail, ReadableRecord } from '../components/AutonomyTaskDetail';
@@ -208,7 +207,7 @@ export function Autonomy({ token }: { token: string }) {
     </div>
     {!profile ? <Empty description="暂无持续身份" /> : <Tabs activeKey={tab} onChange={setTab} items={[
       { key: 'conversation', label: '循环对话', children: <AutonomyConversation key={profile.id} api={api} profile={profile} active={tab === 'conversation'} /> },
-      { key: 'evolution', label: '自我演进', children: <><AutonomyEvolution key={profile.id} api={api} id={profile.id} /><EvolutionLearning token={token} /></> },
+      { key: 'evolution', label: '自我演进', children: <AutonomyEvolution key={profile.id} api={api} id={profile.id} /> },
       { key: 'experiences', label: '任务经验', children: <AutonomyExperiences key={profile.id} api={api} id={profile.id} /> },
       { key: 'reflection', label: '自我演讲', children: <section className="autonomy-reflection"><Space wrap><Button onClick={() => void operate(() => api.wake(profile.id))} disabled={busy || profile.policy.paused}>立即唤醒并准备演讲</Button><Tag>{profile.state.last_reflection_at ? `最近：${new Date(profile.state.last_reflection_at).toLocaleString('zh-CN', { hour12: false })}` : '尚无记录'}</Tag></Space><h3>我现在的判断</h3><p>{profile.state.latest_reflection || '还没有完成一轮自我观察。启用循环后，worker 会在下次唤醒时读取记忆并生成。'}</p><h3>不确定性</h3>{profile.state.uncertainties?.length ? <ul>{profile.state.uncertainties.map(item => <li key={item}>{item}</li>)}</ul> : <p>暂无记录</p>}</section> },
       { key: 'state', label: '当前状态', children: <>

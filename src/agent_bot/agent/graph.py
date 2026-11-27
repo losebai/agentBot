@@ -403,11 +403,13 @@ def build_agent_graph(
                 continue
             break
         # 按轮归档正文与思考；无工具的最终轮也要保存正文，避免轨迹缺少输出节点。
-        trace = {}
+        trace: dict[str, object] = {}
         if completed.thinking.strip():
             trace["thinking"] = completed.thinking
         if completed.content.strip():
             trace["content"] = completed.content
+        if completed.llm_response is not None:
+            trace["llm_response"] = completed.llm_response
         if trace:
             await emit("model_end", turn, result=trace)
         previous = state.get("usage")

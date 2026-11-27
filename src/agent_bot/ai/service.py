@@ -136,8 +136,9 @@ class AiService:
         model: str,
         stats: TokenUsage,
         error_code: str | None = None,
+        llm_response: dict | list[dict] | None = None,
     ) -> bool:
-        """终态使用独立的有限归档预算，模型超时与取消后仍能保存失败证据。"""
+        """用独立预算归档终态及已收到的上游响应，不重放失败调用。"""
         record = SessionWrite(
             execution_id=execution_id,
             session_id=request.session_id,
@@ -151,6 +152,7 @@ class AiService:
             error_code=error_code,
             prompt=request.prompt,
             content=content,
+            llm_response=llm_response,
             request_context={
                 'model': request.model,
                 'messages': [message.model_dump() for message in request.messages],
@@ -235,6 +237,7 @@ class AiService:
                         model=result.model if result is not None else model,
                         stats=result.usage if result is not None else TokenUsage(),
                         error_code=error.code,
+                        llm_response=result.llm_response if result is not None else None,
                     )
                     raise error from original
                 saved = await self._record(
@@ -245,6 +248,7 @@ class AiService:
                     content=result.content,
                     model=result.model,
                     stats=result.usage,
+                    llm_response=result.llm_response,
                 )
                 return AiCompletion(
                     **result.model_dump(),
@@ -295,6 +299,7 @@ class AiService:
                                         content=content,
                                         model=model,
                                         stats=stats,
+                                        llm_response=event.llm_response,
                                     )
                                     result = AiCompletion(
                                         content=content,

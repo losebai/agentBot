@@ -8,7 +8,6 @@ import { Chat } from './pages/Chat';
 import { Providers } from './pages/Providers';
 import { Sessions } from './pages/Sessions';
 import { AgentManagement } from './pages/AgentManagement';
-import { AgentEvolutionPage } from './pages/AgentEvolution';
 import { AgentMenu } from './components/AgentMenu';
 import { McpServers } from './pages/McpServers';
 import { Plugins } from './pages/Plugins';
@@ -45,7 +44,6 @@ const titles: Record<string, string> = {overview:'运行概览', settings:'机�
   'plugin-center':'插件中心', 'plugin-qqbot':'QQ 配置', 'plugin-bilibili':'B站配置', 'plugin-comfy':'Comfy 配置',
   'plugin-stickers':'表情包配置', 'plugin-gpt_sovits':'GPT-SoVITS 配置',
   chat:'对话测试', providers:'供应商与模型', sessions:'会话记录', agents:'角色配置',
-  'agent-evolution':'自我演进',
   autonomy: '持续智能体', 'automatic-tasks': '自动任务',
   'remote-services':'远程服务', memory:'记忆中心'};
 
@@ -65,7 +63,6 @@ const mobileMoreItems = [
 ];
 
 const mobileAgentItems = [
-  { key: 'agent-evolution', label: '自我演进', icon: <RobotOutlined aria-hidden /> },
   { key: 'autonomy', label: '持续智能体', icon: <RobotOutlined aria-hidden /> },
   { key: 'automatic-tasks', label: '自动任务', icon: <HistoryOutlined aria-hidden /> },
 ];
@@ -226,7 +223,6 @@ export function App() {
           {page === 'memory' && <MemoryCenter token={token} />}
           <section hidden={page !== 'agents'}>{visited.includes('agents') && <AgentManagement token={token}
             active={page === 'agents'} />}</section>
-          {page === 'agent-evolution' && <AgentEvolutionPage token={token} />}
           {page === 'autonomy' && <Autonomy token={token} />}
           {page === 'automatic-tasks' && <AutomaticTasks token={token} />}
           <section hidden={page !== 'remote-services'}>{visited.includes('remote-services') && <McpServers token={token} />}</section>

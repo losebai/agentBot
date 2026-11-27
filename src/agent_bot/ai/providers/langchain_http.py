@@ -10,6 +10,7 @@ from typing import Any, NoReturn
 
 import httpx
 
+from agent_bot.ai.call_records import sanitize_context
 from agent_bot.ai.errors import AiError
 from agent_bot.ai.providers.parsing import parse_ndjson, parse_sse
 from agent_bot.services.llm_timing import record_timing
@@ -97,6 +98,7 @@ class WireState:
     terminal: bool = False
     finish_reason: str | None = None
     last: dict | None = None
+    stream_frames: list[dict] = field(default_factory=list, repr=False)
     response: httpx.Response | None = None
     tool_arguments: dict[int, str] = field(default_factory=dict)
     thinking: str = field(default="", repr=False)
@@ -124,6 +126,8 @@ class WireState:
     def inspect(self, value: dict, *, streaming: bool) -> None:
         """校验协议终态并保留可见思考，正文和工具内容仍由 LangChain 解析。"""
         self.last = value
+        if streaming and self.protocol != "openai-responses":
+            self.stream_frames.append(value)
         if self.protocol == "ollama":
             if "error" in value:
                 raise AiError("AI_UPSTREAM_REJECTED")
@@ -172,6 +176,24 @@ class WireState:
                 self.terminal = bool(choices and self.finish_reason)
         if not streaming and not self.terminal:
             self.reject("missing_terminal")
+
+
+    def archive_response(self) -> dict | list[dict] | None:
+        """保留上游 JSON；工具参数分片不单独归档，完整参数另有脱敏执行步骤。"""
+        if self.stream_frames:
+            if self.protocol == "openai-chat":
+                for frame in self.stream_frames:
+                    for choice in frame.get("choices", []):
+                        for call in choice.get("delta", {}).get("tool_calls") or []:
+                            if "function" in call:
+                                call["function"].pop("arguments", None)
+            return sanitize_context(self.stream_frames)
+        if self.protocol == "openai-responses":
+            return sanitize_context({
+                key: value for key, value in self.last.items()
+                if key not in {"instructions", "input"}
+            })
+        return sanitize_context(self.last)
 
 
 class GuardedStream(httpx.AsyncByteStream):

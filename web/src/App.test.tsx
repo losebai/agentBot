@@ -218,9 +218,10 @@ it('手机底栏只显示一级入口，角色和其他页面从左侧子菜单�
   const roleDrawer = await screen.findByRole('dialog', { name: '角色和人格' });
   expect(roleDrawer.closest('.ant-drawer-left')).not.toBeNull();
   expect(within(roleDrawer).queryByRole('button', { name: '角色配置' })).not.toBeInTheDocument();
-  expect(within(roleDrawer).getByRole('button', { name: '自我演进' })).toBeInTheDocument();
+  expect(within(roleDrawer).queryByRole('button', { name: '自我演进' })).not.toBeInTheDocument();
   fireEvent.click(roleDrawer.closest('.ant-drawer')!.querySelector('.ant-drawer-mask')!);
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '角色和人格' })).not.toBeInTheDocument());
+  expect(screen.getByRole('tab', { name: '演化日志' })).toBeVisible();
   fireEvent.click(within(bottom).getByRole('button', { name: '插件' }));
   const pluginDrawer = await screen.findByRole('dialog', { name: '插件管理' });
   expect(within(pluginDrawer).queryByRole('button', { name: '插件中心' })).not.toBeInTheDocument();
@@ -271,7 +272,8 @@ it('角色配置从角色和人格二级菜单进入，远程服务从一级导�
   fireEvent.click(getVisibleButton('角色配置', navigation));
   expect(await screen.findByRole('heading', { name: '角色和人格' })).toBeVisible();
   expect(await screen.findByRole('group', { name: '切换 Agent' })).toBeVisible();
-  expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: '角色设定', selected: true })).toBeVisible();
+  expect(screen.getByRole('tab', { name: '演化日志' })).toBeVisible();
   expect(screen.queryByRole('button', { name: '新增 Skill' })).not.toBeInTheDocument();
   fireEvent.click(getVisibleButton(/远程服务$/, navigation));
   expect(await screen.findByRole('heading', { name: '远程服务' })).toBeVisible();

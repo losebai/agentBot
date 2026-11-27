@@ -10,6 +10,7 @@ import { AgentToolSelects } from '../components/AgentToolSelects';
 import { dirtyFields } from '../components/DirectoryEditor';
 import { RecordPagination } from '../components/RecordPagination';
 import { CharacterPortrait, useCharacterPortraits } from '../components/CharacterPortrait';
+import { PersonStatePanel } from '../components/PersonState';
 import './Agents.css';
 
 const empty:AgentDraft={name:'',code:'',description:'',enabled:false,model_id:0,vision_model_id:null,audio_model_id:null,image_model_id:null,fallback_model_id:null,system_prompt:'',personality_prompt:'',tools:[],skill_ids:[],mcp_ids:[],options:{}};
@@ -76,7 +77,7 @@ function editableAgent(agent?: Agent): AgentDraft {
   ])) as unknown as AgentDraft;
 }
 
-/** 页内切换多个 Agent，草稿及写入版本按身份隔离，不使用编辑弹窗。 */
+/** 页内切换多个 Agent，草稿按身份隔离；只读档案与心情仅在角色设定可见时读取。 */
 export function Agents({ token, active = true }: { token: string; active?: boolean }) {
   const api = useMemo(() => new AgentApi(token), [token]);
   const [items, setItems] = useState<Agent[]>([]);
@@ -254,7 +255,8 @@ export function Agents({ token, active = true }: { token: string; active?: boole
     } finally { if (alive.current) setBusy(false); }
   }
 
-  return <div className="page-content agent-page">
+  return <PersonStatePanel token={token} agentId={item?.id ?? null} active={active && !loading}>
+    {(mood, profile) => <div className="page-content agent-page">
     <div className="page-heading"><div><p className="eyebrow">CHARACTER STUDIO</p>
       <h1>角色和人格</h1><p>赋予每个角色独特的形象、职责与表达方式。</p></div>
       <div className="heading-actions"><Button aria-label="新增 Agent" type="primary" icon={<PlusOutlined />} disabled={busy || loading} onClick={create}>新增 Agent</Button>
@@ -320,6 +322,7 @@ export function Agents({ token, active = true }: { token: string; active?: boole
           <div><dt>工具与服务</dt><dd>{draft.tools.length + draft.mcp_ids.length}<small> 项</small></dd></div></dl>
         <p className="agent-preview-note">下方修改会实时反映在预览中，保存后角色配置才会生效。</p>
       </div>
+      {mood}
     </section>}
     {draft && <form className="catalog-form panel agent-editor" aria-label="Agent 配置"
       onSubmit={event => { event.preventDefault(); void save(); }}>
@@ -369,5 +372,7 @@ export function Agents({ token, active = true }: { token: string; active?: boole
         </div>
       </fieldset>
     </form>}
-  </div>;
+    {profile}
+  </div>}
+  </PersonStatePanel>;
 }

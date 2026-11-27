@@ -48,7 +48,7 @@ _SECRET = re.compile(
     r"^(?:authorization|proxyauthorization|cookie|setcookie|password|passwd|secret|"
     r"apikey|accesskey|accesskeyid|accesskeysecret|credential|credentials|"
     r"token|accesstoken|refreshtoken|sessiontoken|toolsessiontoken|chattoken|"
-    r"usercertificate|clientsecret|signature|signedurl|imageurls|videourls)$",
+    r"usercertificate|clientsecret|signature|signedurl|imageurls|videourls|encryptedcontent)$",
     re.I,
 )
 
@@ -120,12 +120,14 @@ def source_record_time(value: datetime | str) -> datetime:
 
 
 def python_record(row, type, context=None):
-    """归档执行正文、用量和来源；对话调用不创建知识审核任务。"""
+    """归档执行正文、脱敏上游响应、用量和来源，不创建知识审核任务。"""
     data = {
         key: json_value(row[key]) if key in {"usage", "revisions"} else row[key]
         for key in ("usage", "revisions", "configured_model", "backend", "entry", "error_code")
         if key in row
     }
+    if row.get("llm_response") is not None:
+        data["llm_response"] = row["llm_response"]
     is_decision = auto_speak_call.get()
     if action := automatic_decision_action.get():
         # 共用模型不代表共用业务分类；回复选择仍属于发言决策，不能混入任务筛选。

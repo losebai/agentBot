@@ -25,6 +25,32 @@ it('原调用详情单独展示知识判断结果和知识编号', async () => {
     '知识收录判断：已收录 · 知识 #42 · 包含可复用知识')).toBeVisible());
 });
 
+it.each(['ordinary', 'agent'] as const)('%s 展示已归档的供应商响应，不把元数据或正文当成响应', async type => {
+  const response = { choices: [{ message: { content: '供应商返回' } }] };
+  const data = type === 'ordinary' ? {
+    full_fields: { content: '超长输入' }, original_data: { llm_response: response, configured_model: '配置名' },
+  } : { configured_model: '配置名' };
+  const detail = { ...record, type, data,
+    model_steps: type === 'agent' ? [{ kind: 'model_end', turn: 2, result: { llm_response: response } }] : [],
+    related_records: [{ ...record, id: 2, data: { configured_model: '旧配置' } }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? { total: 1 } : String(url).includes('?') ? { items: [detail], next_cursor: null } : detail)));
+  render(<CallRecords token="offline" />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const responseLabel = await screen.findByText('响应数据');
+  fireEvent.click(responseLabel);
+  expect(responseLabel.parentElement).toHaveTextContent('供应商返回');
+  expect(responseLabel.parentElement).not.toHaveTextContent('配置名');
+  if (type === 'agent') expect(responseLabel.parentElement).toHaveTextContent('"turn": 2');
+  const metadataLabel = screen.getByText('记录元数据');
+  fireEvent.click(metadataLabel);
+  expect(metadataLabel.parentElement).toHaveTextContent('配置名');
+  expect(metadataLabel.parentElement).not.toHaveTextContent('供应商返回');
+  fireEvent.click(screen.getByText('关联响应数据'));
+  expect(screen.getByText('未记录 LLM 响应')).toBeVisible();
+});
+
 it.each(['conversation', 'system'] as const)('%s 列表和详情显示 Token 用量，缓存率按已上报的输入计算', async category => {
   vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
     ? { total: 1 } : String(url).includes('?') ? { items: [record], next_cursor: null } : record)));

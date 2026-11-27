@@ -343,18 +343,24 @@ class TokenUsage(AiModel):
 
 
 class ProviderResult(AiModel):
+    """非流式模型结果，供应商 JSON 仅供归档。"""
+
     content: str
     model: str
     finish_reason: str = "stop"
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    llm_response: dict | list[dict] | None = Field(default=None, exclude=True, repr=False)
 
 
 class ProviderDelta(AiModel):
+    """流式模型事件，供应商 JSON 仅随已校验的终态传递。"""
+
     kind: Literal["content", "done"]
     content: str = ""
     model: str | None = None
     finish_reason: str = "stop"
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    llm_response: dict | list[dict] | None = Field(default=None, exclude=True, repr=False)
 
 
 class CompletionMetadata(AiModel):
@@ -402,6 +408,7 @@ class SessionDetail(SessionSummary):
 
 
 class SessionWrite(SessionDetail):
-    """普通调用写入统一归档；请求快照不进入旧版执行详情响应。"""
+    """普通调用写入统一归档；请求快照和上游响应不进入旧版执行详情。"""
 
     request_context: dict | None = None
+    llm_response: dict | list[dict] | None = Field(default=None, repr=False)

@@ -85,6 +85,56 @@
 
 ## 变更记录
 
+### 2026-11-27（会话记录展示 LLM 实际响应）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：从协议适配层保留脱敏后的上游响应，在会话记录的「响应数据」展示；普通调用存入现有调用 JSON，Agent 按模型轮次存入现有步骤 JSON，诊断元数据独立展示。
+- 影响：调用记录、系统调用及关联调用详情；不修改对话输出、授权、表结构或历史数据。
+- 验证：两仓运行离线协议与归档集成测试、调用详情组件测试、类型检查和改动文件 `git diff --check`。
+- 实际结果：两仓已接入脱敏的供应商 JSON 归档，Agent 按轮次展示，宿主元数据单列；旧记录不补造。仅保存已取得并通过协议校验的响应，不保存 HTTP 错误正文或未完成流。
+- 验证结果：主仓 `uv run --no-sync pytest --no-cov tests/ai/test_providers.py tests/ai/test_service.py tests/agent/test_langchain_integration.py tests/agent/test_tool_records.py` 通过 47 项；租户仓用同一命令去掉最后一个文件，38 项通过。两仓的 `npm --prefix web test -- --run --maxWorkers=1 src/pages/CallRecords.test.tsx src/pages/RecordDialogs.test.tsx` 均为 18 项通过、2 项失败：展开关联响应后找到「未记录 LLM 响应」，但 Vitest 判定该元素不可见。
+- 状态：部分同步（实现已同步、两仓前端验证未通过）；按失败即停规则未继续修改，未执行类型检查、`git diff --check`、构建或部署。
+
+### 2026-11-27（角色状态与知识学习记录入口归位）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：两仓管理员工作台将自我演进的档案、心情及演化管理和记录移入「角色配置 → 心情和日志」，将共享知识学习记录移入「记忆中心 → 知识学习记录」，移除原入口，不改接口或授权。
+- 影响：桌面和移动管理端的角色配置、自我演进、记忆中心，以及主仓持续智能体里重复展示的知识学习记录；租户独立工作台权限和入口不变。
+- 验证：两仓分别运行导航、记忆中心定向 Vitest、TypeScript 类型检查和本次改动的 `git diff --check`。
+- 实际结果：两仓管理员工作台已同步。角色设定草稿跨页签保留；心情和日志及知识学习记录只在各自页签读取。已移除旧菜单和持续智能体中的重复知识记录，不改接口、数据或授权。
+- 验证结果：主仓首次 `npm --prefix web test -- --run --maxWorkers=1 src/pages/AgentNavigation.test.tsx src/components/MemoryCenter.test.tsx src/App.test.tsx src/pages/Autonomy.test.tsx` 中，角色导航和持续智能体通过；另有旧断言要求没有页签、长期记忆用例超时两项失败。更新断言后，以 `npm --prefix web test -- --run --maxWorkers=1 --testTimeout=15000 src/App.test.tsx src/components/MemoryCenter.test.tsx` 验证两文件 14 项全过，主仓共 25 项通过。租户仓以同一命令加 `src/pages/AgentNavigation.test.tsx`，21 项通过。两仓 `npm --prefix web run typecheck` 与改动文件 `git diff --check` 通过。
+- 状态：已实现并验证；未构建发布包、未部署。
+
+### 2026-11-27（角色预览卡片内显示彩色心情条）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：按截图将心情从角色列表旁移到当前角色预览大卡片内部右侧，窄屏在卡片内换行。进度条按分数填充，以红、橙、绿区分低、中、高分，不展示数字，保留无障碍数值。
+- 影响：两仓管理员及独立租户的角色设定界面；人物档案仍在底部，不改权限、接口或状态计算。
+- 验证：两仓运行人物状态、角色导航定向 Vitest 和 TypeScript 类型检查；租户仓另测独立工作台，检查修改空白。
+- 实际结果：心情位于预览卡片内右列，窄屏在卡片内换行；进度条隐藏数字，保留无障碍数值，按低、中、高分分别显示红、橙、绿。人物档案继续放在页面底部，沿用原请求和权限。
+- 验证结果：`npm --prefix web test -- --run --maxWorkers=1 --testTimeout=15000 src/components/PersonState.test.tsx src/pages/AgentNavigation.test.tsx` 主仓 7 项通过；租户仓加 `src/tenants/TenantConsole.persona.test.tsx` 后 11 项通过。两仓 `npm --prefix web run typecheck` 和改动文件空白检查通过。
+- 状态：两仓已同步，未做浏览器视觉验收，未部署。
+
+### 2026-11-27（角色卡片旁显示心情，人物档案移至底部）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：所选 Agent 的心情移到角色卡片区域右侧，窄屏在卡片下方显示；共享人物档案移到角色设定页面底部。两处继续共用同一次只读请求。
+- 影响：两仓管理端角色设定、租户角色工作台；不改变状态接口、权限、存储或对话注入。
+- 验证：两仓运行角色导航、人物状态定向 Vitest、TypeScript 类型检查与 `git diff --check`，租户仓另验证独立工作台。
+- 实际结果：心情位于角色卡片区右侧，窄屏显示在卡片下方；人物档案位于设置表单之后。两处共用状态请求，角色切换、刷新和离开页面会取消旧读取，编辑草稿与权限不变。
+- 验证结果：`npm --prefix web test -- --run --maxWorkers=1 --testTimeout=15000 src/pages/AgentNavigation.test.tsx src/components/PersonState.test.tsx` 主仓 7 项通过，租户仓加 `src/tenants/TenantConsole.persona.test.tsx` 后 11 项通过；两仓 `npm --prefix web run typecheck` 与本次改动的空白检查通过。
+- 状态：两仓已同步；未做浏览器视觉验收，未部署。
+
+### 2026-11-27（人物档案与心情并入角色设定）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：将人物档案和当前心情直接展示在角色设定编辑界面，使用当前选中的 Agent 读取对应心情；保留演化日志页面及现有只读接口，不修改状态存储、权限和对话注入。
+- 影响：两仓管理员角色设定页面及租户角色工作台的角色设定区域；页面状态读取请求从独立心情页签移至角色设定页面。
+- 验证：两仓运行角色页面、导航和人物状态相关 Vitest，TypeScript 类型检查及本次修改的 `git diff --check`。
+- 实际结果：两仓管理员在「角色设定」查看共享人物档案及所选 Agent 心情，原「心情和日志」改为「演化日志」，不再读取人物状态。租户工作台将档案和心情纳入角色页，编辑时随所选角色切换，只读用户仍查看运行角色。保留原权限、状态接口、角色草稿及对话注入。
+- 验证结果：`npm --prefix web test -- --run --maxWorkers=1 --testTimeout=15000 src/pages/AgentNavigation.test.tsx src/App.test.tsx src/components/PersonState.test.tsx` 主仓 18 项通过；租户仓用同一命令加 `src/tenants/TenantConsole.persona.test.tsx`，23 项通过。两仓 `npm --prefix web run typecheck` 及本次改动的 `git diff --check` 通过。
+- 状态：两仓已同步并通过离线验证；未构建发布包、未部署。
+
 ### 2026-11-27（QQ 群聊提示词中的 Agent 称呼）
 
 - 仓库：`agentBot`、`taobot-tenant`。

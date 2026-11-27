@@ -147,8 +147,7 @@ class ChatPromptBuilder:
                 )
             history_messages = context.messages
 
-        normalized_grou、
-        p_context = (
+        normalized_group_context = (
             recent_group_context.strip() if recent_group_context is not None else ""
         )
         recent_group_messages: tuple[ChatMessage, ...] = ()

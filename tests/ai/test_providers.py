@@ -143,6 +143,9 @@ def response(protocol):
 
 @pytest.mark.parametrize("protocol", PROVIDERS)
 async def test_payload_and_sync_text(protocol):
+    """归档保留供应商原始协议字段，但不包含回显凭据和加密推理。"""
+    body = response(protocol)
+
     def handle(request):
         payload = json.loads(request.content)
         assert payload["model"] == "Qwen/X"
@@ -156,13 +159,18 @@ async def test_payload_and_sync_text(protocol):
         else:
             assert request.url.path == "/v1/api/chat"
             assert payload["options"]["num_predict"] == 123
-        return httpx.Response(200, json=response(protocol))
+        return httpx.Response(200, json={
+            **body, "api_key": "reflected-secret", "encrypted_content": "private-reasoning",
+            **({"instructions": "internal-prompt"} if protocol == "openai-responses" else {}),
+        })
 
     provider = PROVIDERS[protocol](ProviderTransport(httpx.MockTransport(handle)))
     try:
         result = await provider.complete(call(protocol))
         assert result.content == "你好\n\n世界"
         assert result.usage.total_tokens is None
+        assert result.llm_response == body
+        assert "llm_response" not in result.model_dump()
     finally:
         await provider.aclose()
 
@@ -213,6 +221,7 @@ class ByteStream(httpx.AsyncByteStream):
 
 @pytest.mark.parametrize("protocol", PROVIDERS)
 async def test_incremental_stream_and_resource_close(protocol):
+    """只向归档传递已完成的流；保存 Responses 终态或实际到达的各帧。"""
     stream = ByteStream(stream_body(protocol))
     provider = PROVIDERS[protocol](
         ProviderTransport(httpx.MockTransport(lambda req: httpx.Response(200, stream=stream)))
@@ -221,6 +230,11 @@ async def test_incremental_stream_and_resource_close(protocol):
         events = [event async for event in provider.stream(call(protocol))]
         assert [event.content for event in events if event.kind == "content"] == ["你", "好"]
         assert len([event for event in events if event.kind == "done"]) == 1
+        frames = [json.loads(line.removeprefix(b"data: ")) for line in stream.raw.splitlines()
+                  if line and line != b"data: [DONE]"]
+        assert events[-1].llm_response == (
+            frames[-1]["response"] if protocol == "openai-responses" else frames
+        )
         assert stream.closed
     finally:
         await provider.aclose()

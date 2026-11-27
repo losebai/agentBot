@@ -6,6 +6,7 @@ import { KnowledgeApi } from '../knowledge-api';
 import type { BufferTopic, BufferTopicDetail, KnowledgeEntry } from '../knowledge-types';
 import type { MemoryStatistics } from '../types';
 import { DetailDialog } from './DetailDialog';
+import { EvolutionLearning } from './EvolutionLearning';
 import { KnowledgeEntries } from './KnowledgeEntries';
 import { MaterialLibrary } from './MaterialLibrary';
 import { MemoryDetail } from './MemoryDetail';
@@ -22,6 +23,7 @@ const memoryTabs = [
   {id: 'memory', label: '长期记忆'},
   {id: 'topic', label: 'QQ 临时话题'},
   {id: 'knowledge', label: '知识条目'},
+  {id: 'learning', label: '知识学习记录'},
   {id: 'material', label: '素材库'},
 ] as const;
 
@@ -30,7 +32,7 @@ export function MemoryCenter({token}: {token: string}) {
   const [tab, setTab] = useState<(typeof memoryTabs)[number]['id']>('overview');
   return <div className="page-content">
     <div className="page-heading"><div><p className="eyebrow">MEMORY</p><h1>记忆中心</h1>
-      <p>查看记忆存量和今日召回，管理长期记忆与知识条目，追溯 QQ 临时话题并浏览素材。</p></div></div>
+      <p>查看记忆与知识学习记录，管理长期记忆和知识条目，追溯 QQ 临时话题并浏览素材。</p></div></div>
     <div className="mode-tabs memory-center-tabs" role="tablist" aria-label="记忆中心栏目" onKeyDown={event => {
       // 栏目组只占一个 Tab 焦点，方向键在栏目之间移动并切换内容。
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -49,6 +51,7 @@ export function MemoryCenter({token}: {token: string}) {
       {tab === 'memory' && <TaggedMemories token={token} />}
       {tab === 'topic' && <BufferTopics token={token} />}
       {tab === 'knowledge' && <KnowledgeEntries token={token} />}
+      {tab === 'learning' && <EvolutionLearning token={token} />}
       {tab === 'material' && <MaterialLibrary token={token} />}
     </div>
   </div>;

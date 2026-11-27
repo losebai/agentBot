@@ -19,6 +19,26 @@ const memoryLogType = '记忆日志';
 const memoryLogSource = 'python:agent_bot_memory_log';
 const statuses: Record<string, string> = {running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '未知'};
 
+/** 分开显示真实模型响应和宿主元数据；未曾归档的历史响应不从正文推断。 */
+function CallResponseData({ record, related = false }: {record: CallDetail; related?: boolean}) {
+  const data = record.data as Record<string, unknown> | null;
+  const original = (data?.full_fields ? data.original_data : data) as Record<string, unknown> | null;
+  const {llm_response, ...fields} = original ?? {};
+  const rounds = record.model_steps?.flatMap(step => step.result?.llm_response == null ? [] :
+    [{turn: step.turn, response: step.result.llm_response}]);
+  const legacyResponse = !record.source.startsWith('python:') && original &&
+    ['choices', 'output', 'done'].some(key => Object.hasOwn(original, key));
+  const response = rounds?.length ? rounds : legacyResponse ? original : llm_response;
+  const metadata = legacyResponse || llm_response !== undefined
+    ? original === data ? fields : {...data, original_data: fields}
+    : data;
+  const prefix = related ? '关联' : '';
+  return <>
+    <RecordJson title={`${prefix}响应数据`} value={response} empty="未记录 LLM 响应" />
+    <RecordJson title={`${prefix}记录元数据`} value={metadata} empty="未记录" />
+  </>;
+}
+
 /** 漏斗日志是宿主处理记录，模型调用另有独立归档。 */
 function recordType(record: CallSummary): string {
   if (record.source === memoryLogSource) return memoryLogType;
@@ -256,7 +276,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
         <h3>用户输入</h3><pre>{detail.content ?? '未记录'}</pre><h3>模型回复</h3><MarkdownRenderer content={detail.replay_context || '没有回复正文。'} />
         <RecordJson key={`context-${detail.id}`} title="请求上下文" value={detail.request_context} empty="历史记录未保存请求上下文。" />
       </>}
-      <RecordJson key={`data-${detail.id}`} title="响应数据" value={detail.data} empty="未记录" />
+      <CallResponseData key={detail.id} record={detail} />
       </>}
       {system && detail.type !== 'agent' && <SystemCallTrace record={detail} />}
       {detail.type === 'agent' && detail.execution_id && <div className="call-record-attachments">
@@ -276,7 +296,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
             <h4>输出</h4><MarkdownRenderer content={record.replay_context || '没有回复正文。'} />
             <RecordJson title="关联请求上下文" value={record.request_context} empty="未记录" />
           </>}
-          <RecordJson title="关联响应数据" value={record.data} empty="未记录" />
+          <CallResponseData record={record} related />
           {record.system_kind && record.type !== 'agent' && <SystemCallTrace record={record} />}
           {record.execution_id && record.type === 'agent' && <div className="call-record-attachments">
             <Button onClick={() => setSteps(record)}>查看关联附件</Button>

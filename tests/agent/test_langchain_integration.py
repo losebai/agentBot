@@ -20,6 +20,7 @@ from agent_bot.agent.errors import AgentError
 from agent_bot.agent.records import AgentRunStore
 from agent_bot.agent.service import AgentService
 from agent_bot.agent.tools.runtime import BoundTools
+from agent_bot.ai.call_records import CallRecordStore
 from agent_bot.ai.contracts import ModelCreate, ProviderCreate, ProviderUpdate, TextRequest
 from agent_bot.ai.credentials import CredentialResolver
 from agent_bot.ai.providers.langchain import LangChainProvider
@@ -59,7 +60,7 @@ async def test_plain_and_graph_agent_keep_snapshot_and_disable_external_tracing(
     seeded_model,
     monkeypatch,
 ):
-    """动态配置只影响下次请求，环境 tracing 开关不能外传当前消息。"""
+    """验证固定供应商快照、禁用外部追踪及两类调用的真实响应归档。"""
     catalog, provider_row, _ = seeded_model
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
@@ -143,6 +144,19 @@ async def test_plain_and_graph_agent_keep_snapshot_and_disable_external_tracing(
         assert sent[-1][0].startswith("https://updated.invalid/")
         assert sent[-1][1] == "Bearer new-key"
         assert "tools" not in sent[-1][2]
+        records = CallRecordStore(agent_params, connect=agent_database.connect)
+        ordinary_row, = (await records.list_calls(type="ordinary")).items
+        ordinary_record = await records.get_call(ordinary_row.id)
+        assert ordinary_record.data["llm_response"] == response("openai-chat")
+        assert "llm_response" not in ordinary.model_dump()
+        agent_row, = (await records.list_calls(type="agent")).items
+        agent_record = await records.get_call(agent_row.id)
+        rounds = [step for step in agent_record.model_steps if step.kind == "model_end"]
+        assert [step.turn for step in rounds] == [1, 2]
+        first_delta = rounds[0].result["llm_response"][0]["choices"][0]["delta"]
+        assert first_delta["tool_calls"][0]["function"] == {"name": "lookup"}
+        final_delta = rounds[1].result["llm_response"][0]["choices"][0]["delta"]
+        assert final_delta == {"content": "最终答案"}
     finally:
         await service.aclose()
 

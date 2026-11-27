@@ -336,7 +336,7 @@ class AgentModelCall(AiModel):
 
 
 class ModelTurn(AiModel):
-    """模型单轮结果；可见思考仅供历史归档，私有延续仅用于后续模型请求。"""
+    """模型单轮结果；响应与可见思考供历史归档，私有延续仅用于后续模型请求。"""
 
     content: str = ""
     thinking: str = Field(default="", exclude=True, repr=False)
@@ -344,6 +344,7 @@ class ModelTurn(AiModel):
     model: str = Field(min_length=1, max_length=255)
     usage: TokenUsage = Field(default_factory=TokenUsage)
     continuation: tuple[dict, ...] = Field(default=(), exclude=True, repr=False)
+    llm_response: dict | list[dict] | None = Field(default=None, exclude=True, repr=False)
 
 
 class ModelEvent(AiModel):

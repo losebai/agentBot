@@ -219,7 +219,7 @@ class LangChainProvider:
     def checked_message(
         self, message: AIMessage, call: AgentModelCall, state: WireState
     ) -> ModelTurn:
-        """验证 SDK 消息和终态，仅将可见思考文本传给归档，不公开模型延续。"""
+        """验证 SDK 消息和终态，归档脱敏响应，不公开模型私有延续。"""
         if not state.terminal:
             state.reject("missing_terminal")
         if state.finish_reason not in {"stop", "tool_calls"}:
@@ -265,7 +265,9 @@ class LangChainProvider:
             ]:
                 state.reject("final_output_mismatch")
             state.collect_thinking("\n\n".join(summaries))
-        return turn.model_copy(update={"thinking": state.thinking})
+        return turn.model_copy(update={
+            "thinking": state.thinking, "llm_response": state.archive_response(),
+        })
 
     async def stream_turn(self, call: AgentModelCall) -> AsyncIterator[ModelEvent]:
         """聚合 LangChain 消息块，文本逐块输出，工具参数完整后才能执行。"""
@@ -315,7 +317,8 @@ class LangChainProvider:
     async def complete(self, call: ProviderCall) -> ProviderResult:
         """普通请求共享协议和资源管理，不进入 Agent 执行图。"""
         turn = await self.complete_turn(self.agent_call(call))
-        return ProviderResult(content=turn.content, model=turn.model, usage=turn.usage)
+        return ProviderResult(content=turn.content, model=turn.model, usage=turn.usage,
+                              llm_response=turn.llm_response)
 
     async def stream(self, call: ProviderCall) -> AsyncIterator[ProviderDelta]:
         """普通流事件映射到既有 API，关闭传递到模型流。"""
@@ -324,7 +327,8 @@ class LangChainProvider:
                 if event.kind == "text_delta":
                     yield ProviderDelta(kind="content", content=event.delta or "")
                 else:
-                    yield ProviderDelta(kind="done", model=event.turn.model, usage=event.turn.usage)
+                    yield ProviderDelta(kind="done", model=event.turn.model, usage=event.turn.usage,
+                                        llm_response=event.turn.llm_response)
 
     async def aclose(self) -> None:
         """当前运行时退出后关闭公共池，不能留给 SDK 析构。"""

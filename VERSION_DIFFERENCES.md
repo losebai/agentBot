@@ -85,6 +85,15 @@
 
 ## 变更记录
 
+### 2026-11-27（QQ Agent 失败回复携带 Token 用量：已同步）
+
+- 仓库：`agentBot` 与 `taobot-tenant` 同步。
+- 范围：已结束模型轮次上报的用量在 Agent 失败时仍写入调用记录，并随现有 QQ 失败提示返回原会话；未知用量不填零，不重跑模型或工具。不改租户结算入口、页面或数据库结构。
+- 验证：两仓离线模拟工具轮产生用量后收尾失败，验证终态、用量和原会话投递；租户仓额外验证额度结算，检查目标 Ruff 与差异。
+- 实际结果：Agent 失败事件、调用归档及原 QQ 会话的固定失败提示使用同一份已知用量；未收到供应商用量时不虚报。设计见 [QQ Agent 失败反馈](docs/CONVERSATION_CONTEXT_DESIGN.md#qq-agent-失败反馈)。
+- 验证结果：以 `PYTHONPATH=src` 执行 `uv run --no-sync pytest -q -x --no-cov --allow-hosts=127.0.0.1,::1`，定向选择 `test_service.py`、`test_plugin.py`、`test_conversation_processor.py` 的失败归档、跨轮用量、超时及固定通知用例，主仓 37 项通过。租户仓额外选择 `test_tenant_token_quota.py` 的 `agent_finished_rounds_keep_reported_usage`：首轮 38 项通过、1 项失败（工具异常被现有逻辑转换成回执，未终止执行）；改用收尾模型超时模拟终态失败后，额度用例 2 项复验通过。目标 `ruff check` 与差异空白检查通过。
+- 边界：未部署、未调用真实模型或重发历史 QQ 请求；不从轮次数估算历史 Token，也不补造未上报的用量。
+
 ### 2026-11-27（暂停习惯演化与调用来源文案：已同步，定向验证通过）
 
 - 仓库：`agentBot` 与 `taobot-tenant` 同步。

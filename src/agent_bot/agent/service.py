@@ -213,7 +213,7 @@ class AgentService:
         ), provider
 
     async def complete(self, request, authority):
-        """QQ 中断携带正常草稿与成功工具回执数，失败说明不能否认已执行的工具。"""
+        """失败携带已上报用量和成功回执数，允许的 QQ 中断还保留正常草稿。"""
         text, result = "", None
         completed_tool_calls = 0
         async with aclosing(self.stream(request, authority)) as events:
@@ -231,7 +231,7 @@ class AgentService:
                             authority.entry == "qq" and event.code in PARTIAL_REPLY_ERRORS
                             and not contains_tool_call_markup(text)
                         ) else "",
-                        completed_tool_calls=completed_tool_calls,
+                        completed_tool_calls=completed_tool_calls, usage=event.usage,
                     )
                 elif event.kind == "done":
                     result = AgentCompletion(content=text, **event.metadata.model_dump())
@@ -252,9 +252,11 @@ class AgentService:
         artifacts = []
 
         def event(kind, **values):
-            """统一分配执行内事件序号。"""
+            """分配执行内序号；失败事件携带终止前已经收到的模型用量。"""
             nonlocal sequence
             sequence += 1
+            if kind == "error" and prepared is not None:
+                values["usage"] = prepared.reported_usage
             return AgentEvent(kind=kind, execution_id=execution_id, sequence=sequence, **values)
 
         async def save(method, value):
@@ -489,7 +491,8 @@ class AgentService:
                                     content=text,
                                     duration_ms=int((time.monotonic() - started) * 1000),
                                     model=final.model if final else None,
-                                    usage=final.usage if final else TokenUsage(),
+                                    usage=(prepared.reported_usage if prepared else None)
+                                    or TokenUsage(),
                                     error_code=error_code,
                                 ),
                             )

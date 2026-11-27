@@ -455,6 +455,7 @@ class RoutingAiClient:
                 completed_tool_calls=(
                     error.completed_tool_calls if isinstance(error, AgentError) else 0
                 ),
+                usage=error.usage if isinstance(error, AgentError) else None,
             ) from error
 
     async def generate_media(

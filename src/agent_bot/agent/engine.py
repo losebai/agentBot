@@ -22,6 +22,7 @@ from agent_bot.agent.graph import build_agent_graph
 from agent_bot.agent.tools.langchain import LangChainTools
 from agent_bot.agent.tools.runtime import BoundTools
 from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS
+from agent_bot.ai.contracts import TokenUsage
 from agent_bot.media.contracts import MediaScope, ValidatedImage
 
 if TYPE_CHECKING:
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class PreparedRun:
-    """预检后的不可变调用参数及整个执行持有的图片作用域。"""
+    """预检后的调用参数、图片作用域及已收到的模型用量。"""
 
     execution_id: str
     request: AgentRequest
@@ -47,6 +48,25 @@ class PreparedRun:
     evolution_prompt: str = ''
     # 服务端运行快照决定预算；不能从管理对话或模型参数覆盖。
     maximum_context_chars: int = DEFAULT_CONTEXT_MAX_CHARS
+    reported_usage: TokenUsage | None = None
+
+    def record_usage(self, usage: TokenUsage) -> None:
+        """收到模型用量即累计，后续校验、工具失败或取消不能抹去已上报消耗。"""
+        counts = [value for value in (usage.prompt_tokens, usage.completion_tokens)
+                  if value is not None]
+        if usage.total_tokens is None and counts:
+            usage = usage.model_copy(update={"total_tokens": sum(counts)})
+        if not usage.model_dump(exclude_none=True):
+            return
+        previous = self.reported_usage
+        if previous is None:
+            self.reported_usage = usage
+        else:
+            total = [value for value in (previous.total_tokens, usage.total_tokens)
+                     if value is not None]
+            self.reported_usage = previous.add(usage).model_copy(
+                update={"total_tokens": sum(total) if total else None},
+            )
 
 
 class AgentEngine:

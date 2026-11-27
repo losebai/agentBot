@@ -118,7 +118,6 @@ class AgentState(TypedDict, total=False):
     total: int
     seen: set[str]
     completed: ModelTurn
-    usage: TokenUsage
     rejections: dict[str, ToolResult]
     image_queued: bool
 
@@ -186,11 +185,12 @@ def build_agent_graph(
                 # 开始与结果共用确认门闩，锁避免不同调用误消费对方的保存确认。
                 await acknowledged.wait()
 
-    async def finish(turn: int, model: str, usage: TokenUsage) -> None:
+    async def finish(turn: int, model: str) -> None:
         """模型回答或后台图片入队均以真实模型和累计用量完成父请求。"""
         await emit("done", turn, metadata=AgentCompletionMetadata(
             execution_id=prepared.execution_id, request_id=prepared.request.request_id,
-            model=model, usage=usage, duration_ms=0, record_saved=False,
+            model=model, usage=prepared.reported_usage or TokenUsage(),
+            duration_ms=0, record_saved=False,
         ))
 
     def image_queued(call: ToolCall, result: ToolResult) -> bool:
@@ -297,6 +297,8 @@ def build_agent_graph(
                                 await emit("text_delta", turn, delta=event.delta)
                             elif event.kind == "turn_end":
                                 completed = event.turn
+                                if completed is not None:
+                                    prepared.record_usage(completed.usage)
                     if completed is None or text != completed.content:
                         raise AgentError("AGENT_MODEL_RESPONSE_INVALID")
                     if (
@@ -412,19 +414,13 @@ def build_agent_graph(
             trace["llm_response"] = completed.llm_response
         if trace:
             await emit("model_end", turn, result=trace)
-        previous = state.get("usage")
-        usage = (
-            completed.usage
-            if previous is None
-            else previous.add(completed.usage)
-        )
         if final_only and completed.calls:
             raise AgentError("AGENT_TOOL_LIMIT", status_code=422)
         if not completed.calls:
             if not completed.content.strip():
                 raise AgentError("AGENT_MODEL_RESPONSE_INVALID")
-            await finish(turn, completed.model, usage)
-        return {"messages": base, "turn": turn, "completed": completed, "usage": usage}
+            await finish(turn, completed.model)
+        return {"messages": base, "turn": turn, "completed": completed}
 
     async def finalize(state: AgentState) -> AgentState:
         """收尾轮只根据已有结果回答，模型无法再获得工具定义。"""
@@ -563,7 +559,7 @@ def build_agent_graph(
                 # 开画文案已经由网关发送；终止同批剩余调用及后续模型，不能等待或重复提交。
                 if not completed.content.strip():
                     await emit("text_delta", turn, delta="图片任务已提交，完成后会自动发送。")
-                await finish(turn, completed.model, state["usage"])
+                await finish(turn, completed.model)
                 return {"messages": messages, "total": total, "image_queued": True}
         return {"messages": messages, "total": total}
 

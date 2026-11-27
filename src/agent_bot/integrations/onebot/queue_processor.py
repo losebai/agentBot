@@ -1321,7 +1321,7 @@ class ConversationQueueProcessor:
             )
 
     async def _deliver_failure(self, job: ConversationJob, error: Exception) -> None:
-        """将成功工具回执数与错误码传给独立说明，禁用工具不能被误解成原任务无权限。"""
+        """模型失败直接反馈已知用量，其他说明仅使用安全的错误事实。"""
 
         if (
             job.ai_job_id is not None
@@ -1346,6 +1346,7 @@ class ConversationQueueProcessor:
             await self._reply_gateway.send_processing_error(
                 self._bot_provider(job.bot_id), scene=job.scene,
                 target_id=job.group_id or job.user_id,
+                usage=error.usage if isinstance(error, (ChatAiError, AgentError)) else None,
             )
             return
         unavailable_workflow = isinstance(error, WorkflowNotFoundError)

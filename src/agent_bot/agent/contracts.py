@@ -394,6 +394,7 @@ class AgentEvent(AiModel):
     code: str | None = None
     message: str | None = None
     metadata: AgentCompletionMetadata | None = None
+    usage: TokenUsage | None = None
     duration_ms: int = 0
     status_code: int | None = None
     attachment: MediaAssetView | None = None

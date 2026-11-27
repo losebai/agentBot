@@ -441,10 +441,15 @@ async def test_model_answer_enters_gateway_once_without_rewriting_or_truncation_
 
 
 @pytest.mark.integration
-async def test_chat_model_failure_explains_without_committing_failed_answer(
-    monkeypatch: pytest.MonkeyPatch, chat_plugin, reply_chat: AsyncMock,
+@pytest.mark.parametrize("total_tokens", [None, 120])
+async def test_chat_model_failure_sends_fixed_error_without_global_model_fallback(
+    monkeypatch: pytest.MonkeyPatch, chat_plugin, reply_chat: AsyncMock, total_tokens: int | None,
 ) -> None:
-    """主模型失败只发送一次脱敏解释，不提交或重放失败回答与原工具。"""
+    """仅用脱敏文案和已上报用量通知原 QQ 私聊，不调用备用模型。"""
+    from agent_bot.agent.errors import AgentError
+    from agent_bot.ai.contracts import TokenUsage
+    from agent_bot.ai.routing import RoutingAiClient
+    from agent_bot.models import LlmRequestOptions
 
     matcher = Mock(send=AsyncMock(), finish=AsyncMock(side_effect=FinishedException))
     with pytest.raises(FinishedException):
@@ -453,9 +458,23 @@ async def test_chat_model_failure_explains_without_committing_failed_answer(
             mention_handler=AsyncMock(return_value=None),
         )
     job = chat_plugin.conversation_queue.enqueue.await_args.args[0]
-    generate = AsyncMock(side_effect=ChatAiUnavailableError(
-        "private detail", error_code="AI_UPSTREAM_UNAVAILABLE",
-    ))
+    agent = Mock(complete=AsyncMock(side_effect=AgentError(
+        "AI_UPSTREAM_UNAVAILABLE", status_code=503,
+        usage=TokenUsage(total_tokens=total_tokens) if total_tokens is not None else None,
+    )))
+    router = RoutingAiClient(
+        Mock(), agent_service=agent, timeout_seconds=5,
+        default_options=LlmRequestOptions(), mcp_services=(),
+    )
+
+    async def generate_with_agent(*args, **kwargs):
+        """用真实聊天路由把失败用量传给队列。"""
+        return await router.complete(
+            model="offline", prompt=job.prompt, request_id=job.request_id,
+            session_id=job.session_id, messages=(), use_agent=True, use_web_search=False,
+        )
+
+    generate = AsyncMock(side_effect=generate_with_agent)
     monkeypatch.setattr(chat_plugin.chat_service, "generate_queued", generate)
 
     @asynccontextmanager
@@ -472,17 +491,15 @@ async def test_chat_model_failure_explains_without_committing_failed_answer(
     with pytest.raises(ChatAiUnavailableError) as error:
         await processor.generate(job)
     await processor.deliver_failure(job, error.value)
-    bot.send_private_msg.assert_awaited_once_with(
-        user_id=10001, message=Message("模型生成的校验回复。"),
-    )
+    expected = "这次处理失败了，请稍后再试。"
+    if total_tokens is not None:
+        expected += "\n已上报 Token 用量：120"
+    bot.send_private_msg.assert_awaited_once_with(user_id=10001, message=Message(expected))
+    agent.complete.assert_awaited_once()
     assert len(bot.mock_calls) == 1
     commit.assert_not_awaited()
     generate.assert_awaited_once()
-    reply_chat.assert_awaited_once()
-    assert reply_chat.await_args.kwargs["use_agent"] is True
-    instruction = reply_chat.await_args.kwargs["instruction"]
-    assert "TASK_FAILED" in instruction and "ChatAiUnavailableError" in instruction
-    assert "AI_UPSTREAM_UNAVAILABLE" in instruction and "private detail" not in instruction
+    reply_chat.assert_not_awaited()
 
 
 @pytest.mark.integration

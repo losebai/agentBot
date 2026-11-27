@@ -74,11 +74,15 @@ async def test_expired_deadline_still_archives_partial_output(
 
 
 @pytest.mark.parametrize("tool_failed", [False, True])
-async def test_model_failure_preserves_only_successful_tool_receipt_count(
+async def test_model_failure_preserves_usage_and_successful_tool_receipt_count(
     agent_database, agent_params, seeded_model, tool_failed,
 ):
-    """模型收尾失败仍携带真实成功回执数量，错误工具不能计入成功，也不会重放。"""
+    """模型收尾失败仍携带已知用量及成功回执数量，不重放工具。"""
     from agent_bot.agent.contracts import ToolResult
+    from agent_bot.ai.call_records import CallRecordStore
+    from agent_bot.ai.contracts import TokenUsage
+
+    reported = TokenUsage(prompt_tokens=100, completion_tokens=20, total_tokens=120)
 
     class FailingFinalProvider(Provider):
         """模拟工具完成后模型协议故障。"""
@@ -88,6 +92,10 @@ async def test_model_failure_preserves_only_successful_tool_receipt_count(
             if call.final_only:
                 raise AgentError("AI_RESPONSE_INVALID")
             async for event in super().stream_turn(call):
+                if event.turn is not None:
+                    event = event.model_copy(update={"turn": event.turn.model_copy(update={
+                        "usage": reported,
+                    })})
                 yield event
 
     class ControlledTools(Tools):
@@ -106,6 +114,10 @@ async def test_model_failure_preserves_only_successful_tool_receipt_count(
         await service.complete(request(), ExecutionAuthority(entry="qq"))
     assert caught.value.completed_tool_calls == (0 if tool_failed else 1)
     assert caught.value.code == "AI_RESPONSE_INVALID"
+    assert caught.value.usage == reported
+    records = CallRecordStore(agent_params, connect=agent_database.connect)
+    saved, = (await records.list_calls(type="agent")).items
+    assert saved.status == "failed" and saved.usage.total_tokens == 120
     assert len(tools.invoked) == 1 and "private" not in str(caught.value)
     assert service.active == tools.active == 0
 

@@ -1,5 +1,7 @@
 """聊天服务及 QQ 队列共用的错误分类。"""
 
+from agent_bot.ai.contracts import TokenUsage
+
 
 class ChatAiError(RuntimeError):
     """聊天 AI 调用错误基类。"""
@@ -11,13 +13,15 @@ class ChatAiError(RuntimeError):
         status_code: int | None = None,
         error_code: str | None = None,
         completed_tool_calls: int = 0,
+        usage: TokenUsage | None = None,
     ) -> None:
-        """保留错误类别和成功工具回执数，避免上层解析异常或复制工具正文。"""
+        """保留错误类别、成功工具回执数及已上报用量，不复制工具正文。"""
 
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code
         self.completed_tool_calls = completed_tool_calls
+        self.usage = usage
 
 
 class ChatAiUnavailableError(ChatAiError):

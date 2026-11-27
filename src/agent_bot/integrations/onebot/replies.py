@@ -11,6 +11,7 @@ from typing import Any, Literal, NoReturn
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 from nonebot.matcher import Matcher
 
+from agent_bot.ai.contracts import TokenUsage
 from agent_bot.config import RuntimeConfig
 from agent_bot.integrations.onebot.outgoing import OutgoingRecorder
 from agent_bot.media.contracts import MediaAssetView
@@ -64,11 +65,14 @@ class OneBotReplyGateway:
 
     async def send_processing_error(
         self, bot: Bot, *, scene: Literal["private", "group"], target_id: str,
+        usage: TokenUsage | None = None,
     ) -> None:
-        """调用失败时发送固定提示，避免再次调用模型生成暴露内部模型引用的说明。"""
+        """发送固定失败提示及已报告用量，不重新调用模型或暴露内部模型引用。"""
+        text = "这次处理失败了，请稍后再试。"
+        if usage is not None and usage.total_tokens is not None:
+            text += f"\n已上报 Token 用量：{usage.total_tokens}"
         await self._send_bot_message(
-            bot, scene=scene, target_id=target_id,
-            message=Message("这次处理失败了，请稍后再试。"),
+            bot, scene=scene, target_id=target_id, message=Message(text),
         )
 
     async def send_reply_file(

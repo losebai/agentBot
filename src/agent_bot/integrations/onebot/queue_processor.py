@@ -102,6 +102,16 @@ ToolSession = AbstractAsyncContextManager[Any]
 logger = logging.getLogger(__name__)
 
 
+def _queued_chat_context(job: ConversationJob) -> ChatContext | None:
+    """恢复旧队列已有的 QQ 事件时间，不将入队时间当成发言时间。"""
+    context = job.chat_context
+    if context is not None and job.source_message_time is not None:
+        return context.model_copy(update={
+            "message_time": datetime.fromtimestamp(job.source_message_time, UTC),
+        })
+    return context
+
+
 _SILENT_FAILURES = (
     ChatRateLimitedError, ConversationQueueFullError, ConversationJobExpiredError,
 )
@@ -388,7 +398,7 @@ class ConversationQueueProcessor:
                             request_id=job.request_id,
                             user=job.user,
                             user_name=job.user_name,
-                            chat_context=job.chat_context,
+                            chat_context=_queued_chat_context(job),
                             image_urls=job.image_urls,
                             **({"image_material_ids": job.image_material_ids}
                                if job.image_material_ids else {}),
@@ -986,7 +996,7 @@ class ConversationQueueProcessor:
             await self._receive_queued(
                 job.session_id, job.prompt, request_id=job.request_id,
                 created_at=datetime.fromtimestamp(job.created_at, UTC),
-                chat_context=job.chat_context, generation_id=job.history_generation_id,
+                chat_context=_queued_chat_context(job), generation_id=job.history_generation_id,
                 **source_options,
             )
 
@@ -1279,7 +1289,8 @@ class ConversationQueueProcessor:
                             error.completed_tool_calls if isinstance(error, ChatAiError) else 0
                         ),
                         request_context={
-                            "prompt": job.prompt, "chat_context": job.chat_context.model_dump()
+                            "prompt": job.prompt,
+                            "chat_context": job.chat_context.model_dump(mode="json")
                             if job.chat_context is not None else None,
                             "chat_tools": list(job.chat_tools),
                         },

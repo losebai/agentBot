@@ -7,7 +7,7 @@ import threading
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -1018,8 +1018,9 @@ class MySqlRecentGroupContextStore:
         sender_name: str | None,
         content: str,
         delivery_id: str | None = None,
+        message_time: datetime | None = None,
     ) -> None:
-        """短事务追加群文本；可选出站投递标识随快照去重，兼容旧成员消息。"""
+        """短事务追加群文本及来源时间，已确认的出站消息按投递标识去重。"""
 
         policy = self.policy
         message = _normalize_group_message(
@@ -1027,6 +1028,7 @@ class MySqlRecentGroupContextStore:
             sender_name=sender_name,
             content=content,
             delivery_id=delivery_id,
+            message_time=message_time,
         )
         message = _fit_group_message(message, policy.max_chars)
         if message is None:
@@ -1253,19 +1255,23 @@ def _normalize_group_message(
     sender_name: str | None,
     content: str,
     delivery_id: str | None = None,
+    message_time: datetime | None = None,
 ) -> RecentGroupMessage:
-    """规范成员及确认出站消息，投递标识只用于群快照中的幂等追加。"""
+    """校验群消息及来源时间，不推断缺失的时区。"""
     normalized_sender_id = _validate_numeric_id(sender_id, "sender id")
     if sender_name is not None and not isinstance(sender_name, str):
         raise ChatMemoryValidationError("sender name must be text")
     if sender_name is not None and len(sender_name.encode("utf-8")) > 512:
         raise ChatMemoryValidationError("sender name exceeds size limit")
+    if message_time is not None and message_time.utcoffset() is None:
+        raise ChatMemoryValidationError("group message time requires a timezone")
     normalized_content = _validate_text(content, field_name="group content")
     return RecentGroupMessage(
         sender_id=normalized_sender_id,
         sender_name=sender_name,
         content=normalized_content,
         delivery_id=delivery_id,
+        message_time=message_time,
     )
 
 
@@ -1273,19 +1279,14 @@ def _fit_group_message(
     message: RecentGroupMessage,
     max_chars: int,
 ) -> RecentGroupMessage | None:
-    """裁剪可见正文时保留投递标识，避免预算变化破坏已发送消息去重。"""
+    """按渲染预算裁剪正文，保留来源时间和投递标识。"""
     rendered = message.render()
     if len(rendered) <= max_chars:
         return message
     content_chars = max_chars - (len(rendered) - len(message.content))
     if content_chars <= 0:
         return None
-    return RecentGroupMessage(
-        sender_id=message.sender_id,
-        sender_name=message.sender_name,
-        content=message.content[:content_chars],
-        delivery_id=message.delivery_id,
-    )
+    return replace(message, content=message.content[:content_chars])
 
 
 def _trim_group_messages(
@@ -1304,7 +1305,7 @@ def _rendered_group_size(messages: Sequence[RecentGroupMessage]) -> int:
 
 
 def _decode_group_messages(value: object) -> list[RecentGroupMessage]:
-    """兼容原成员消息 JSON，只为确认出站消息允许可选投递标识。"""
+    """兼容无时间的旧消息，明确拒绝格式不合法的来源时间。"""
     if not isinstance(value, (str, bytes)):
         raise ChatMemoryStoreError("group context payload is invalid")
     try:
@@ -1318,14 +1319,21 @@ def _decode_group_messages(value: object) -> list[RecentGroupMessage]:
         for item in raw:
             required = {"sender_id", "sender_name", "content"}
             if (not isinstance(item, Mapping) or not required <= set(item)
-                    or set(item) - required - {"delivery_id"}):
+                    or set(item) - required - {"delivery_id", "message_time"}):
                 raise ChatMemoryValidationError("group context item is invalid")
+            message_time = None
+            if "message_time" in item:
+                raw_time = item["message_time"]
+                if not isinstance(raw_time, str):
+                    raise ChatMemoryValidationError("group message time must be text")
+                message_time = datetime.fromisoformat(raw_time)
             messages.append(
                 _normalize_group_message(
                     sender_id=item["sender_id"],
                     sender_name=item["sender_name"],
                     content=item["content"],
                     delivery_id=item.get("delivery_id"),
+                    message_time=message_time,
                 )
             )
     except (KeyError, ValueError) as exc:
@@ -1334,7 +1342,7 @@ def _decode_group_messages(value: object) -> list[RecentGroupMessage]:
 
 
 def _encode_group_messages(messages: Sequence[RecentGroupMessage]) -> str:
-    """成员消息保持旧格式，确认出站消息额外保留投递去重标识。"""
+    """在群快照 JSON 中保存可选的带时区来源时间及投递去重标识。"""
     encoded = json.dumps(
         [
             {
@@ -1342,6 +1350,10 @@ def _encode_group_messages(messages: Sequence[RecentGroupMessage]) -> str:
                 "sender_name": message.sender_name,
                 "content": message.content,
                 **({"delivery_id": message.delivery_id} if message.delivery_id is not None else {}),
+                **(
+                    {"message_time": message.message_time.isoformat()}
+                    if message.message_time is not None else {}
+                ),
             }
             for message in messages
         ],

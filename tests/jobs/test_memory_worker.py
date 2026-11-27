@@ -70,6 +70,31 @@ async def test_worker_throttles_maintenance_and_refreshes_pause_without_inferenc
     assert store.record_daily_review.call_count == 3
 
 
+async def test_worker_uses_new_interval_without_restarting():
+    """缩短或延长周期均以最近完成时间为准，不提前或重复整理。"""
+    clock = [0.0]
+    store = store_double()
+    settings = settings_store()
+    maintenance = worker.MemoryWorker(store, clock=lambda: clock[0])
+    await maintenance.run_cycle(settings)
+
+    settings.load.return_value.config = config(chat_memory_maintenance_interval_seconds=60)
+    clock[0] = 59.0
+    assert await maintenance.run_cycle(settings) == 1
+    store.expire_due.assert_called_once_with(limit=500)
+    clock[0] = 60.0
+    await maintenance.run_cycle(settings)
+    assert store.expire_due.call_count == 2
+
+    settings.load.return_value.config = config(chat_memory_maintenance_interval_seconds=120)
+    clock[0] = 120.0
+    await maintenance.run_cycle(settings)
+    assert store.expire_due.call_count == 2
+    clock[0] = 180.0
+    await maintenance.run_cycle(settings)
+    assert store.expire_due.call_count == 3
+
+
 async def test_workers_share_expiration_and_review_with_restart(memory_store):
     """两个独立实例与重建后的实例复用事实版本和每日回执，不重复生成或遗忘。"""
     saved = memory_store.execute(

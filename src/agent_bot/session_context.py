@@ -16,7 +16,7 @@ from typing import Any, TypeVar
 
 import pymysql
 
-from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS
+from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS, QQ_TIME_PREFIX_CHARS
 from agent_bot.ai.database import query
 from agent_bot.database import database_connector
 from agent_bot.memory_store import ChatMemoryStoreError
@@ -150,11 +150,15 @@ class SessionContextStore:
                         and event["request_id"] == exclude_request_id
                     ):
                         continue
-                    content = self._preview(event)
+                    message_time = (event["created_at"] if event.get("delivery_id")
+                                    else event.get("message_time"))
+                    content = self._preview(event, with_time=message_time is not None)
                     if content:
                         messages.append(ChatMessage(
                             role=event["role"], content=content,
                             history_request_id=event["request_id"],
+                            history_time=datetime.fromisoformat(message_time).replace(tzinfo=UTC)
+                            if message_time is not None else None,
                         ))
                 total = sum(len(message.content) for message in messages)
                 while messages and (
@@ -187,9 +191,10 @@ class SessionContextStore:
         self, session_id: str, content: str, *, request_id: str,
         created_at: datetime | None = None, generation_id: str | None = None,
         source: dict[str, str] | None = None,
+        message_time: datetime | None = None,
         no_reply_reason: str | None = None,
     ) -> MemoryCompression | None:
-        """登记原文；已确定不回复时同事务结束保护，重复登记只读已提交回执。"""
+        """登记原文与独立的来源时间；重复登记只读回执，不用接收时间代替来源。"""
         _validate_content(content)
         validate_request_id(request_id)
         if request_id is None:
@@ -244,7 +249,12 @@ class SessionContextStore:
                 "committed": False, "active": True,
                 "source": bound_source,
             }
-            self._append(session, "user", content, request_id, at, source=bound_source)
+            time_fields = (
+                {"message_time": _utc(message_time).isoformat(timespec="microseconds")}
+                if message_time is not None else {}
+            )
+            self._append(session, "user", content, request_id, at,
+                         source=bound_source, **time_fields)
             if no_reply_reason is not None:
                 return self._finish_request(session, request_id, no_reply_reason=no_reply_reason)
             return self._compact(session)
@@ -806,17 +816,18 @@ class SessionContextStore:
                                    if not (event.get("origin") == "exchange"
                                            and event["request_id"] == request_id)]
 
-    def _preview(self, event: dict[str, Any]) -> str:
-        """模型副本保留内部未回复状态，素材标识完整保留且总长度仍有界。"""
+    def _preview(self, event: dict[str, Any], *, with_time: bool = False) -> str:
+        """模型副本先预留时间标签，再裁剪正文，保留素材标识和原调用失败说明。"""
         content = _context_content(event)
-        maximum = min(_MODEL_MESSAGE_CHARS, self.max_history_chars)
+        message_limit = _MODEL_MESSAGE_CHARS - (QQ_TIME_PREFIX_CHARS if with_time else 0)
+        maximum = min(message_limit, self.max_history_chars)
         if len(content) <= maximum:
             return content
         footer = "\n[内容已截断]"
         if event["material_ids"]:
             footer = ("\n[内容已截断，可使用 material_get 读取完整素材；素材 ID："
                       + ", ".join(event["material_ids"]) + "]")
-        # 超长原文裁切也保留宿主结果，后续模型不能把未回复或失败输入误认成待执行请求。
+        # 超长原文裁切仍保留原调用失败说明，不能把失败误认成成功。
         footer += content[len(event["content"]):]
         if len(footer) > maximum and event["material_ids"]:
             return ""
@@ -922,12 +933,10 @@ class SessionContextStore:
 
 
 def _context_content(event: dict[str, Any]) -> str:
-    """状态来自宿主独立字段，原始用户文本不能伪造已发送的助手事件。"""
+    """只渲染正文与原调用失败说明；未回复原因留在内部状态。"""
     content = event["content"]
     if reason := event.get("failure_reason"):
         content += f"\n[宿主记录：原调用失败；{reason}。后续失败说明不代表原请求成功。]"
-    if reason := event.get("no_reply_reason"):
-        content += f"\n[宿主记录：本条消息未回复；原因：{reason}。此状态未向用户发送。]"
     return content
 
 

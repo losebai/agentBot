@@ -4,6 +4,7 @@ import asyncio
 import base64
 import threading
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
 
 import nonebot
@@ -14,6 +15,7 @@ from nonebot.adapters.onebot.v11 import (
     GroupMessageEvent,
     Message,
     MessageSegment,
+    PokeNotifyEvent,
     PrivateMessageEvent,
 )
 from nonebot.adapters.onebot.v11.event import (
@@ -610,6 +612,97 @@ def group_event(
     )
 
 
+def poke_event(
+    *, group_id: int | None = None, user_id: int = 10001, target_id: int = 90001,
+) -> PokeNotifyEvent:
+    """按 OneBot 线缆格式解码通知，私聊通知不含群号。"""
+    event = Adapter.json_to_event({
+        "time": 1, "self_id": 90001, "post_type": "notice", "notice_type": "notify",
+        "sub_type": "poke", "user_id": user_id, "target_id": target_id,
+        **({"group_id": group_id} if group_id is not None else {}),
+    })
+    assert isinstance(event, PokeNotifyEvent)
+    return event
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("group", [False, True])
+async def test_poke_notice_generates_and_delivers_in_original_session(
+    app: App, chat_plugin, monkeypatch: pytest.MonkeyPatch, group: bool,
+) -> None:
+    """戳一戳通过真实队列处理器生成并投递，但不授权工具或写入用户原话。"""
+    event = poke_event(group_id=20001 if group else None)
+    message = group_event("") if group else private_event("")
+    validate = AsyncMock()
+    generate = AsyncMock(return_value="我在呢。")
+    receive = AsyncMock()
+    monkeypatch.setattr(chat_plugin.chat_service, "validate_queued", validate)
+    monkeypatch.setattr(chat_plugin.chat_service, "generate_queued", generate)
+    monkeypatch.setattr(chat_plugin.chat_service, "receive_queued", receive)
+    async with app.test_matcher(chat_plugin.poke_notice) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(Adapter), self_id="90001")
+        ctx.receive_event(bot, event)
+
+    enqueue = chat_plugin.conversation_queue.enqueue
+    enqueue.assert_awaited_once()
+    job = enqueue.await_args.args[0]
+    assert (job.bot_id, job.user_id, job.group_id) == ("90001", "10001", "20001" if group else None)
+    assert job.session_id == chat_plugin._event_context.session_id(bot, message)
+    assert job.chat_context == chat_plugin._event_context.chat_context(message).model_copy(
+        update={"sender_name": None},
+    )
+    assert job.memory_source_text is None and job.source_message_id is None
+    assert "QQ 事件" in job.prompt and "戳" in job.prompt
+    validate.assert_awaited_once_with(job.prompt)
+
+    sender = Mock(send_group_msg=AsyncMock(), send_private_msg=AsyncMock())
+    monkeypatch.setattr(chat_plugin, "_queued_bot", lambda bot_id: sender)
+    processor = chat_plugin._ConversationProcessor()
+    result = await processor.generate(job)
+    assert generate.await_args.args == (job.session_id, job.prompt)
+    assert generate.await_args.kwargs["chat_tools"] == ()
+    assert receive.await_args.kwargs["source"] == {"source_kind": "unknown", "scene": job.scene}
+    await processor.deliver_part(job, result, 0)
+    if group:
+        sender.send_group_msg.assert_awaited_once_with(group_id=20001, message=Message("我在呢。"))
+        sender.send_private_msg.assert_not_awaited()
+    else:
+        sender.send_private_msg.assert_awaited_once_with(user_id=10001, message=Message("我在呢。"))
+        sender.send_group_msg.assert_not_awaited()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "reason", ["other_target", "self_poke", "private_policy", "group_policy", "limit"],
+)
+async def test_poke_notice_rejects_before_agent_preflight(
+    app: App, chat_plugin, monkeypatch: pytest.MonkeyPatch, reason: str,
+) -> None:
+    """无关通知、不合权限或超限的事件不启动 Agent 预检，也不入队。"""
+    event = poke_event(
+        group_id=20001 if reason == "group_policy" else None,
+        user_id=90001 if reason == "self_poke" else 10001,
+        target_id=10002 if reason == "other_target" else 90001,
+    )
+    policy = AccessPolicy(allow_all=reason != "private_policy", blocked_groups={"20001"})
+    consume = Mock(return_value=reason != "limit")
+    validate = AsyncMock()
+    monkeypatch.setattr(chat_plugin, "access_policy", policy)
+    monkeypatch.setattr(chat_plugin.message_counter, "try_consume", consume)
+    monkeypatch.setattr(chat_plugin.chat_service, "validate_queued", validate)
+    async with app.test_matcher(chat_plugin.poke_notice) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(Adapter), self_id="90001")
+        ctx.receive_event(bot, event)
+        if reason == "other_target":
+            ctx.should_not_pass_rule(chat_plugin.poke_notice)
+    if reason == "limit":
+        consume.assert_called_once_with("10001")
+    else:
+        consume.assert_not_called()
+    validate.assert_not_awaited()
+    chat_plugin.conversation_queue.enqueue.assert_not_awaited()
+
+
 def mock_response(monkeypatch: pytest.MonkeyPatch, chat_plugin, answer: str) -> AsyncMock:
     """模拟队列模型结果，并经真实来源适配器与回复网关发送。"""
 
@@ -756,6 +849,7 @@ async def test_private_natural_chat_calls_service_and_sends_text_segment(
         "groupName": None,
         "senderId": "10001",
         "senderName": "tester",
+        "messageTime": datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC),
     }
 
 
@@ -1528,12 +1622,14 @@ async def test_group_natural_chat_requires_to_me(
 
 
 @pytest.mark.integration
-async def test_group_natural_chat_replies_to_bot_only_mention(
+@pytest.mark.parametrize("middle_mention", [False, True])
+async def test_group_natural_chat_replies_to_bot_mention(
     app: App,
     monkeypatch: pytest.MonkeyPatch,
     chat_plugin,
+    middle_mention: bool,
 ) -> None:
-    """纯 At 直接回复并保留群名片，自动回复决策模型故障不影响明确呼叫。"""
+    """纯 @ 和句中 @ 均直接回复，自动回复决策模型故障不影响明确呼叫。"""
 
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_auto_decision_enabled", True)
     decision = Mock(allows=AsyncMock(side_effect=AssertionError("direct mention must not decide")))
@@ -1542,7 +1638,10 @@ async def test_group_natural_chat_replies_to_bot_only_mention(
         {"user_id": 90001, "nickname": "机器人昵称", "card": "桃桃"},
     ]))
     respond = mock_response(monkeypatch, chat_plugin, "找我有什么事呀？")
-    event = group_event(Message(MessageSegment.at(90001)), to_me=True)
+    message = Message(MessageSegment.at(90001))
+    if middle_mention:
+        message = Message("请问 ") + message + Message(" 在吗？")
+    event = group_event(message, to_me=not middle_mention)
 
     async with app.test_matcher(chat_plugin.natural_chat) as ctx:
         adapter = nonebot.get_adapter(Adapter)
@@ -1552,7 +1651,7 @@ async def test_group_natural_chat_replies_to_bot_only_mention(
         ctx.should_finished(chat_plugin.natural_chat)
 
     respond.assert_awaited_once()
-    assert respond.await_args.args[1] == "桃桃"
+    assert respond.await_args.args[1] == ("请问 桃桃 在吗？" if middle_mention else "桃桃")
     chat_plugin.chat_service.generate_reply_queued.assert_not_awaited()
     decision.allows.assert_not_awaited()
 
@@ -1738,6 +1837,7 @@ async def test_group_natural_chat_passes_group_and_sender_context(
         "groupName": "测试交流群",
         "senderId": "10001",
         "senderName": "群名片",
+        "messageTime": datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC),
     }
 
 
@@ -1747,9 +1847,12 @@ async def test_group_natural_chat_reads_prior_group_text_without_persisting_curr
     monkeypatch: pytest.MonkeyPatch,
     chat_plugin,
 ) -> None:
-    """Verify group natural chat reads prior group text without persisting current twice."""
+    """群聊只读请求前快照，当前事件的时间随原话记录一次。"""
 
     respond = mock_response(monkeypatch, chat_plugin, "十点开会")
+    monkeypatch.setattr(
+        chat_plugin.chat_service.client, "current_agent_name", AsyncMock(return_value="桃桃"),
+    )
     monkeypatch.setattr(
         chat_plugin.plugin_config,
         "chat_group_recent_context_enabled",
@@ -1809,7 +1912,7 @@ async def test_group_natural_chat_reads_prior_group_text_without_persisting_curr
     assert "本条触发消息之后才出现" not in recent_context
     assert store.context(bot_id="90001", group_id="20001") == (
         "小明(QQ 10002)：明天十点开会\n"
-        "tester(QQ 10001)：几点开会？\n"
+        "[70-01-01 08:00] tester(QQ 10001)：几点开会？\n"
         "后来发言的人(QQ 10004)：本条触发消息之后才出现"
     )
 
@@ -1820,6 +1923,10 @@ async def test_passive_plain_group_text_is_recorded_for_later_context(
     monkeypatch: pytest.MonkeyPatch,
     chat_plugin,
 ) -> None:
+    """未触发回复的纯文本保留平台时间，群快照仍在线程中写入。"""
+    monkeypatch.setattr(
+        chat_plugin.chat_service.client, "current_agent_name", AsyncMock(return_value="桃桃"),
+    )
     monkeypatch.setattr(
         chat_plugin.plugin_config,
         "chat_group_recent_context_enabled",
@@ -1862,14 +1969,14 @@ async def test_passive_plain_group_text_is_recorded_for_later_context(
         ctx.receive_event(bot, event)
 
     assert store.context(bot_id="90001", group_id="20001") == (
-        "技术部小明(QQ 10002)：明天 十点开会"
+        "[70-01-01 08:00] 技术部小明(QQ 10002)：明天 十点开会"
     )
     assert store.record_threads
     assert all(thread_id != event_loop_thread for thread_id in store.record_threads)
     auto_speak.handle_group_message.assert_awaited_once()
     assert auto_speak.handle_group_message.await_args.args[1:] == (
         "20001",
-        "技术部小明(QQ 10002)：明天 十点开会",
+        "[70-01-01 08:00] 技术部小明(QQ 10002)：明天 十点开会",
     )
 
 
@@ -2048,22 +2155,28 @@ async def test_recent_group_context_ignores_plain_text_reply(
 
 
 @pytest.mark.integration
-async def test_recent_group_context_does_not_collect_current_nickname_trigger(
+@pytest.mark.parametrize("text", ["桃桃，几点开会？", "今天有特别关键词"])
+async def test_recent_group_context_skips_nickname_and_keyword_triggers(
     app: App,
     monkeypatch: pytest.MonkeyPatch,
     chat_plugin,
+    text: str,
 ) -> None:
+    """称呼和仅命中关键词的群消息都不会交给自动回复。"""
     monkeypatch.setattr(
         chat_plugin.plugin_config,
         "chat_group_recent_context_enabled",
         True,
     )
     monkeypatch.setattr(chat_plugin.plugin_config, "nickname", {"桃桃"})
+    monkeypatch.setattr(
+        chat_plugin.plugin_config, "chat_keyword_at_replies", {"特别关键词": "固定回复"},
+    )
     auto_speak = Mock()
     auto_speak.accepts_message.return_value = True
     auto_speak.handle_group_message = AsyncMock(return_value=True)
     monkeypatch.setattr(chat_plugin, "auto_speak_service", auto_speak)
-    event = group_event("桃桃，几点开会？", to_me=False)
+    event = group_event(text, to_me=False)
 
     async with app.test_matcher(chat_plugin.group_recent_context) as ctx:
         adapter = nonebot.get_adapter(Adapter)
@@ -2080,6 +2193,7 @@ async def test_recent_group_context_does_not_trigger_on_native_bot_mention(
     monkeypatch: pytest.MonkeyPatch,
     chat_plugin,
 ) -> None:
+    """OneBot 未设置 to_me 时，句中 @ 本机器人仍不能进入自动回复。"""
     monkeypatch.setattr(
         chat_plugin.plugin_config,
         "chat_group_recent_context_enabled",
@@ -2090,8 +2204,8 @@ async def test_recent_group_context_does_not_trigger_on_native_bot_mention(
     auto_speak.handle_group_message = AsyncMock(return_value=True)
     monkeypatch.setattr(chat_plugin, "auto_speak_service", auto_speak)
     event = group_event(
-        Message([MessageSegment.at(90001), MessageSegment.text(" 你好")]),
-        to_me=True,
+        Message("请问 ") + MessageSegment.at(90001) + Message(" 在吗？"),
+        to_me=False,
     )
 
     async with app.test_matcher(chat_plugin.group_recent_context) as ctx:
@@ -2709,7 +2823,7 @@ async def test_group_keyword_reply_uses_llm_and_mentions_sender(
     assert "KEYWORD_REPLY" in reply_chat.await_args.kwargs["instruction"]
     assert "固定回复 [CQ:at,qq=all]" in reply_chat.await_args.kwargs["instruction"]
     assert store.context(bot_id="90001", group_id="20001") == (
-        "tester(QQ 10086)：小派，这里包含特别关键词"
+        "[70-01-01 08:00] tester(QQ 10086)：小派，这里包含特别关键词"
     )
     auto_speak.handle_group_message.assert_not_awaited()
     decision.allows.assert_not_awaited()

@@ -1,6 +1,7 @@
 """本地聊天入口复用模型目录、请求预算及错误分类。"""
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,7 +14,7 @@ from agent_bot.ai.routing import RoutedModelGuard, RoutingAiClient
 from agent_bot.model_guard import ModelNotAvailableError
 from agent_bot.model_router import ContentModelRouter
 from agent_bot.models import ChatContext, ChatMessage, LlmRequestOptions
-from agent_bot.services.chat import ChatService
+from agent_bot.services.chat import ChatService, prompting
 from agent_bot.services.replies import (
     FeatureUnavailableFacts,
     LlmReplyComposer,
@@ -197,20 +198,28 @@ async def test_model_guard_uses_local_catalog(catalog, ai_params, ai_database):
 
 
 @pytest.mark.parametrize("bot_id", [None, "90001"])
-async def test_qq_long_history_reserves_source_budget_before_agent_request(bot_id):
-    """带或不带 botId 的长历史均完整穿过 Agent 路由，保留 QQ 来源且不改变存储。"""
+@pytest.mark.parametrize("use_agent", [False, True])
+async def test_qq_long_history_reserves_source_budget_before_agent_request(
+    bot_id, use_agent, monkeypatch,
+):
+    """普通文本和 Agent 均区分跨午夜的发言、处理时间与无来源时间的历史。"""
     requests = []
+    monkeypatch.setattr(prompting, "datetime", SimpleNamespace(
+        now=lambda _: datetime(2026, 11, 27, 16, 3, tzinfo=UTC),
+    ))
 
-    class Agent:
-        """只接收已验证的真实Agent请求，不连接QQ、MCP或模型。"""
+    async def complete(request, *args):
+        """保留真正经路由验证的请求，不连接外部模型。"""
+        requests.append(request)
+        return SimpleNamespace(content="离线回答")
 
-        async def complete(self, request, authority):
-            """校验发生在路由边界，本替身只记录成功到达的请求。"""
-            requests.append(request)
-            return SimpleNamespace(content="离线回答")
-
-    router = RoutingAiClient(None, agent_service=Agent(), agent_code="taotao", timeout_seconds=500,
-                             default_options=LlmRequestOptions(), mcp_services=())
+    upstream = SimpleNamespace(
+        complete=complete, aclose=AsyncMock(),
+        catalog=SimpleNamespace(get_system_prompt=AsyncMock(return_value="")),
+    )
+    router = RoutingAiClient(upstream, agent_service=upstream, agent_code="taotao",
+                             timeout_seconds=500, default_options=LlmRequestOptions(),
+                             mcp_services=())
     store = ConversationStore(history_turns=500, max_sessions=2, ttl_seconds=60)
     for index in range(55):
         store.commit_exchange("s", f"旧提问-{index}", f"旧回答-{index}", request_id=f"old-{index}")
@@ -222,21 +231,30 @@ async def test_qq_long_history_reserves_source_budget_before_agent_request(bot_i
         session_secret="offline-session-secret-32-characters-long",
     )
     try:
-        answer = await chat.generate_queued(
-            "s", "当前问题", request_id="qq-current", chat_context=ChatContext(
-                botId=bot_id, scene="group", groupId="20001", senderId="10001", senderName="bai",
-            ),
+        context = ChatContext(
+            botId=bot_id, scene="group", groupId="20001", senderId="10001", senderName="bai",
+            messageTime=datetime(2026, 11, 27, 15, 58, tzinfo=UTC),
         )
+        if use_agent:
+            answer = await chat.generate_queued(
+                "s", "当前问题", request_id="qq-current", chat_context=context,
+            )
+        else:
+            answer = await chat.ask_once("s", "当前问题", system_prompt="", chat_context=context)
         assert answer == "离线回答"
-        assert len(requests) == 1 and len(requests[0].messages) == 112
+        assert len(requests) == 1
         assert requests[0].messages[0].role == "system"
         assert "QQ 消息来源字段" in requests[0].messages[0].content
         assert "对其他成员说的你不代表在与你对话" in requests[0].messages[0].content
         assert "不代他人提交绘图或其他任务" in requests[0].messages[0].content
-        assert tuple(requests[0].messages[1:-1]) == tuple(before)
-        assert requests[0].messages[-2].content == "旧回答-54"
+        assert tuple(requests[0].messages[1:-2]) == (tuple(before) if use_agent else ())
+        assert requests[0].messages[-2].current_context
+        assert "本轮处理时间 (北京时间 UTC+8)：[26-11-28 00:03]" in (
+            requests[0].messages[-2].content
+        )
         assert not any("当前真实发言人" in message.content for message in requests[0].messages)
         assert requests[0].messages[-1].content.endswith("bai：当前问题")
+        assert requests[0].messages[-1].content.startswith("[26-11-27 23:58] ")
         assert store.messages("s") == before
     finally:
         await chat.aclose()

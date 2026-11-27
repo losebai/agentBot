@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
-from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS, format_qq_context
+from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS, format_qq_context, qq_time_label
 from agent_bot.models import ChatContext, ChatMessage
 from agent_bot.services.chat.errors import EmptyPromptError, PromptTooLongError
 from agent_bot.state import ConversationContext
@@ -134,6 +135,12 @@ class ChatPromptBuilder:
             message.model_copy(update={"current_context": True})
             for message in current_system_messages
         )
+        if chat_context is not None:
+            current_system_messages += (ChatMessage(
+                role="system", current_context=True,
+                content=f"本轮处理时间 (北京时间 UTC+8)：{qq_time_label(datetime.now(UTC))}。"
+                "消息开头的时间是该条消息的来源时间，不是处理时间。未标注的历史消息时间未知。",
+            ),)
         history_messages: Sequence[ChatMessage] = ()
         memory_messages: tuple[ChatMessage, ...] = ()
         if persist_history:
@@ -178,7 +185,10 @@ class ChatPromptBuilder:
             )
 
         # 历史窗口由会话策略控制，不再按固定消息数逐轮滑动，以保留可缓存的历史前缀。
-        history = [_bounded_history_message(message) for message in history_messages]
+        history = [
+            _bounded_history_message(message, show_time=chat_context is not None)
+            for message in history_messages
+        ]
         history_chars = sum(len(message.content) for message in history)
         start = 0
         # 日志允许独立、连续的助手事件，逐条移除最旧消息，不补造用户或要求配对。
@@ -194,8 +204,12 @@ class ChatPromptBuilder:
         return messages
 
 
-def _bounded_history_message(message: ChatMessage) -> ChatMessage:
-    """只裁切本次模型历史副本，保留角色和请求身份，不修改持久轮次或日志。"""
+def _bounded_history_message(message: ChatMessage, *, show_time: bool) -> ChatMessage:
+    """仅在 QQ 模型历史副本标注来源时间，前缀随正文一同计入裁切预算。"""
+    if show_time and message.history_time is not None:
+        message = message.model_copy(update={
+            "content": f"{qq_time_label(message.history_time)} {message.content}",
+        })
     if len(message.content) <= _MAX_MESSAGE_CHARS:
         return message
     marker = "\n[历史内容过长，已截断]"

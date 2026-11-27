@@ -9,9 +9,11 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from random import random
 from typing import Literal, Protocol
 
 from agent_bot.config import in_active_time_range
+from agent_bot.evolution.store import DEFAULT_MOOD
 from agent_bot.group_context import RecentGroupContextStoreProtocol
 from agent_bot.models import ChatContext, ChatToolName
 from agent_bot.services.auto_speak_decision import (
@@ -39,6 +41,7 @@ AvailableToolsProvider = Callable[[], Sequence[ChatToolName]]
 ConversationContextProvider = Callable[[str], Awaitable[ConversationContext]]
 AutoSpeakMetadataProvider = Callable[[], Awaitable[ChatContext]]
 AgentNameProvider = Callable[[str, str], Awaitable[str]]
+AgentMoodProvider = Callable[[str, str], Awaitable[int]]
 
 _DECISION_LOCK = asyncio.Lock()
 _AUTO_SPEAK_CONTEXT_RULE = (
@@ -70,6 +73,7 @@ class AutoSpeakService:
         context_builder: AutoSpeakContextBuilder,
         recent_context_store: RecentGroupContextStoreProtocol,
         agent_name_provider: AgentNameProvider,
+        agent_mood_provider: AgentMoodProvider,
         bot_provider: BotProvider,
         bot_id: str,
         group_ids: set[str] | frozenset[str],
@@ -113,6 +117,7 @@ class AutoSpeakService:
         self._context_builder = context_builder
         self._recent_context_store = recent_context_store
         self._agent_name_provider = agent_name_provider
+        self._agent_mood_provider = agent_mood_provider
         self._bot_provider = bot_provider
         self._bot_id = bot_id
         self._group_ids = tuple(sorted(group_ids))
@@ -153,28 +158,49 @@ class AutoSpeakService:
         )
 
     async def run(self) -> None:
-        """仅在 interval 模式持续运行，每轮完成后等待完整间隔。"""
+        """仅在定时模式运行，每轮完成后等待本轮心情对应的间隔。"""
 
         if not self.runs_on_interval:
             return
         await self._sleep(self._initial_delay_seconds)
         while True:
+            delay = self._interval_seconds
             try:
-                await self.run_once()
+                _, delay = await self._run_cycle()
             except Exception as exc:
                 self._report_error(exc)
-            await self._sleep(self._interval_seconds)
+            await self._sleep(delay)
+
+    @staticmethod
+    def _mood_interval(base: float, mood: int) -> float:
+        """80 分维持配置间隔，较低分拉长、较高分缩短，倍率有界。"""
+        return base * (2 * DEFAULT_MOOD - mood) / DEFAULT_MOOD
 
     async def run_once(self) -> AutoSpeakCycleResult:
-        """逐群读取背景与最后消息；没有有效输入时跳过决策和正文生成。"""
+        """执行一轮定时检查并返回统计，不等待下一轮。"""
+        result, _ = await self._run_cycle()
+        return result
+
+    async def _run_cycle(self) -> tuple[AutoSpeakCycleResult, float]:
+        """同一 QQ 的群共用运行 Agent，读一次心情决定暂停与下轮间隔。"""
 
         try:
             bot = self._bot_provider(self._bot_id)
         except Exception as exc:
             self._report_error(exc)
-            return AutoSpeakCycleResult(bot_available=False, sent=0, failed=0)
+            return (
+                AutoSpeakCycleResult(bot_available=False, sent=0, failed=0), self._interval_seconds,
+            )
         if bot is None:
-            return AutoSpeakCycleResult(bot_available=False, sent=0, failed=0)
+            return (
+                AutoSpeakCycleResult(bot_available=False, sent=0, failed=0), self._interval_seconds,
+            )
+
+        mood = await self._agent_mood_provider(self._bot_id, self._group_ids[0])
+        if mood == 0:
+            return (
+                AutoSpeakCycleResult(bot_available=True, sent=0, failed=0), self._interval_seconds,
+            )
 
         sent = 0
         failed = 0
@@ -193,17 +219,20 @@ class AutoSpeakService:
                 if await self._evaluate_group(
                     bot, group_id, snapshot.context, snapshot.latest_message.content,
                     agent_name=agent_name,
+                    message_interval_seconds=None,
                     chat_context=ChatContext(
                         scene="group", groupId=group_id,
                         senderId=snapshot.latest_message.sender_id,
                         senderName=snapshot.latest_message.sender_name,
+                        messageTime=snapshot.latest_message.message_time,
                     ),
                 ):
                     sent += 1
             except Exception as exc:
                 failed += 1
                 self._report_error(exc)
-        return AutoSpeakCycleResult(bot_available=True, sent=sent, failed=failed)
+        delay = max(60, self._mood_interval(self._interval_seconds, mood))
+        return AutoSpeakCycleResult(bot_available=True, sent=sent, failed=failed), delay
 
     async def handle_group_message(
         self,
@@ -220,16 +249,23 @@ class AutoSpeakService:
 
         if not self.accepts_message(str(bot.self_id), group_id) or not trigger_message.strip():
             return False
-        now = self._clock()
-        last_check = self._last_message_checks.get(group_id)
-        if last_check is not None and now - last_check < self._message_interval_seconds:
-            # 间隔内直接跳过，不把调度节流写入会话宿主记录。
-            return False
         try:
+            mood = await self._agent_mood_provider(self._bot_id, group_id)
+            if mood == 0:
+                return False
+            if self._message_interval_seconds == 0 and mood < DEFAULT_MOOD:
+                # 不限间隔时没有可拉长的基准，用放行比例减少低心情时的模型调用。
+                if random() * DEFAULT_MOOD >= mood:
+                    return False
+            interval = self._mood_interval(self._message_interval_seconds, mood)
+            last_check = self._last_message_checks.get(group_id)
+            if last_check is not None and self._clock() - last_check < interval:
+                return False
             replied = await self._evaluate_group(
                 bot, group_id, recent_group_context, trigger_message,
                 agent_name=agent_name,
                 chat_context_provider=chat_context_provider,
+                message_interval_seconds=interval,
             )
         except Exception as exc:
             self._report_error(exc)
@@ -249,6 +285,7 @@ class AutoSpeakService:
         recent_group_context: str | None,
         trigger_message: str,
         *,
+        message_interval_seconds: float | None,
         chat_context: ChatContext | None = None,
         agent_name: str | None = None,
         chat_context_provider: AutoSpeakMetadataProvider | None = None,
@@ -289,11 +326,11 @@ class AutoSpeakService:
             # 等待其他群决策期间可能已跨过结束时间，不再发起模型请求。
             if not in_active_time_range(self._active_time_range, self._wall_clock()):
                 return False
-            if self._trigger_mode == "message":
+            if message_interval_seconds is not None:
                 # 排队其他群时不提前计时；在实际调用前复核，静默和失败也消耗间隔。
                 now = self._clock()
                 last_check = self._last_message_checks.get(group_id)
-                if last_check is not None and now - last_check < self._message_interval_seconds:
+                if last_check is not None and now - last_check < message_interval_seconds:
                     return False
                 self._last_message_checks[group_id] = now
             result = await self._decision_client.decide_auto_speak(

@@ -70,15 +70,26 @@ async def test_memory_maintenance_purges_expired_buffer_after_capture_is_disable
 async def test_memory_maintenance_sleeps_and_review_survives_group_cleanup_failure(
     chat_plugin, monkeypatch,
 ):
-    """群临时背景故障不阻断事实复盘，每轮维护前休眠且不调用模型。"""
+    """群临时背景故障不阻断事实复盘，下一轮读取更新后的维护间隔。"""
+
+    def update_interval(*, limit: int) -> int:
+        """模拟等待结束后、复盘完成前发布新的运行配置。"""
+        monkeypatch.setattr(
+            chat_plugin.plugin_config, "chat_memory_maintenance_interval_seconds", 900,
+        )
+        return 0
+
     sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
     monkeypatch.setattr(chat_plugin.asyncio, "sleep", sleep)
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_tagged_memory_enabled", True)
     group = Mock(cleanup_expired=Mock(side_effect=chat_plugin.ChatMemoryStoreError("offline")))
-    store = Mock(expire_due=Mock(return_value=0), record_daily_review=Mock(return_value={
-        "date": "2026-11-04", "status_counts": {}, "conflict_count": 0,
-        "expiring_count": 0, "stale_candidates": [], "revision_count": 0,
-    }))
+    store = Mock(
+        expire_due=Mock(side_effect=update_interval),
+        record_daily_review=Mock(return_value={
+            "date": "2026-11-04", "status_counts": {}, "conflict_count": 0,
+            "expiring_count": 0, "stale_candidates": [], "revision_count": 0,
+        }),
+    )
     monkeypatch.setattr(chat_plugin, "group_recent_context_store", group)
     monkeypatch.setattr(chat_plugin, "_tagged_memory_store", store)
     monkeypatch.setattr(
@@ -86,8 +97,7 @@ async def test_memory_maintenance_sleeps_and_review_survives_group_cleanup_failu
     )
     with pytest.raises(asyncio.CancelledError):
         await chat_plugin._memory_cleanup_loop()
-    assert sleep.await_count == 2
-    assert all(call.args == (3600,) for call in sleep.await_args_list)
+    assert [call.args for call in sleep.await_args_list] == [(3600,), (900,)]
     store.expire_due.assert_called_once_with(limit=500)
     store.record_daily_review.assert_called_once_with()
 

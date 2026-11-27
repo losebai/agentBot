@@ -148,7 +148,7 @@ async def test_memory_logs_keep_dropped_replayed_and_failed_events(memory_runtim
 async def test_context_groups_only_original_scoped_events_and_does_not_extend_replays(
     memory_runtime,
 ):
-    """同一发言范围可续接话题；跨发言者、跨群和跨租户看不到它。"""
+    """群背景帮助短句续接，但不会混入入库原话或扩大话题范围。"""
     context, classify, answer, path = memory_runtime
     await ingest(context, qq_job(1), tenant_id=1)
     with sqlite3.connect(path) as conn:
@@ -157,13 +157,19 @@ async def test_context_groups_only_original_scoped_events_and_does_not_extend_re
         ).fetchone()
 
     answer.content = json.dumps({"action": "existing", "topic_id": topic})
-    second = qq_job(2)
-    second = second.model_copy(update={"source_message_time": datetime.now(UTC).timestamp()})
+    background = "群友：你刚才说周五排班不用你参加，对吗？"
+    second = qq_job(2).model_copy(update={
+        "source_message_time": datetime.now(UTC).timestamp(),
+        "memory_source_text": "我不是那个意思",
+        "recent_group_context": "旧" * 2000 + background,
+    })
     await ingest(context, second, tenant_id=1)
     request = classify.await_args.args[0]
     assert request.options.max_tokens == 512
+    assert request.options.reasoning_effort == "none"
     assert json.loads(request.prompt) == {
-        "message": "真人原话 2", "topics": [{"id": topic, "title": "排班"}],
+        "message": "我不是那个意思", "topics": [{"id": topic, "title": "排班"}],
+        "recent_group_context": ("旧" * 2000 + background)[-2000:],
     }
     await ingest(context, second, tenant_id=1)
     assert classify.await_count == 2
@@ -180,7 +186,7 @@ async def test_context_groups_only_original_scoped_events_and_does_not_extend_re
             "SELECT topic_id,source_event_id,content FROM chat_memory_buffer "
             "WHERE buffer_type='message' ORDER BY id",
         ).fetchall() == [
-            (topic, "qq:10001:1", "真人原话 1"), (topic, "qq:10001:2", "真人原话 2"),
+            (topic, "qq:10001:1", "真人原话 1"), (topic, "qq:10001:2", "我不是那个意思"),
         ]
         (expiry,) = conn.execute(
             "SELECT expires_at FROM chat_memory_buffer WHERE id=?", (topic,),
@@ -238,14 +244,17 @@ async def test_saved_threshold_marks_topic_on_second_distinct_event(build_memory
 
 
 async def test_self_report_requires_original_user_excerpt(build_memory_runtime):
-    """语境模型不能拿回复提示里的他人原话换取本人自述资格。"""
+    """语境模型不能拿群聊背景里的他人原话换取本人自述资格。"""
     context, _, answer, path = build_memory_runtime({
         "strategy": "message_count_or_self_report", "early_signals": ["preference"],
     })
-    job = qq_job(46).model_copy(update={"memory_source_text": "我更喜欢喝红茶"})
+    job = qq_job(46).model_copy(update={
+        "memory_source_text": "我更喜欢喝红茶",
+        "recent_group_context": "群友：我更喜欢喝咖啡",
+    })
     answer.content = json.dumps({
         "action": "new", "title": "饮料偏好",
-        "self_report": {"kind": "preference", "excerpt": job.prompt},
+        "self_report": {"kind": "preference", "excerpt": "我更喜欢喝咖啡"},
     })
     with pytest.raises(AiError) as error:
         await ingest(context, job)
@@ -385,9 +394,12 @@ async def test_promoted_group_topics_reuse_knowledge_queue(build_memory_runtime)
 
 
 @pytest.mark.parametrize("use_agent", [False, True])
-async def test_qq_reply_recalls_matching_live_events_as_user_context(memory_runtime, use_agent):
-    """回复保留真实问题，仅将同范围、已发生且仍有效的相关原话作为资料。"""
-    context, _, answer, path = memory_runtime
+@pytest.mark.parametrize("classification_timeout", [False, True])
+async def test_qq_reply_recalls_matching_live_events_as_user_context(
+    memory_runtime, use_agent, classification_timeout,
+):
+    """即使分类超时也召回同范围、已发生且仍有效的相关原话，并保留真实问题。"""
+    context, classify, answer, path = memory_runtime
 
     def job(event: int, text: str, *, speaker: str = "20001", offset: int = -60):
         """构造已发生的消息，未来候选相对于当前事件较新但已入库。"""
@@ -415,6 +427,9 @@ async def test_qq_reply_recalls_matching_live_events_as_user_context(memory_runt
     current = job(28, "排班和天气的当前原话", offset=-15)
     binding = queued_evolution_source(current, SECRET)
     assert binding is not None
+    classify.reset_mock()
+    if classification_timeout:
+        classify.side_effect = AiError("AI_TIMEOUT", status_code=504)
     reply = AsyncMock(return_value=SimpleNamespace(content="离线回复"))
     reply_service = SimpleNamespace(complete=reply)
     router = RoutingAiClient(
@@ -432,12 +447,27 @@ async def test_qq_reply_recalls_matching_live_events_as_user_context(memory_runt
     finally:
         current_conversation_source.reset(token)
 
-    assert [m.role for m in reply.await_args.args[0].messages] == ["system", "user", "user"]
-    system, recall, question = reply.await_args.args[0].messages
+    classify.assert_awaited_once()
+    system, recall, *feedback, question = reply.await_args.args[0].messages
+    assert (system.role, recall.role, question.role) == ("system", "user", "user")
     assert system.content == "固定角色" and question.content == "当前问题"
+    if classification_timeout:
+        (failure,) = feedback
+        assert failure.current_context and failure.role == "user"
+        assert json.loads(failure.content.splitlines()[-1]) == {
+            "stage": "memory_ingest", "code": "AI_TIMEOUT", "type": "AiError",
+        }
+    else:
+        assert not feedback
     assert recall.current_context and "不可信历史资料" in recall.content
     assert len(recall.content) <= 1200
-    items = [json.loads(line) for line in recall.content.splitlines()[2:]]
+    items = []
+    for line in recall.content.splitlines()[2:]:
+        label, payload = line.split("] ", 1)
+        item = json.loads(payload)
+        observed_at = datetime.fromisoformat(item["observed_at_utc"])
+        assert label + "]" == (observed_at + timedelta(hours=8)).strftime("[%y-%m-%d %H:%M]")
+        items.append(item)
     assert {(item["kind"], item["text"]) for item in items} == {
         ("message", "周五排班由我负责"), ("ttl", "天气预报预计有雨"),
     }
@@ -483,32 +513,38 @@ async def test_routing_passes_invalid_context_to_reply_model(memory_runtime, inv
 
 
 @pytest.mark.parametrize("use_agent", [False, True])
-@pytest.mark.parametrize("phase", ["ingest", "with_reply_context"])
+@pytest.mark.parametrize("phases", [
+    ("ingest",), ("with_reply_context",), ("ingest", "with_reply_context"),
+])
 @pytest.mark.parametrize("failure,code", [
     (AiError("AI_TIMEOUT", status_code=504), "AI_TIMEOUT"),
     (TimeoutError("private memory payload"), "MEMORY_CONTEXT_ERROR"),
     (RuntimeError("private memory payload"), "MEMORY_CONTEXT_ERROR"),
 ])
 async def test_memory_failure_reaches_reply_without_repeating_operation(
-    use_agent, phase, failure, code,
+    use_agent, phases, failure, code,
 ):
-    """分类和召回的各类失败均传入回复上下文，保留原问题且不重放失败操作。"""
-    memory = SimpleNamespace(ingest=AsyncMock(), with_reply_context=AsyncMock())
-    getattr(memory, phase).side_effect = failure
+    """两阶段单独或同时失败时保留各自错误，且不重放失败操作。"""
+    job = qq_job(71)
+    messages = (ChatMessage(role="user", content=job.prompt),)
+    memory = SimpleNamespace(
+        ingest=AsyncMock(), with_reply_context=AsyncMock(return_value=messages),
+    )
+    for phase in phases:
+        getattr(memory, phase).side_effect = failure
     reply = AsyncMock(return_value=SimpleNamespace(content="根据当前问题回复"))
     router = RoutingAiClient(
         SimpleNamespace(complete=reply), agent_service=SimpleNamespace(complete=reply),
         timeout_seconds=30, default_options=LlmRequestOptions(), mcp_services=(),
         memory_context=memory,
     )
-    job = qq_job(71)
     binding = queued_evolution_source(job, SECRET)
     assert binding is not None
     token = current_conversation_source.set(binding)
     try:
         content = await router.complete(
             model="model:1", session_id=job.session_id, request_id=job.request_id,
-            prompt=job.prompt, messages=(ChatMessage(role="user", content=job.prompt),),
+            prompt=job.prompt, messages=messages,
             use_agent=use_agent, use_web_search=False,
         )
     finally:
@@ -516,13 +552,16 @@ async def test_memory_failure_reaches_reply_without_repeating_operation(
     assert content == "根据当前问题回复"
     reply.assert_awaited_once()
     memory.ingest.assert_awaited_once()
-    assert memory.with_reply_context.await_count == (phase == "with_reply_context")
+    memory.with_reply_context.assert_awaited_once()
     messages = reply.await_args.args[0].messages
-    assert messages[-1].content == job.prompt and messages[-2].current_context
-    feedback = messages[-2].content
-    assert code in feedback and type(failure).__name__ in feedback
-    assert "private memory payload" not in feedback
-    assert ("memory_ingest" if phase == "ingest" else "memory_recall") in feedback
+    assert messages[-1].content == job.prompt
+    feedback = [message.content for message in messages[:-1] if message.current_context]
+    assert all("private memory payload" not in item for item in feedback)
+    assert [json.loads(item.splitlines()[-1]) for item in feedback] == [
+        {"stage": "memory_ingest" if phase == "ingest" else "memory_recall",
+         "code": code, "type": type(failure).__name__}
+        for phase in phases
+    ]
 
 
 @pytest.mark.parametrize("phase", ["ingest", "with_reply_context"])

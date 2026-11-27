@@ -83,6 +83,7 @@ async def test_auto_speak_submits_a_normal_group_conversation_job(
             context_builder=AutoSpeakContextBuilder(),
             recent_context_store=StaticContextStore(),
             agent_name_provider=current_agent_name,
+            agent_mood_provider=AsyncMock(return_value=80),
             bot_provider=lambda bot_id: nonebot.get_bots().get(bot_id),
             bot_id="90001",
             group_ids={"20001"},

@@ -49,6 +49,24 @@ class EvolutionStore(AiDatabase):
             return {'profile': profile['content'] if profile else None, 'mood': mood}
         return await self.run(read)
 
+    async def agent_mood(self, agent_code: str | None) -> int:
+        """自动发言只读取当前启用角色的心情，不加载共享档案。"""
+        if not agent_code:
+            raise AgentError('AGENT_REQUIRED', status_code=422)
+
+        def read(connection):
+            """只有真实且启用的 Agent 在没有心情记录时使用初始分。"""
+            row = query(connection, 'SELECT a.enabled,m.score FROM agent_bot_agent a '
+                        'LEFT JOIN agent_bot_agent_mood m ON m.agent_id=a.id '
+                        'WHERE a.code=%s', (agent_code,), one=True)
+            if row is None:
+                raise AgentError('AGENT_CONFIG_NOT_FOUND', status_code=404)
+            if not row['enabled']:
+                raise AgentError('AGENT_CONFIG_DISABLED', status_code=409)
+            return DEFAULT_MOOD if row['score'] is None else row['score']
+
+        return await self.run(read)
+
     async def profile_evidence(self) -> tuple[str | None, list[dict]]:
         """只取明确全局共享且当前有效的记忆，使用摘要识别证据变化。"""
         def read(connection):

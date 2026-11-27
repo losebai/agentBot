@@ -86,13 +86,16 @@ class SessionDeliveryStore:
         created_at: datetime | None = None,
         generation_id: str | None = None,
         source: dict[str, str] | None = None,
+        message_time: datetime | None = None,
         no_reply_reason: str | None = None,
     ) -> MemoryCompression | None:
-        """原样传递事件身份，已知沉默的群消息在一个异步事务中登记并结束。"""
+        """原样传递事件身份与时间，已知沉默的消息在一个异步事务中登记并结束。"""
         store = self._store_provider()
         source_options = {"source": source} if source is not None else {}
         if no_reply_reason is not None:
             source_options["no_reply_reason"] = no_reply_reason
+        if message_time is not None:
+            source_options["message_time"] = message_time
         return await finish_database_write(
             lambda: store.record_received(
                 session_id,

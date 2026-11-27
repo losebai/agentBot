@@ -33,9 +33,13 @@
 .agent-character-overview { display: grid; grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); gap: 32px; align-items: center; padding: 24px; margin: 24px 0; border: 1px solid #e6e3ee; border-radius: 20px; background: linear-gradient(115deg, #fff, #fcfaff); }
 /* 心情条占用预览卡片内的右列；空间不足时在同一张卡片内换行。 */
 .agent-mood { min-width: 0; }
-.agent-mood > h2 { margin: 0 0 12px; font-size: 14px; }
+.agent-mood-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 12px; }
+.agent-mood-heading h2 { margin: 0; font-size: 14px; }
+.agent-mood-summary { margin-inline-start: auto; white-space: nowrap; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agent-mood-summary strong { color: var(--text); }
+.agent-mood-labels { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; color: var(--text-secondary); font-size: 12px; }
 @media (min-width: 901px) {
-  .agent-character-overview:has(> .agent-mood) { grid-template-columns: minmax(230px, 300px) minmax(0, 1fr) minmax(140px, 22%); }
+  .agent-character-overview:has(> .agent-mood) { grid-template-columns: minmax(230px, 300px) minmax(0, 1fr) minmax(172px, 22%); }
 }
 @media (max-width: 900px) { .agent-character-overview > .agent-mood { grid-column: 1 / -1; } }
 .character-portrait-panel { min-width: 0; }

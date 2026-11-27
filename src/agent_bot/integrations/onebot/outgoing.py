@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterat
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from nonebot.adapters.onebot.v11 import Message
@@ -22,6 +23,7 @@ from agent_bot.media.errors import MediaError
 from agent_bot.memory_store import ChatMemoryStoreError
 from agent_bot.services.chat_timing import chat_stage, chat_timing_scope
 from agent_bot.services.tool_operations import DeliveryEffect
+from agent_bot.session_context import ContextDelivery
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,9 @@ class OutgoingRecorder:
         materials_provider: Callable[[], Any],
         scope_provider: Callable[[str | None], Awaitable[DeliveryScope]],
         receipts_provider: Callable[[], Any] | None = None,
-        group_message_recorder: Callable[[DeliveryScope, str, str], Awaitable[None]] | None = None,
+        group_message_recorder: (
+            Callable[[DeliveryScope, str, str, datetime], Awaitable[None]] | None
+        ) = None,
     ) -> None:
         """按当前运行时解析依赖；可选群快照写入器只在真实投递确认后调用。"""
         self.service_provider = service_provider
@@ -184,7 +188,7 @@ class OutgoingRecorder:
         self, scope: DeliveryScope, key: str, text: str, ids: tuple[str, ...],
         sender: Callable[[], Awaitable[Any]], *, allow_empty_content: bool = False,
     ) -> Any:
-        """先确认出站回执再补群快照；仅表情回执允许没有可见正文。"""
+        """用已确认回执和其中的发送时间补群快照；表情回执允许没有正文。"""
         destination = _destination.get()
         if destination is not None:
             scope = replace(scope, bot_id=destination[0], group_id=destination[1])
@@ -202,12 +206,12 @@ class OutgoingRecorder:
                 await receipts.completed(delivery_id, "outgoing_message") if receipts else None
             )
         if effect is not None:
-            result = await self._finish_confirmed(
+            result, delivery = await self._finish_confirmed(
                 scope, delivery_id, signature, effect, None, receipts,
             )
         else:
             try:
-                result = await self._claim_and_send(
+                result, delivery = await self._claim_and_send(
                     store, receipts, scope, delivery_id, signature, text, ids, sender,
                     allow_empty_content=allow_empty_content,
                 )
@@ -222,7 +226,7 @@ class OutgoingRecorder:
             try:
                 # 主出站回执已持久化，补写失败重试只能复用回执，不能重发平台消息。
                 with chat_stage("outgoing_group_context"):
-                    await self.group_message_recorder(scope, delivery_id, text)
+                    await self.group_message_recorder(scope, delivery_id, text, delivery.created_at)
             except ChatMemoryStoreError as error:
                 raise ChatAiUnavailableError(
                     "已发送消息的群聊上下文等待保存",
@@ -234,8 +238,8 @@ class OutgoingRecorder:
         self, store: Any, receipts: Any, scope: DeliveryScope, delivery_id: str,
         signature: str, text: str, ids: tuple[str, ...], sender: Callable[[], Awaitable[Any]],
         *, allow_empty_content: bool = False,
-    ) -> Any:
-        """只为新的投递执行平台副作用，表情空正文由显式标记传入存储层。"""
+    ) -> tuple[Any, ContextDelivery]:
+        """只发送新投递，已完成的投递沿用保存的回执及确认时间。"""
         with chat_stage("outgoing_claim"):
             values = dict(
                 session_id=scope.session_id, generation_id=scope.generation_id,
@@ -246,7 +250,7 @@ class OutgoingRecorder:
                 values["allow_empty_content"] = True
             previous = await store.claim_delivery(**values)
         if previous is not None:
-            return {"message_id": previous.message_id} if previous.message_id else {}
+            return ({"message_id": previous.message_id} if previous.message_id else {}), previous
         with chat_stage("onebot_send"):
             result = await sender()
         reference = None
@@ -261,8 +265,8 @@ class OutgoingRecorder:
     async def _finish_confirmed(
         self, scope: DeliveryScope, delivery_id: str, signature: str,
         effect: Any, result: Any, receipts: Any,
-    ) -> Any:
-        """已确认的回执先持久化，再完成上下文；正文变更不能冒用旧回执。"""
+    ) -> tuple[Any, ContextDelivery]:
+        """先持久化回执，再返回已确认的上下文投递记录。"""
         if not isinstance(effect, DeliveryEffect) or effect.signature != signature:
             raise ValueError("outgoing delivery receipt conflicts")
         try:
@@ -270,7 +274,7 @@ class OutgoingRecorder:
                 with chat_stage("outgoing_receipt"):
                     await receipts.complete(delivery_id, "outgoing_message", signature, effect)
             with chat_stage("outgoing_context"):
-                await self.store_provider().finish_delivery(
+                delivery = await self.store_provider().finish_delivery(
                     delivery_id, effect.message_id, session_id=scope.session_id,
                 )
         except AiError as error:
@@ -281,9 +285,10 @@ class OutgoingRecorder:
                 ) from error
             raise
         self._confirmed.pop(delivery_id, None)
-        return result if result is not None else (
+        platform_result = result if result is not None else (
             {"message_id": effect.message_id} if effect.message_id is not None else {}
         )
+        return platform_result, delivery
 
     @staticmethod
     def _inline_bytes(value: object) -> bytes:

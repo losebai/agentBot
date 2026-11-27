@@ -289,6 +289,7 @@ async def test_decision_gates_real_auto_speak_queue_submission(job_database, cho
         context_builder=AutoSpeakContextBuilder(),
         recent_context_store=SimpleNamespace(context=lambda **kwargs: "近期话题"),
         agent_name_provider=current_agent_name,
+        agent_mood_provider=AsyncMock(return_value=80),
         bot_provider=lambda _: bot,
         bot_id="10001",
         group_ids={"10003"},

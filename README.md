@@ -677,7 +677,7 @@ Job 到期重新进入创建时绑定的 Agent 执行入口，使用 Agent 的�
 
 管理员可使用 `GET /api/v1/memory-reviews?limit=30` 查询复盘历史，使用响应的 `next_before` 作为下一页 `before` 日期。报告复用现有记忆操作回执表，无新增数据库结构；修改会话密钥后使用独立的新报告命名空间，旧回执保留。
 
-QQ 插件关闭时，可独立运行 `uv run taobot worker --memory-only` 继续维护长期记忆；加 `--once` 只执行一轮。该模式不装配模型客户端、不连接 QQ、不执行定时消息任务；启动后立即检查，此后每小时最多整理 500 条。每轮按 `chat_config_refresh_interval_seconds` 读取数据库中的 `chat_tagged_memory_enabled`，关闭后停止后续维护，恢复时立即检查；已开始的事务允许完成。空闲只休眠与刷新配置，不持续推理。可与 QQ 后台整理共存，事实版本与日报沿用数据库事务去重；单轮失败返回非零状态，常驻失败记录错误并休眠后重新读取配置。
+QQ 插件关闭时，可独立运行 `uv run taobot worker --memory-only` 继续维护长期记忆；加 `--once` 只执行一轮。该模式不装配模型客户端、不连接 QQ、不执行定时消息任务；启动后立即检查，此后按「记忆维护间隔」执行，每轮最多整理 500 条，默认每小时一次。Worker 按 `chat_config_refresh_interval_seconds` 刷新数据库配置；关闭 `chat_tagged_memory_enabled` 后停止后续维护，恢复时立即检查；已开始的事务允许完成。空闲只休眠与刷新配置，不持续推理。可与 QQ 后台整理共存，事实版本与日报沿用数据库事务去重；单轮失败返回非零状态，常驻失败记录错误并休眠后重新读取配置。
 
 自动发言在“机器人配置 → 自动回复设置”填写机器人 QQ 号和最多 20 个目标群，开启群近期上下文，保留至少 2 个 AI 并发名额，再启用 `chat_auto_speak_enabled`。`interval` 为定时判断（最短 60 秒），`message` 为合格群消息触发。启用统一自动决策时使用统一模型；否则通过 `chat_auto_speak_decision_backend` 选择决策方式，默认 `laya`。配置保存到所选数据库并热刷新，不增加表结构或要求额外 SQL 升级。
 

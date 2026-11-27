@@ -1,11 +1,13 @@
 """选择本地 AI 能力并保留请求授权和资源释放边界。"""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import SecretStr
+from pymysql.err import DatabaseError, InterfaceError
 
 from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority
 from agent_bot.agent.errors import PARTIAL_REPLY_ERRORS, AgentError
@@ -37,6 +39,31 @@ from agent_bot.state import current_conversation_source
 
 # 独立失败说明只表达已知事实，不能沿用普通聊天的长输出额度。
 FAILURE_EXPLANATION_MAX_TOKENS = 512
+
+
+@contextmanager
+def _memory_failure_feedback(
+    failures: list[ChatMessage], stage: Literal["memory_ingest", "memory_recall"],
+) -> Iterator[None]:
+    """向回复模型报告单个记忆阶段的故障，不泄露异常正文或拦截取消。"""
+    try:
+        yield
+    except (
+        DatabaseError, InterfaceError, LookupError, RuntimeError, TimeoutError, ValueError,
+    ) as error:
+        failures.append(ChatMessage(
+            role="user", current_context=True,
+            content=(
+                "## 记忆处理错误\n"
+                "以下阶段失败，请依据当前问题和已有有效资料继续回复。"
+                "不要声称该阶段成功或编造缺失的记忆。错误信息：\n"
+                + json.dumps({
+                    "stage": stage,
+                    "code": error.code if isinstance(error, AiError) else "MEMORY_CONTEXT_ERROR",
+                    "type": type(error).__name__,
+                }, ensure_ascii=False)
+            ),
+        ))
 
 
 @dataclass(frozen=True)
@@ -346,30 +373,15 @@ class RoutingAiClient:
                 messages or (ChatMessage(role="user", content=prompt),), chat_context,
             )
             if memory_context is not None and binding is not None:
-                stage = "memory_ingest"
-                try:
+                failures: list[ChatMessage] = []
+                with _memory_failure_feedback(failures, "memory_ingest"):
                     await memory_context.ingest(
                         binding, request_id=request_id, allow_knowledge=allow_knowledge,
                     )
-                    stage = "memory_recall"
+                with _memory_failure_feedback(failures, "memory_recall"):
                     messages = await memory_context.with_reply_context(messages, binding)
-                except Exception as error:
-                    # 错误作为本轮资料留给回复模型；不重试分类，也不把失败伪装为空记忆。
-                    failure = ChatMessage(
-                        role="user", current_context=True,
-                        content=(
-                            "## 记忆处理错误\n"
-                            "本轮记忆处理失败，请依据当前问题和已有有效资料继续回复。"
-                            "不要声称记忆处理成功或编造缺失的记忆。错误信息：\n"
-                            + json.dumps({
-                                "stage": stage,
-                                "code": error.code if isinstance(error, AiError)
-                                else "MEMORY_CONTEXT_ERROR",
-                                "type": type(error).__name__,
-                            }, ensure_ascii=False)
-                        ),
-                    )
-                    messages = (*messages[:-1], failure, messages[-1])
+                if failures:
+                    messages = (*messages[:-1], *failures, messages[-1])
             if decision.capability in {"agent", "media"}:
                 if self.agent_service is None:
                     raise AiError("AGENT_NOT_INITIALIZED", status_code=503)

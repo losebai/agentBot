@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +23,7 @@ from nonebot.adapters.onebot.v11 import (
     Message,
     MessageEvent,
     MessageSegment,
+    PokeNotifyEvent,
 )
 from nonebot.matcher import Matcher, current_bot, current_event
 from nonebot.plugin import PluginMetadata
@@ -112,7 +115,6 @@ from agent_bot.session_delivery import SessionDeliveryStore
 from agent_bot.session_schema import SessionContextSchema
 from agent_bot.settings import SettingsStore, VersionedSettings
 
-_MEMORY_CLEANUP_INTERVAL_SECONDS = 3600
 _MEMORY_CLEANUP_BATCH_SIZE = 500
 
 __plugin_meta__ = PluginMetadata(
@@ -304,8 +306,11 @@ _outgoing_recorder = OutgoingRecorder(
     service_provider=lambda: chat_service, store_provider=lambda: _session_delivery_store,
     materials_provider=lambda: _media_resources.materials, scope_provider=_outgoing_event_scope,
     receipts_provider=lambda: _tool_operations(),
-    group_message_recorder=lambda scope, delivery_id, text: _event_context.record_sent_group_text(
-        bot_id=scope.bot_id, group_id=scope.group_id, delivery_id=delivery_id, content=text,
+    group_message_recorder=lambda scope, delivery_id, text, confirmed_at: (
+        _event_context.record_sent_group_text(
+            bot_id=scope.bot_id, group_id=scope.group_id, delivery_id=delivery_id, content=text,
+            confirmed_at=confirmed_at,
+        )
     ),
 )
 _reply_gateway = OneBotReplyGateway(lambda: plugin_config, recorder=_outgoing_recorder)
@@ -670,11 +675,11 @@ async def initialize_chat_memory() -> None:
 
 
 async def _memory_cleanup_loop() -> None:
-    """清理临时群背景和记忆缓冲，推进长期事实的到期状态。"""
+    """按当前配置等待下一轮，再清理临时记录和推进长期事实到期。"""
 
     last_review_date = None
     while True:
-        await asyncio.sleep(_MEMORY_CLEANUP_INTERVAL_SECONDS)
+        await asyncio.sleep(plugin_config.chat_memory_maintenance_interval_seconds)
         try:
             group_deleted = await finish_database_write(
                 lambda: group_recent_context_store.cleanup_expired(
@@ -1120,6 +1125,7 @@ _matchers = build_plugin_matchers(
 )
 group_member_lifecycle = _matchers.group_member_lifecycle
 group_member_notice = _matchers.group_member_notice
+poke_notice = _matchers.poke_notice
 reset_command = _matchers.reset_command
 draw_command = _matchers.draw_command
 laya_command = _matchers.laya_command
@@ -1130,6 +1136,35 @@ naraka_search_command = _matchers.naraka_search_command
 keyword_at_reply = _matchers.keyword_at_reply
 natural_chat = _matchers.natural_chat
 group_recent_context = _matchers.group_recent_context
+
+
+@poke_notice.handle()
+async def handle_poke_notice(bot: Bot, event: PokeNotifyEvent) -> None:
+    """戳到本机器人时复用 Agent 队列，不把通知当作带原话的消息。"""
+    if str(event.self_id) != bot.self_id or event.user_id == event.self_id:
+        return
+    async with _runtime_lease():
+        if not await _event_context.is_authorized(event):
+            return
+        user_id = str(event.user_id)
+        if not message_counter.try_consume(user_id):
+            return
+        context = _event_context.chat_context(event)
+        prompt = chat_service.prepare_queued("[QQ 事件：当前用户戳了你一下。]")
+        await chat_service.validate_queued(prompt)
+        job_id = uuid.uuid4().hex
+        await conversation_queue.enqueue(ConversationJob(
+            jobId=job_id,
+            requestId=f"qq-{job_id}",
+            createdAt=time.time(),
+            sessionId=_event_context.session_id(bot, event),
+            botId=bot.self_id,
+            scene=context.scene,
+            groupId=context.group_id,
+            userId=user_id,
+            prompt=prompt,
+            chatContext=context,
+        ))
 
 
 _conversation_handler = ConversationHandler(

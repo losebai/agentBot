@@ -1,4 +1,4 @@
-import { Alert, Button, Tag, Timeline } from 'antd';
+import { Alert, Button, Card, Tag, Timeline } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { errorMessage } from '../api';
 import type { CatalogPage } from '../ai-types';
@@ -47,7 +47,7 @@ export function MemoryCenter({token}: {token: string}) {
         onClick={() => setTab(id)}>{label}</button>)}
     </div>
     <div role="tabpanel" id="memory-center-panel" aria-labelledby={`memory-tab-${tab}`}>
-      {tab === 'overview' && <MemoryOverview token={token} />}
+      {tab === 'overview' && <><MemoryOverview token={token} /><MemoryFunnelSummary /></>}
       {tab === 'memory' && <TaggedMemories token={token} />}
       {tab === 'topic' && <BufferTopics token={token} />}
       {tab === 'knowledge' && <KnowledgeEntries token={token} />}
@@ -55,6 +55,28 @@ export function MemoryCenter({token}: {token: string}) {
       {tab === 'material' && <MaterialLibrary token={token} />}
     </div>
   </div>;
+}
+
+/** 静态说明不依赖实时统计，也不表示当前已启用漏斗。 */
+function MemoryFunnelSummary() {
+  return <section aria-labelledby="memory-funnel-summary">
+    <Card size="small" title={<span id="memory-funnel-summary">QQ 记忆漏斗概要</span>}>
+      <ol>
+        <li>
+          <strong>划分话题：</strong>启用后，自动决策模型逐条参考真人原话和同一范围内最新创建的最多 30 个有效话题标题，
+          不读取话题内的历史原话。群聊中不同发言者的话题分开。
+        </li>
+        <li>
+          <strong>短期缓冲：</strong>同一件事追加到已有话题；有明确主题但没匹配则新建。
+          实时信息单独保留 2 小时；无关或缺少上下文的内容不保存。话题 24 小时未更新到期，最长保留 72 小时。
+        </li>
+        <li>
+          <strong>审核归档：</strong>达标只是取得资格。符合准入的内容才写入本人的长期记忆，
+          符合条件的群聊话题可送审为共享知识；送审不等于收录。
+        </li>
+      </ol>
+    </Card>
+  </section>;
 }
 
 /** 存量取当前值，召回取北京时间今日；两个接口的错误分别展示。 */

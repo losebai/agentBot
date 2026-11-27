@@ -162,6 +162,30 @@ def test_hindsight_settings_are_runtime_and_hide_the_api_key(admin_store, admin_
     assert "offline-secret" not in result.model_dump_json()
 
 
+@pytest.mark.parametrize("interval", [60, 86400])
+def test_memory_maintenance_interval_is_saved_as_runtime_setting(
+    admin_store, admin_runtime, interval,
+):
+    """维护周期在现有配置接口中可读写，保存后从数据库读回。"""
+    manager = service(admin_store, admin_runtime)
+    name = "chat_memory_maintenance_interval_seconds"
+    initial = next(field for field in manager.read().fields if field.name == name)
+    assert initial.value == 3600 and initial.kind == "number" and not initial.restart_required
+    saved = manager.update(update(1, **{name: interval}))
+    assert next(field for field in saved.fields if field.name == name).value == interval
+    assert admin_store.load().config.chat_memory_maintenance_interval_seconds == interval
+
+
+@pytest.mark.parametrize("interval", [59, 86401, 60.5])
+def test_memory_maintenance_interval_rejects_invalid_values(admin_store, admin_runtime, interval):
+    """越界和小数值不会替换原配置。"""
+    with pytest.raises(ValidationError):
+        service(admin_store, admin_runtime).update(
+            update(1, chat_memory_maintenance_interval_seconds=interval),
+        )
+    assert admin_store.load().revision == 1
+
+
 @pytest.mark.parametrize("maximum", [1, 120_000, 500_000, 2_000_000])
 def test_context_budget_is_saved_as_runtime_setting(admin_store, admin_runtime, maximum):
     """上下文正整数预算可超过旧硬编码值，保存后等待现有热刷新而非进程重启。"""

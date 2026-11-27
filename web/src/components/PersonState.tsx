@@ -4,11 +4,21 @@ import type { ReactNode } from 'react';
 import { errorMessage } from '../api';
 import { EvolutionApi, type PersonState } from '../evolution-api';
 
-/** 长度对应分数，颜色区分心情区间；空槽着色使零分也能辨认。 */
-function MoodProgress({ score }: { score: number }) {
-  const color = score < 40 ? '#d64550' : score < 70 ? '#b86b15' : '#24836b';
-  return <Progress aria-label="当前心情" percent={score} showInfo={false}
-    strokeColor={color} trailColor={`${color}22`} />;
+/** 状态文案和进度条沿用同一心情区间，未取得分数时不显示摘要。 */
+function MoodDisplay({ score }: { score: number | null | undefined }) {
+  const band = score == null ? null : score < 40 ? { score, label: '抑郁', color: '#d64550' }
+    : score < 70 ? { score, label: '平平常常', color: '#b86b15' } : { score, label: '活跃', color: '#24836b' };
+  return <aside className="agent-mood" aria-label="当前心情">
+    <div className="agent-mood-heading">
+      <h2>当前心情</h2>
+      {band && <span className="agent-mood-summary"><strong>{band.label}</strong> {band.score} / 100</span>}
+    </div>
+    {band ? <>
+      <Progress aria-label="当前心情" percent={band.score} showInfo={false}
+        strokeColor={band.color} trailColor={`${band.color}22`} />
+      <div className="agent-mood-labels"><span>抑郁</span><span>活跃</span></div>
+    </> : <p>{score === undefined ? '正在读取…' : '暂无心情记录。'}</p>}
+  </aside>;
 }
 
 /** 心情与档案共用一次读取，切换角色或离开页面时停用旧结果，不重建编辑表单。 */
@@ -37,11 +47,7 @@ export function PersonStatePanel({ token, agentId, active = true, children }: {
   const loading = current === undefined;
   const state = current?.state;
   const error = current?.error;
-  const mood = agentId !== null && !error && <aside className="agent-mood" aria-label="当前心情">
-    <h2>当前心情</h2>
-    {loading ? <p>正在读取…</p> : state && (state.mood === null ? <p>暂无心情记录。</p>
-      : <MoodProgress score={state.mood} />)}
-  </aside>;
+  const mood = agentId !== null && !error && <MoodDisplay score={state?.mood} />;
   const profile = <section className="panel agent-person-profile" aria-label="人物档案">
     <Space wrap><h2>人物档案</h2><Button loading={loading} onClick={() => setRefresh(value => value + 1)}>刷新档案与心情</Button></Space>
     {error && <Alert type="error" showIcon message={error} />}

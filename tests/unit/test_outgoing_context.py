@@ -2,6 +2,7 @@
 
 import base64
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -43,6 +44,7 @@ class Journal:
         row = self.rows[delivery_id]
         assert row.session_id == session_id
         row.message_id = message_id
+        row.created_at = datetime(2026, 11, 27, 9, 14)
         self.sent.append(row)
         return row
 

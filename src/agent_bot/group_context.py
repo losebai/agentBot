@@ -6,7 +6,10 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
+
+from agent_bot.ai.context import qq_time_label
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -17,6 +20,7 @@ class RecentGroupMessage:
     sender_name: str | None
     content: str
     delivery_id: str | None = None
+    message_time: datetime | None = None
 
     def __post_init__(self) -> None:
         """限制持久投递标识格式，旧的成员消息不要求提供标识。"""
@@ -29,12 +33,13 @@ class RecentGroupMessage:
     def render(
         self, *, bot_id: str | None = None, agent_name: str | None = None,
     ) -> str:
-        """当前入口消息使用当前 Agent 名称，不显示历史配置别名。"""
+        """用来源时间标注发言，机器人的显示名仍取当前 Agent 名称。"""
         sender_name = (
             agent_name if bot_id is not None and self.sender_id == bot_id else self.sender_name
         )
         sender = f"{sender_name}(QQ {self.sender_id})" if sender_name else f"QQ {self.sender_id}"
-        return f"{sender}：{self.content}"
+        prefix = f"{qq_time_label(self.message_time)} " if self.message_time is not None else ""
+        return f"{prefix}{sender}：{self.content}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +68,7 @@ class RecentGroupContextStoreProtocol(Protocol):
         sender_name: str | None,
         content: str,
         delivery_id: str | None = None,
+        message_time: datetime | None = None,
     ) -> None:
         """追加群消息；已确认的出站消息按投递标识去重。"""
         ...
@@ -113,6 +119,7 @@ class RecentGroupContextStore:
         sender_name: str | None,
         content: str,
         delivery_id: str | None = None,
+        message_time: datetime | None = None,
     ) -> None:
         """按机器人与群追加真实消息，恢复同一已确认投递不再次追加。"""
         now = self._clock()
@@ -122,6 +129,7 @@ class RecentGroupContextStore:
             sender_name=sender_name,
             content=content,
             delivery_id=delivery_id,
+            message_time=message_time,
         )
         rendered = message.render()
         if len(rendered) > self._max_chars:
@@ -133,6 +141,7 @@ class RecentGroupContextStore:
                 sender_name=message.sender_name,
                 content=message.content[:content_chars],
                 delivery_id=message.delivery_id,
+                message_time=message.message_time,
             )
         key = (str(bot_id), str(group_id))
         history = self._groups.get(key)

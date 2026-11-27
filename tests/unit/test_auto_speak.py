@@ -4,12 +4,18 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 
 from agent_bot.ai.chat_errors import ChatAiUnavailableError
 from agent_bot.group_context import RecentGroupContextStore, RecentGroupMessage, RecentGroupSnapshot
-from agent_bot.integrations.onebot.auto_speak import AutoSpeakCycleResult, AutoSpeakService
+from agent_bot.integrations.onebot import auto_speak
+from agent_bot.integrations.onebot.auto_speak import (
+    AgentMoodProvider,
+    AutoSpeakCycleResult,
+    AutoSpeakService,
+)
 from agent_bot.models import AutoSpeakDecisionResponse, ChatMessage, ChatToolName
 from agent_bot.services.auto_speak_decision import AutoSpeakContextBuilder
 from agent_bot.services.conversation_queue import ConversationJob
@@ -142,6 +148,7 @@ def make_service(
     clock: Callable[[], float] | None = None,
     active_time_range: str = "",
     wall_clock: Callable[[], datetime] | None = None,
+    agent_mood_provider: AgentMoodProvider | None = None,
 ) -> AutoSpeakService:
     """用离线依赖构造自动发言，并允许用固定时钟验证消息间隔。"""
 
@@ -155,6 +162,9 @@ def make_service(
         context_builder=AutoSpeakContextBuilder(),
         recent_context_store=context_store,
         agent_name_provider=lambda bot_id, group_id: _test_agent_name(),
+        agent_mood_provider=(
+            AsyncMock(return_value=80) if agent_mood_provider is None else agent_mood_provider
+        ),
         bot_provider=bot_provider,
         bot_id="90009",
         group_ids=group_ids,
@@ -181,6 +191,83 @@ def make_service(
 async def _test_agent_name() -> str:
     """为自动发言离线夹具提供固定当前 Agent 名称。"""
     return "测试 Agent"
+
+
+async def test_message_mood_changes_interval_and_pauses_without_recording():
+    """低、高心情使用不同边界，零分不调用模型或记录假决策，回升恢复。"""
+    mood = AsyncMock(return_value=40)
+    record = AsyncMock()
+    now = [0.0]
+    bot = FakeBot()
+    jobs = FakeJobSubmitter()
+    client = FakeDecisionClient([decision(True)] * 4)
+    service = make_service(
+        job_submitter=jobs, decision_client=client, context_store=FakeContextStore({}),
+        bot_provider=lambda _: bot, trigger_mode="message", message_interval_seconds=40,
+        clock=lambda: now[0], agent_mood_provider=mood,
+    )
+
+    async def check_at(stamp: float) -> bool:
+        """同一个群在可控时刻收到新的真实消息。"""
+        now[0] = stamp
+        return await service.handle_group_message(
+            bot, "88888", None, trigger_message="群消息", no_reply_recorder=record,
+        )
+
+    assert await check_at(0)
+    assert not await check_at(40)
+    assert await check_at(60)
+    mood.return_value = 100
+    assert not await check_at(89)
+    assert await check_at(90)
+    mood.return_value = 0
+    assert not await check_at(180)
+    mood.return_value = 80
+    assert await check_at(181)
+    assert len(client.calls) == len(jobs.jobs) == 4
+    record.assert_not_awaited()
+
+
+async def test_message_mood_reduces_checks_when_configured_interval_is_zero(monkeypatch):
+    """不限间隔时低分只放行部分消息，80 分恢复判断每条消息。"""
+    draws = iter((0.5, 0.49))
+    monkeypatch.setattr(auto_speak, "random", lambda: next(draws))
+    mood = AsyncMock(return_value=40)
+    bot = FakeBot()
+    client = FakeDecisionClient([decision(True)] * 2)
+    service = make_service(
+        job_submitter=FakeJobSubmitter(), decision_client=client,
+        context_store=FakeContextStore({}), bot_provider=lambda _: bot,
+        trigger_mode="message", agent_mood_provider=mood,
+    )
+    assert not await service.handle_group_message(bot, "88888", None, trigger_message="群消息")
+    assert await service.handle_group_message(bot, "88888", None, trigger_message="群消息")
+    mood.return_value = 80
+    assert await service.handle_group_message(bot, "88888", None, trigger_message="群消息")
+    assert len(client.calls) == 2
+
+
+@pytest.mark.parametrize("base,active_delay", [(60, 60), (120, 90)])
+async def test_interval_mood_pauses_and_resumes_on_next_cycle(base, active_delay):
+    """零分按基准间隔复查，回升后恢复，低分拉长间隔而高分保留定时下限。"""
+    mood = AsyncMock(side_effect=[0, 40, 100])
+    client = FakeDecisionClient([decision(False)] * 2)
+    sleeps: list[tuple[float, int]] = []
+
+    async def stop_after_three_rounds(delay: float) -> None:
+        """离线记录间隔及本轮决策次数，到第三轮结束后取消。"""
+        sleeps.append((delay, len(client.calls)))
+        if len(sleeps) == 4:
+            raise asyncio.CancelledError
+
+    service = make_service(
+        job_submitter=FakeJobSubmitter(), decision_client=client,
+        context_store=FakeContextStore({"88888": "群消息"}), bot_provider=lambda _: FakeBot(),
+        interval_seconds=base, sleep=stop_after_three_rounds, agent_mood_provider=mood,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await service.run()
+    assert sleeps == [(10, 0), (base, 0), (base * 1.5, 1), (active_delay, 2)]
 
 
 @pytest.mark.parametrize("outcome", [decision(True), decision(False), RuntimeError("failed")])
@@ -859,6 +946,7 @@ async def test_speak_enqueues_normal_group_chat_with_all_selected_tools() -> Non
         context_builder=AutoSpeakContextBuilder(),
         recent_context_store=FakeContextStore({"88888": "群聊上下文"}),
         agent_name_provider=lambda bot_id, group_id: _test_agent_name(),
+        agent_mood_provider=AsyncMock(return_value=80),
         bot_provider=lambda bot_id: bot,
         bot_id="90009",
         group_ids={"88888"},

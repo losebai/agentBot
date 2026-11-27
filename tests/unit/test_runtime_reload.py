@@ -10,6 +10,7 @@ import pytest
 
 from agent_bot.config import RuntimeConfig
 from agent_bot.content_classifier import ContentCategory
+from agent_bot.evolution.store import EvolutionStore
 from agent_bot.memory_store import (
     MySqlRecentGroupContextStore,
 )
@@ -548,7 +549,9 @@ async def test_runtime_state_rebuilds_recent_group_context_only_when_its_limits_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["laya", "llm"])
-async def test_runtime_state_builds_group_only_auto_speak(chat_plugin, backend) -> None:
+async def test_runtime_state_builds_group_only_auto_speak(
+    chat_plugin, backend, monkeypatch,
+) -> None:
     """替换运行时绑定消息独立间隔和决策依赖，LLM 不要求 MCP code。"""
     current = chat_plugin._runtime_state
     values = runtime_config_to_plain_values(current.config)
@@ -569,12 +572,16 @@ async def test_runtime_state_builds_group_only_auto_speak(chat_plugin, backend) 
     )
     candidate = RuntimeConfig.model_validate(values)
 
+    mood_reader = AsyncMock(return_value=0)
+    monkeypatch.setattr(EvolutionStore, "agent_mood", mood_reader)
     replacement = chat_plugin._build_runtime_state(candidate, current)
     try:
         service = replacement.auto_speak_service
         assert service is not None
         assert service.runs_on_interval is False
         assert service._message_interval_seconds == 23
+        assert await service._agent_mood_provider("940000000000001", "940000000000002") == 0
+        mood_reader.assert_awaited_once_with(replacement.ai_client.agent_code)
         assert service.accepts_message("940000000000001", "940000000000002") is True
         assert service.accepts_message("940000000000001", "940000000000003") is False
         if backend == "laya":

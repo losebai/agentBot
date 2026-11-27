@@ -43,11 +43,12 @@ async def test_file_gateway_preserves_complete_utf8_reply(scene):
 @pytest.mark.parametrize("tools", [(), ("memory",)])
 @pytest.mark.parametrize("scene", ["group", "private"])
 async def test_long_queue_reply_is_file_and_survives_config_change(tools, scene):
-    """超长普通及工具正文不裁剪，持久化后改变字数限制也不改变投递方式。"""
+    """超长回复文件不含上下文标签，保留正文日期、换行和既定投递方式。"""
     config = runtime_config(chunk_chars=3, max_reply_chars=7)
-    answer = 'value = """a\n\nb"""\n' * 10
+    answer = 'value = """2026-11-27 17:56\n\nb"""\n' * 10
     chat = SimpleNamespace(
-        generate_queued=AsyncMock(return_value=answer), commit_queued=AsyncMock(),
+        generate_queued=AsyncMock(return_value=f"[26-11-27 17:56] {answer}"),
+        commit_queued=AsyncMock(),
     )
     bot = SimpleNamespace(
         call_api=AsyncMock(return_value={"file_id": "file"}),

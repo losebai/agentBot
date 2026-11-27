@@ -3,6 +3,7 @@
 import re
 
 _INTERNAL_AT = re.compile(r"\[AT\s+(?:[1-9][0-9]{4,19}|all)\]", re.IGNORECASE)
+_INTERNAL_QQ_TIME = re.compile(r"\[[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\][ \t]*")
 # 引号中的右括号属于属性文本；只剥离完整标签，正文及普通括号保持原样。
 _INTERNAL_MENTION = re.compile(
     r'''\[/?mention_member\b(?:[^\[\]"']|"[^"]*"|'[^']*')*\]''', re.IGNORECASE,
@@ -65,8 +66,8 @@ def strip_tool_call_markup(text: str) -> str:
 
 
 def clean_internal_reply_text(text: str) -> str:
-    """剥离内部 @、素材元数据和伪提醒标签，不创建平台动作，保留真实正文。"""
+    """剥离内部时间、提醒和素材标记，保留普通时间表述与文件正文换行。"""
     cleaned = _INTERNAL_MATERIAL.sub(
         "", _INTERNAL_MENTION.sub("", _INTERNAL_AT.sub("", text))
     )
-    return cleaned.strip() if cleaned != text else text
+    return _INTERNAL_QQ_TIME.sub("", cleaned.strip() if cleaned != text else text)

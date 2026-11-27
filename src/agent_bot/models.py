@@ -3,7 +3,7 @@
 import unicodedata
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ChatToolName = Literal[
     "file_send",
@@ -131,6 +131,7 @@ class ChatMessage(BaseModel):
         default=None, alias="historyRequestId", min_length=1, max_length=128,
         pattern=r"^[^\s\x00-\x1f\x7f]+$", exclude_if=lambda value: value is None,
     )
+    history_time: AwareDatetime | None = Field(default=None, exclude=True, repr=False)
     content: str = Field(min_length=1)
 
 
@@ -158,6 +159,9 @@ class ChatContext(BaseModel):
         repr=False,
     )
     sender_name: str | None = Field(default=None, alias="senderName", repr=False)
+    message_time: AwareDatetime | None = Field(
+        default=None, alias="messageTime", exclude_if=lambda value: value is None,
+    )
 
     @field_validator("group_name", "sender_name")
     @classmethod

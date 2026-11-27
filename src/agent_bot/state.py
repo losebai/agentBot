@@ -30,6 +30,7 @@ class ConversationSourceBinding:
     request_id: str | None = None
     # 原始用户 ID 只留在宿主绑定中，不写入历史来源字典或模型输入。
     user_id: str | None = None
+    recent_group_context: str | None = None
 
 
 current_conversation_source: ContextVar[ConversationSourceBinding | None] = ContextVar(

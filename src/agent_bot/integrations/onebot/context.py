@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import unicodedata
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime
 
 from nonebot import logger
 from nonebot.adapters.onebot.v11 import (
@@ -13,6 +14,7 @@ from nonebot.adapters.onebot.v11 import (
     GroupIncreaseNoticeEvent,
     GroupMessageEvent,
     MessageEvent,
+    PokeNotifyEvent,
 )
 from nonebot.adapters.onebot.v11.exception import ActionFailed, ApiNotAvailable, NetworkError
 
@@ -55,15 +57,15 @@ class EventContextService:
         self._recent_context_store_provider = recent_context_store_provider
         self._agent_name_provider = agent_name_provider
 
-    def group_id(self, event: MessageEvent) -> str | None:
-        """返回群聊事件的群号，私聊返回空值。"""
+    def group_id(self, event: MessageEvent | PokeNotifyEvent) -> str | None:
+        """从群消息或戳一戳通知读取群号，私聊无群号。"""
 
-        if isinstance(event, GroupMessageEvent):
+        if isinstance(event, (GroupMessageEvent, PokeNotifyEvent)) and event.group_id is not None:
             return str(event.group_id)
         return None
 
-    async def is_authorized(self, event: MessageEvent) -> bool:
-        """根据当前访问策略校验消息来源。"""
+    async def is_authorized(self, event: MessageEvent | PokeNotifyEvent) -> bool:
+        """根据当前访问策略校验发起者与会话。"""
 
         return self._access_policy_provider().allows(
             user_id=str(event.user_id),
@@ -75,7 +77,7 @@ class EventContextService:
 
         return str(event.user_id) in self._config_provider().superusers
 
-    def session_id(self, bot: Bot, event: MessageEvent) -> str:
+    def session_id(self, bot: Bot, event: MessageEvent | PokeNotifyEvent) -> str:
         """生成不暴露 QQ 标识的稳定外部会话 ID。"""
 
         scope = build_session_scope(
@@ -137,28 +139,23 @@ class EventContextService:
 
     def chat_context(
         self,
-        event: MessageEvent,
+        event: MessageEvent | PokeNotifyEvent,
         *,
         group_name: str | None = None,
     ) -> ChatContext:
-        """由已解析事件资料构建强类型聊天上下文。"""
+        """使用真实事件的身份和时间构建上下文；戳一戳通知不携带昵称。"""
 
-        sender_name = self.current_user_name(event)
+        group_id = self.group_id(event)
+        sender_name = self.current_user_name(event) if isinstance(event, MessageEvent) else None
         bot_id = str(event.self_id) if self._config_provider().chat_job_enabled else None
-        if isinstance(event, GroupMessageEvent):
-            return ChatContext(
-                botId=bot_id,
-                scene="group",
-                groupId=str(event.group_id),
-                groupName=group_name,
-                senderId=str(event.user_id),
-                senderName=sender_name,
-            )
         return ChatContext(
             botId=bot_id,
-            scene="private",
+            scene="group" if group_id is not None else "private",
+            groupId=group_id,
+            groupName=group_name if group_id is not None else None,
             senderId=str(event.user_id),
             senderName=sender_name,
+            messageTime=datetime.fromtimestamp(event.time, UTC),
         )
 
     async def refresh_group_members(
@@ -321,8 +318,9 @@ class EventContextService:
 
     async def record_sent_group_text(
         self, *, bot_id: str, group_id: str, delivery_id: str, content: str,
+        confirmed_at: datetime,
     ) -> None:
-        """将确认送达的机器人回复并入群快照，不生成入站事件或触发新决策。"""
+        """沿用出站回执的确认时间，恢复快照不使用恢复时的时钟。"""
         config = self._config_provider()
         if not config.chat_group_recent_context_enabled or not content.strip():
             return
@@ -335,6 +333,7 @@ class EventContextService:
         await finish_database_write(lambda: store.record(
             bot_id=bot_id, group_id=group_id, sender_id=bot_id,
             sender_name=name, content=recent_content, delivery_id=delivery_id,
+            message_time=confirmed_at.replace(tzinfo=UTC),
         ))
 
     async def record_recent_group_text(self, bot: Bot, event: GroupMessageEvent) -> None:
@@ -354,4 +353,5 @@ class EventContextService:
                 sender_id=str(event.user_id),
                 sender_name=self.current_user_name(event),
                 content=content,
+                message_time=datetime.fromtimestamp(event.time, UTC),
             )

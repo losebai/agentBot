@@ -13,6 +13,7 @@ from agent_bot.ai.routing import RoutedModelGuard, RoutingAiClient
 from agent_bot.config import RuntimeConfig
 from agent_bot.core.runtime import CoreRuntimeState, build_core_state, close_core_state
 from agent_bot.database_pool import MySqlConnectionPool
+from agent_bot.evolution.store import EvolutionStore
 from agent_bot.integrations.comfy import ComfyClient
 from agent_bot.integrations.naraka import NarakaClient
 from agent_bot.integrations.onebot.auto_speak import AutoSpeakBot, AutoSpeakService
@@ -182,6 +183,11 @@ def build_runtime_state(
     auto_speak_service: AutoSpeakService | None = None
     if config.chat_auto_speak_enabled and not config.chat_active_actions_paused:
         assert config.chat_auto_speak_bot_id is not None
+        evolution_store = EvolutionStore(database, connect=database_pool.connect)
+
+        async def current_agent_mood(_bot_id: str, _group_id: str) -> int:
+            """主仓按当前运行预设读取心情，不取群成员的状态。"""
+            return await evolution_store.agent_mood(ai_client.agent_code)
 
         async def current_agent_name(bot_id: str, group_id: str) -> str:
             """按当前运行 Agent 生成自动发言上下文中的当前称呼。"""
@@ -213,6 +219,7 @@ def build_runtime_state(
             context_builder=AutoSpeakContextBuilder(),
             recent_context_store=group_recent_context_store,
             agent_name_provider=current_agent_name,
+            agent_mood_provider=current_agent_mood,
             bot_provider=bot_provider,
             bot_id=config.chat_auto_speak_bot_id.get_secret_value(),
             group_ids=config.chat_auto_speak_groups,

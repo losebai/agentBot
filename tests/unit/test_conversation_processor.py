@@ -278,11 +278,12 @@ async def test_disabled_multi_reply_sends_decoded_messages_without_json_wrapping
 @pytest.mark.parametrize("marked", [
     "[AT 3616076808] 说得对。",
     '[mention_member target="2180526847" text="回答租卡选型问题"]说得对。[/mention_member]',
+    "[26-11-27 17:56]  说得[26-11-27 17:55] 对。",
 ])
-async def test_auto_reply_removes_internal_at_before_length_limit_and_delivery(
+async def test_auto_reply_removes_internal_labels_before_length_limit_and_delivery(
     monkeypatch, chat_plugin, multi_reply, marked,
 ) -> None:
-    """自动发言不能照抄内部 @ 标记，正文预算也不能被这种历史元数据占用。"""
+    """自动发言不能照抄内部提醒和时间标签，且正文预算不计入这些标签。"""
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", multi_reply)
     monkeypatch.setattr(chat_plugin.chat_service, "generate_queued", AsyncMock(
         return_value=json.dumps([marked], ensure_ascii=False),
@@ -388,7 +389,8 @@ async def test_empty_json_array_is_silent_without_failure_reply(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("multi_reply", [False, True])
-@pytest.mark.parametrize("answer", ['""', '   ', '[""]', '["[AT 3616076808]"]'])
+@pytest.mark.parametrize("answer", ['""', '   ', '[""]', '["[AT 3616076808]"]',
+                                   '["[26-11-27 17:56]"]'])
 async def test_empty_or_cleaned_reply_is_not_explicit_silence(
     monkeypatch, chat_plugin, multi_reply, answer,
 ):

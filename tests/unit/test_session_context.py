@@ -74,6 +74,31 @@ def test_existing_generation_and_history_read_do_not_wait_for_writer(context_sto
     assert store.ensure_generation("s") != generation
 
 
+def test_qq_history_adds_only_proven_times_to_model_copy(context_store):
+    """旧输入无时间不补造，新输入使用 QQ 事件时间，助手使用确认时间。"""
+    from agent_bot.models import ChatContext
+    from agent_bot.services.chat.prompting import ChatPromptBuilder
+
+    store, _, _, now = context_store
+    sent_at = datetime(2026, 11, 27, 16, 3, tzinfo=UTC)
+    store.record_received("s", "旧记录", request_id="legacy")
+    now[0] = sent_at
+    store.record_received(
+        "s", "我今天交了", request_id="input", created_at=sent_at,
+        message_time=datetime(2026, 11, 27, 15, 58, tzinfo=UTC),
+    )
+    assert store.record("s", store.ensure_generation("s"), "a" * 64, "input", "id", "收到", ())
+    context = store.context("s")
+    messages = ChatPromptBuilder(system_prompt="", max_input_chars=500).messages(
+        "现在几点", conversation_context=context,
+        chat_context=ChatContext(scene="private", senderId="10001"),
+    )
+    assert [message.content for message in messages[:3]] == [
+        "旧记录", "[26-11-27 23:58] 我今天交了", "[26-11-28 00:03] 收到",
+    ]
+    assert [message.content for message in context.messages] == ["旧记录", "我今天交了", "收到"]
+
+
 def test_idempotent_operations_do_not_rewrite_history_receipts(context_store):
     """恢复重复任务仍校验身份，但不能把大 JSON 原样重新入库。"""
     store, params, _, _ = context_store
@@ -230,19 +255,16 @@ def test_rollback_failure_preserves_original_database_timeout(context_store):
 
 
 def test_unanswered_context_survives_restart_without_fake_assistant_or_duplicates(context_store):
-    """沉默只给原输入加宿主状态，重启可读、重复终态幂等且旧代际不复活。"""
+    """重启后模型只读到用户正文，重复终态幂等且旧代际不复活。"""
     from agent_bot.session_context import SessionContextStore
 
     store, params, policy, _ = context_store
     generation = store.ensure_generation("s")
     for _ in range(2):
         store.record_received("s", "桃桃 你好", request_id="r", generation_id=generation)
-        store.finish_request("s", "r", no_reply_reason="回复决策选择不回复")
+        store.finish_request("s", "r", no_reply_reason="主动发言决策未触发回复")
     restarted = SessionContextStore(params, policy=policy)
-    rows = contents(restarted)
-    assert len(rows) == 1 and rows[0][0] == "user"
-    assert "桃桃 你好" in rows[0][1] and "本条消息未回复" in rows[0][1]
-    assert "回复决策选择不回复" in rows[0][1]
+    assert contents(restarted) == [("user", "桃桃 你好")]
     assert not store.list_messages("s", generation)
     store.clear("s")
     store.record_received("s", "桃桃 你好", request_id="r", generation_id=generation)
@@ -315,17 +337,16 @@ async def test_unanswered_state_is_persisted_once_for_private_and_group(
                 to_me=False)
     event = (GroupMessageEvent(**data, message_type="group", sub_type="normal", group_id=20001)
              if group else PrivateMessageEvent(**data, message_type="private", sub_type="friend"))
+    reason = "回复决策失败：AI_RESPONSE_INVALID" if failed else "回复决策选择不回复"
     try:
         for _ in range(2):
             await handler.record_no_reply(SimpleNamespace(self_id="90001"), event,
-                reason="回复决策失败：AI_RESPONSE_INVALID" if failed else "回复决策选择不回复")
-        rows = contents(store, "group" if group else "private")
-        assert len(rows) == 1 and rows[0][0] == "user"
-        assert ("普通群消息" if group else "你好") in rows[0][1]
-        assert "本条消息未回复" in rows[0][1]
-        assert ("AI_RESPONSE_INVALID" if failed else "决策选择不回复") in rows[0][1]
+                reason=reason)
+        assert contents(store, "group" if group else "private") == [("user", str(message))]
         assert not contents(store, "private" if group else "group")
         with sqlite3.connect(params.sqlite_path) as connection:
+            stored = connection.execute("SELECT messages_json FROM chat_session_context").fetchone()
+            assert json.loads(stored[0])[0]["no_reply_reason"] == reason
             assert connection.execute("SELECT COUNT(*) FROM context_writes").fetchone()[0] == 1
     finally:
         await service.aclose()
@@ -483,14 +504,21 @@ def test_concurrent_claims_allow_one_sender_only(context_store):
 
 
 def test_model_preview_bounds_long_file_without_changing_saved_content(context_store):
-    """模型副本保留素材读取提示，当前消息全文留在统一消息数组而非回执正文。"""
+    """时间前缀计入单条预算且不挤掉素材标识，全文仍留在统一消息数组。"""
+    from agent_bot.models import ChatContext
+    from agent_bot.services.chat.prompting import ChatPromptBuilder
+
     store, params, _, _ = context_store
     generation = store.ensure_generation("s")
     text = "完整代码\n\n" * 15_000
     store.record("s", generation, "a" * 64, None, "qq-1", text, ("original-file",))
-    message = store.context("s").messages[0]
+    message = ChatPromptBuilder(system_prompt="", max_input_chars=500).messages(
+        "继续", conversation_context=store.context("s"),
+        chat_context=ChatContext(scene="private", senderId="10001"),
+    )[0]
     assert len(message.content) <= 32_000
-    assert "original-file" in message.content and "material_get" in message.content
+    assert message.content.startswith("[26-10-19 08:00] ")
+    assert message.content.endswith("original-file]") and "material_get" in message.content
     assert store.list_messages("s", generation)[0].content == text
     with sqlite3.connect(params.sqlite_path) as connection:
         row = connection.execute(
@@ -551,7 +579,7 @@ def test_context_threshold_compresses_at_boundary_and_protects_active_input(
     boundary = int(1000 * percent / 100)
     old = "旧" * (boundary - 1)
     assert store.record_received("s", old, request_id="old") is None
-    assert store.finish_request("s", "old") is None
+    assert store.finish_request("s", "old", no_reply_reason="主动发言决策未触发回复") is None
     compression = store.record_received("s", "新", request_id="active")
     assert (compression is not None) == memory_enabled
     if memory_enabled:
@@ -1314,7 +1342,8 @@ async def test_current_model_request_omits_subject_mapping_but_keeps_server_iden
         "user", "test-secret",
     )
     messages = client.complete.await_args.kwargs["messages"]
-    assert not any(message.role == "system" for message in messages)
+    (clock,) = [message for message in messages if message.role == "system"]
+    assert clock.current_context and clock.content.startswith("本轮处理时间")
     assert not any(subject in message.content for message in messages)
     assert not any("当前真实发言人" in message.content for message in messages)
     assert [message.content for message in messages[:2]] == ["历史问题", "历史回答"]

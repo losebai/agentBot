@@ -186,12 +186,13 @@ class AutomaticDecisionService:
             ),
             output_rule='仅返回JSON对象 {"delta":整数}，整数必须在-5至5之间。',
             parser=parse_mood_delta,
+            options=LlmRequestOptions(max_tokens=768),
         )
 
     async def summarize_person_profile(
         self, *, context: dict[str, list[str]], session_id: str, request_id: str,
     ) -> str | None:
-        """仅以宿主提供的全局共享记忆更新档案，不接收本轮私聊正文。"""
+        """仅基于共享记忆生成档案，给较长的 JSON 正文预留独立预算。"""
         return await self._complete_structured(
             action="person_profile", context=context, session_id=session_id,
             request_id=request_id,
@@ -202,13 +203,14 @@ class AutomaticDecisionService:
             ),
             output_rule='仅返回JSON对象 {"profile":"人物档案"} 或 {"profile":null}。',
             parser=parse_person_profile,
+            options=LlmRequestOptions(max_tokens=2048, reasoning_effort="none"),
         )
 
     async def _complete_structured(
         self, *, action: Literal['agent_mood', 'person_profile'],
         context: dict[str, str] | dict[str, list[str]], session_id: str,
         request_id: str, instruction: str, output_rule: str,
-        parser: Callable[[str], DecisionResult],
+        parser: Callable[[str], DecisionResult], options: LlmRequestOptions,
     ) -> DecisionResult:
         """执行单次固定 JSON 决策；协议错误按原始模型错误返回，不切换路径。"""
         if not self.config.chat_auto_decision_model:
@@ -229,7 +231,7 @@ class AutomaticDecisionService:
                 ChatMessage(role="system", content=instruction + "\n" + output_rule),
                 ChatMessage(role="user", content=prompt),
             ),
-            options=LlmRequestOptions(max_tokens=768),
+            options=options,
             timeout_seconds=self.config.chat_auto_decision_timeout_seconds,
         )
         async with automatic_decision_scope(action):

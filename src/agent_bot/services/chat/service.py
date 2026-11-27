@@ -173,7 +173,7 @@ class ChatService:
         source: dict[str, str] | None = None,
         no_reply_reason: str | None = None,
     ) -> None:
-        """登记原输入并保留身份；已知不回复时合并终态写入，减少群共享行的锁竞争。"""
+        """登记原输入并保留来源身份及时间；已知不回复时合并终态写入。"""
         if self._session_delivery is None:
             return
         normalized = self._prompt_builder.normalize(prompt)
@@ -200,6 +200,8 @@ class ChatService:
             session_id, content, request_id=request_id, created_at=created_at,
             generation_id=generation_id,
             **({"source": source} if source is not None else {}),
+            **({"message_time": chat_context.message_time}
+               if chat_context is not None and chat_context.message_time is not None else {}),
             **({"no_reply_reason": no_reply_reason} if no_reply_reason is not None else {}),
         )
         if compression is not None:

@@ -176,16 +176,18 @@ class ConversationHandler:
         """只记录已获授权的入站消息，内部状态不走回复网关或生成模型。"""
         group_id = str(event.group_id) if isinstance(event, GroupMessageEvent) else None
         content = prompt if prompt is not None else event.original_message.extract_plain_text()
+        event_time = datetime.fromtimestamp(event.time, UTC)
         await self._chat_service_provider().record_no_reply(
             self._session_id_provider(bot, event),
             (content.strip() or "[收到非文本消息]")[:self._config_provider().chat_max_input_chars],
             request_id=f"qq-unanswered-{bot.self_id}-{group_id or 'private'}-{event.message_id}",
-            reason=reason, created_at=datetime.fromtimestamp(event.time, UTC),
+            reason=reason, created_at=event_time,
             generation_id=generation_id,
             chat_context=ChatContext(
                 scene="group" if group_id is not None else "private",
                 botId=bot.self_id, groupId=group_id, senderId=str(event.user_id),
                 senderName=self._current_user_name_provider(event),
+                messageTime=event_time,
             ),
         )
 

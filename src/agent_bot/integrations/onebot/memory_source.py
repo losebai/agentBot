@@ -65,7 +65,7 @@ def queued_memory_source(job: ConversationJob, secret: str) -> dict[str, str] | 
 def queued_evolution_source(
     job: ConversationJob, secret: str,
 ) -> ConversationSourceBinding | None:
-    """演化只接受平台原始消息；任务重入队与延迟不改变证据身份或日期。"""
+    """绑定平台原话及队列已有的群背景；背景不属于来源证据。"""
     if job.source_message_id is None or job.source_message_time is None:
         return None
     source = queued_memory_source(job, secret)
@@ -76,6 +76,7 @@ def queued_evolution_source(
     return ConversationSourceBinding(
         job.session_id, source, datetime.fromtimestamp(job.source_message_time, UTC),
         request_id=job.request_id, user_id=job.user_id,
+        recent_group_context=job.recent_group_context if job.scene == "group" else None,
     )
 
 

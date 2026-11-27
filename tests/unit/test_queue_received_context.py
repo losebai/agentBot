@@ -9,6 +9,7 @@ import pytest
 from tests.unit.test_plugin_settings import valid_config
 
 from agent_bot.integrations.onebot.queue_processor import ConversationQueueProcessor
+from agent_bot.models import ChatContext
 from agent_bot.services.conversation_queue import (
     ConversationJob,
     ConversationResult,
@@ -42,7 +43,11 @@ async def test_queue_records_original_user_time_before_generation_and_skips_synt
     values = dict(jobId="job", requestId="request", createdAt=10, sessionId="s",
                   botId="90001", scene="private", userId="10001", prompt="用户原问题",
                   historyGenerationId="a" * 32)
-    if kind == "background_image":
+    if kind == "text":
+        values.update(sourceMessageTime=2, chatContext=ChatContext(
+            scene="private", senderId="10001",
+        ))
+    elif kind == "background_image":
         values.update(backgroundImage=True, mediaOutput="IMAGE")
         processor._generate_media = AsyncMock(side_effect=RuntimeError("模型失败"))
     elif kind == "ai_job":
@@ -61,9 +66,12 @@ async def test_queue_records_original_user_time_before_generation_and_skips_synt
         with pytest.raises(RuntimeError, match="模型失败"):
             await processor.generate(job)
     if kind == "text":
+        chat_context = receive.await_args.kwargs["chat_context"]
+        assert chat_context.message_time == datetime.fromtimestamp(2, UTC)
+        assert chat.generate_queued.await_args.kwargs["chat_context"] == chat_context
         receive.assert_awaited_once_with(
             "s", "用户原问题", request_id="request", created_at=datetime.fromtimestamp(10, UTC),
-            chat_context=None, generation_id="a" * 32,
+            chat_context=chat_context, generation_id="a" * 32,
             source={"source_kind": "unknown", "scene": "private"},
         )
     else:

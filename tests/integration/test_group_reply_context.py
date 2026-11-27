@@ -47,6 +47,6 @@ async def test_host_projects_confirmed_group_reply_only_when_enabled(
         if nickname == "桃桃":
             assert "当前 Agent" in context
             assert "桃桃" not in context
-        assert "这是已经发送的回答。" in context
+        assert context == "[26-11-27 17:14] 当前 Agent(QQ 90001)：这是已经发送的回答。"
     else:
         assert context is None

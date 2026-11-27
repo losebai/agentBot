@@ -312,6 +312,7 @@ class PluginConfig(BaseModel):
     # 语义召回须显式选择数据库目录模型；留空时仍允许标签检索。
     chat_memory_embedding_model: str = Field(default="", max_length=200)
     chat_tagged_memory_enabled: bool = True
+    chat_memory_maintenance_interval_seconds: int = Field(default=3600, ge=60, le=86400)
     chat_memory_max_chars: int = Field(default=4000, ge=256, le=8000)
     chat_memory_compression_max_tokens: int = Field(
         default=512,
@@ -1122,6 +1123,7 @@ CONFIG_DESCRIPTIONS: dict[str, str] = {
         "长期记忆 Embedding 模型 (供应商 / 模型)，留空使用本地关键词检索"
     ),
     "chat_tagged_memory_enabled": "是否启用由 LLM 自主存取的标签记忆工具",
+    "chat_memory_maintenance_interval_seconds": "记忆维护间隔 (秒，60-86400)",
     "chat_memory_max_chars": "单会话心智记忆最大字符数",
     "chat_memory_compression_max_tokens": "记忆压缩最大生成 Token 数",
     "chat_memory_compression_queue_capacity": "后台记忆压缩最多等待会话数",

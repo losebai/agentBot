@@ -12,10 +12,11 @@ from nonebot.adapters.onebot.v11 import (
     GroupMessageEvent,
     LifecycleMetaEvent,
     MessageEvent,
+    PokeNotifyEvent,
     PrivateMessageEvent,
 )
 from nonebot.matcher import Matcher
-from nonebot.rule import Rule, is_type
+from nonebot.rule import Rule, is_type, to_me
 from nonebot.typing import T_State
 
 from agent_bot.config import RuntimeConfig
@@ -30,6 +31,7 @@ class PluginMatchers:
 
     group_member_lifecycle: type[Matcher]
     group_member_notice: type[Matcher]
+    poke_notice: type[Matcher]
     reset_command: type[Matcher]
     draw_command: type[Matcher]
     laya_command: type[Matcher]
@@ -67,6 +69,11 @@ def build_plugin_matchers(
         ),
         group_member_notice=on_notice(
             rule=is_type(GroupIncreaseNoticeEvent, GroupDecreaseNoticeEvent),
+            priority=config.chat_priority,
+            block=False,
+        ),
+        poke_notice=on_notice(
+            rule=is_type(PokeNotifyEvent) & to_me(),
             priority=config.chat_priority,
             block=False,
         ),

@@ -1,5 +1,6 @@
 """离线贯通真实发送确认、群快照与成员不带称呼的追问。"""
 
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -22,10 +23,11 @@ def group_pipeline(project: Any = None) -> tuple[Any, ...]:
     recent = RecentGroupContextStore(message_limit=10, max_chars=1000,
                                     ttl_seconds=60, max_groups=10)
 
-    async def record_sent(scope: Any, delivery_id: str, text: str) -> None:
+    async def record_sent(scope: Any, delivery_id: str, text: str, confirmed_at: datetime) -> None:
         """接收确认后的可见文本，去重和快照读写使用生产实现。"""
         recent.record(bot_id=scope.bot_id, group_id=scope.group_id, sender_id=scope.bot_id,
-                      sender_name="旧配置别名", content=text, delivery_id=delivery_id)
+                      sender_name="旧配置别名", content=text, delivery_id=delivery_id,
+                      message_time=confirmed_at.replace(tzinfo=UTC))
 
     recorder, gateway, bot, journal, _, _ = setup_recorder()
     recorder.group_message_recorder = project or record_sent
@@ -121,6 +123,9 @@ async def test_projection_failure_recovers_without_resending() -> None:
                     bot, scene="group", target_id="88888", reply=reply,
                 )
     assert project.await_count == 2
+    assert [call.args[-1] for call in project.await_args_list] == [
+        datetime(2026, 11, 27, 9, 14), datetime(2026, 11, 27, 9, 14),
+    ]
     bot.send_group_msg.assert_awaited_once()
 
 

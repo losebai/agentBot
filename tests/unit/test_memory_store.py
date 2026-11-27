@@ -787,7 +787,7 @@ def test_confirmed_group_reply_deduplicates_after_store_reconstruction(memory_da
 
 
 async def test_confirmed_large_reply_uses_recent_context_budget(memory_database) -> None:
-    """合法长文件回复先按近期群预算截取，不能在投递成功后因快照输入过大失败。"""
+    """已确认的长文件回复按预算截取后，仍显示投递确认时间。"""
     from types import SimpleNamespace
 
     from agent_bot.integrations.onebot.context import EventContextService
@@ -807,24 +807,32 @@ async def test_confirmed_large_reply_uses_recent_context_budget(memory_database)
     )
     await service.record_sent_group_text(
         bot_id="90001", group_id="20001", delivery_id="c" * 64, content="长" * 400_000,
+        confirmed_at=datetime(2026, 11, 27, 9, 14),
     )
     context = store.context(bot_id="90001", group_id="20001", agent_name="当前 Agent")
-    assert "当前 Agent" in context and "桃桃" not in context and "长" in context
+    assert context.startswith("[26-11-27 17:14] 当前 Agent(QQ 90001)：长")
     assert len(context) <= 1000
 
 
 def test_persistent_group_snapshot_returns_whole_latest_message(memory_database) -> None:
-    """读取既有 JSON 快照，同时获取群背景与最后一条的完整内容和身份。"""
+    """重读新旧群消息，仅标注真实来源时间并保留完整的多行正文。"""
     store = _group_store(memory_database)
-    for content in ("旧消息", "最新消息第一行\n第二行"):
-        store.record(
-            bot_id="90001", group_id="20001", sender_id="10001",
-            sender_name="小明", content=content,
-        )
+    store.record(
+        bot_id="90001", group_id="20001", sender_id="10001",
+        sender_name="小明", content="旧消息",
+    )
+    message_time = datetime(2026, 11, 27, 9, 14, tzinfo=UTC)
+    store.record(
+        bot_id="90001", group_id="20001", sender_id="10001",
+        sender_name="小明", content="最新消息第一行\n第二行", message_time=message_time,
+    )
     restored = _group_store(memory_database).snapshot(bot_id="90001", group_id="20001")
-    assert restored.context == "小明(QQ 10001)：旧消息\n小明(QQ 10001)：最新消息第一行\n第二行"
+    assert restored.context == (
+        "小明(QQ 10001)：旧消息\n[26-11-27 17:14] 小明(QQ 10001)：最新消息第一行\n第二行"
+    )
     assert restored.latest_message.content == "最新消息第一行\n第二行"
     assert restored.latest_message.sender_id == "10001"
+    assert restored.latest_message.message_time == message_time
     assert store.snapshot(bot_id="90001", group_id="20002").latest_message is None
 
 
@@ -870,7 +878,18 @@ def test_group_context_keeps_latest_messages_in_original_order(memory_database) 
     )
 
 
-def test_group_context_rejects_corrupted_json(memory_database) -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not-json",
+        '[{"sender_id":"10001","sender_name":"小明","content":"你好","message_time":null}]',
+        '[{"sender_id":"10001","sender_name":"小明","content":"你好","message_time":"未知"}]',
+        '[{"sender_id":"10001","sender_name":"小明","content":"你好",'
+        '"message_time":"2026-11-27T17:14:00"}]',
+    ],
+)
+def test_group_context_rejects_corrupted_json(memory_database, payload: str) -> None:
+    """持久化记录中的非法时间应报错，不能当作没有时间的旧记录。"""
     scope_id = external_session_id(
         "bot:90001:group:20001:recent",
         "test-session-secret-with-enough-entropy",
@@ -886,7 +905,7 @@ def test_group_context_rejects_corrupted_json(memory_database) -> None:
                 """,
                 (
                     scope_id,
-                    "not-json",
+                    payload,
                     datetime(2026, 9, 16),
                     datetime(2026, 9, 15),
                     datetime(2026, 9, 15),

@@ -85,6 +85,176 @@
 
 ## 变更记录
 
+### 2026-11-27（QQ 回复分流与未回复上下文：待验证）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划与影响：模型上下文只保留未回复消息的正文，不再渲染未回复宿主备注；@ 本机器人及配置的关键词命中不进入自动回复，其他群消息仍按已有自动回复规则运行。保留内部投递状态，不改写历史数据库。
+- 验证：两仓运行会话历史、QQ 消息分流和普通群消息自动决策的离线定向测试，再检查目标文件 Ruff 与差异。
+
+### 2026-11-27（记忆维护间隔可配置）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划与影响：在管理员记忆设置新增维护间隔，默认 3600 秒；两种现有维护入口共用此值，不改到期规则、每日复盘或人物档案。
+- 验证：两仓离线检查配置默认值和边界、独立 Worker 调度与 QQ 清理周期，以及改动文件 Ruff 和差异。
+- 实际结果：两仓共用数据库配置 `chat_memory_maintenance_interval_seconds`，可设 60 至 86400 秒。独立 Worker 刷新后按上次完成时间重算；QQ 后台从下一轮等待起用新值。无 SQL 迁移。
+- 验证结果：两仓 `uv run --no-sync pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/admin/test_settings.py tests/jobs/test_memory_worker.py tests/unit/test_qqbot_plugin.py -k 'memory_maintenance or test_memory_worker'` 各 19 项通过；首次 Ruff 报配置名称中的全角括号和长横线，修正后改动文件 Ruff 与 `git diff --check` 均通过。
+- 状态与风险：两仓已同步并完成离线验证，未部署、未连接真实 QQ 或模型；人物档案不受此配置控制。
+
+### 2026-11-27（QQ 回复不发送上下文时间标签）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划与影响：保留模型可见的时间上下文，在来源规则中明确不得照抄时间标签，并在现有回复清理边界移除该标签。单条、分条和文本文件回复均不发送标签，不改时间记录或普通时间表述。
+- 验证：两仓离线验证标签不会占正文预算、进入实际消息或文件，只有标签的回复仍报错；检查模型上下文时间、目标 Ruff 与差异。
+- 实际结果：两仓在 QQ 来源提示和共用正文清理处实施；`[YY-MM-DD HH:MM]` 留在模型上下文，投递正文和文件保留普通日期、时间及换行。
+- 验证结果：`uv run --no-sync pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1` 定向运行 `test_conversation_processor.py` 的内部标签与空正文用例、`test_long_reply_files.py` 的排队文件用例、`test_routing.py` 的 QQ 历史限额用例及 `test_prompting_limits.py`，主仓 47 项、租户仓 46 项通过；目标 `ruff check` 通过。
+- 状态与风险：离线模拟验证通过，未部署、未连接真实 QQ 或模型；不改写已经发送的消息。
+
+### 2026-11-27（QQ 近期群聊持久化时间修复）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划与影响：修复持久化群快照不接收 `message_time` 导致的写入失败；在原有 JSON 内保存成员事件时间和机器人投递确认时间，不改表结构、旧消息正文、去重或有效期。
+- 验证：两仓离线验证持久化重读、旧记录、长回复预算和非法时间，检查目标 Ruff 与差异。
+- 实际结果：两仓同步保存带时区的来源时间；重读和裁剪保留时间，旧记录仍无前缀，规范同步说明，无需 SQL 迁移。
+- 验证结果：两仓 `uv run --no-sync pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_memory_store.py -k 'group or confirmed_large_reply'` 各 11 项通过；目标 `uv run --no-sync ruff check src/agent_bot/memory_store.py tests/unit/test_memory_store.py` 通过。
+- 状态与风险：未部署，未连接真实 QQ 或生产库。旧版严格校验 JSON 字段，不能读取含新时间字段的快照。
+
+### 2026-11-27（QQ 上下文时间前缀改用冒号）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划与影响：QQ 模型上下文时间格式改为 `[26-11-27 17:14]`，仅更换时分分隔符；同步设计和精确格式断言，不改时间来源、时区或实际回复。
+- 验证：两仓运行时间前缀相关定向用例及差异检查。
+- 实际结果：两仓共用时间格式器均已改为冒号，设计与格式断言同步。`uv run --no-sync pytest -q --no-cov` 时间前缀定向用例每仓 16 项通过，目标 `ruff check` 和 `git diff --check` 均通过；未部署。
+
+### 2026-11-27（QQ 对话上下文逐条时间前缀）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：按确认的 `[26-11-27 17-14]` 格式，为模型上下文中有来源时间的当前消息、近期群聊、会话历史及短期召回添加北京时间前缀；另标明本轮处理时间。
+- 影响：只改变模型所见文本及新入站历史的来源时间元数据，不回写原消息，不改 QQ 发出的正文、页面、表结构、权限和记忆生命周期。
+- 验证：两仓离线定向覆盖时间格式、午夜跨天、已确认发送、缺少原时间及普通文本/Agent 共用的模型上下文；检查目标 Ruff、Markdown 和差异。
+- 实际结果：当前发言、近期群聊、会话历史和短期召回按北京时间加前缀，本轮处理时间独立注入；旧入站无可证来源时间时不补写，助手沿用持久投递确认时间。时间标签计入模型预算，长消息仍保留素材标识。
+- 验证结果：两仓首次 `uv run --no-sync pytest` 定向验证各 7 项失败，涉及测试调用不支持的参数、旧断言未计入本轮系统消息及群集成替身缺少 Agent；修正后受影响的群投递、队列和会话断言通过。最终以 `--no-cov --disable-socket --allow-hosts=127.0.0.1,::1` 重测路由、提示词预算和历史时间相关用例，主仓 29 项、租户仓 28 项通过；目标 `ruff check` 通过。
+- 状态：两仓同步并完成离线定向验证，未部署，未用真实 QQ 或模型验证。
+
+### 2026-11-27（对话上下文时间规范草案）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：同步草拟 QQ 普通文本和 Agent 对话的时间上下文规范，区分本轮处理时间、消息事件时间与时区；仅新增设计文档及其 Git 忽略例外。
+- 影响：仅设计归档，不修改运行逻辑、页面、配置或数据库；不调整记忆到期和定时执行规则。
+- 验证：两仓限定本次文档范围执行 `git diff --check`，核对 Markdown 内容一致及设计文档未被忽略。
+- 实际结果：同步新增 `docs/CONVERSATION_CONTEXT_DESIGN.md` 草案和对应 Git 忽略例外，未修改运行逻辑。
+- 验证结果：两仓 `git diff --check -- .gitignore VERSION_DIFFERENCES.md` 通过；`Get-FileHash` 与 `git ls-files --others --exclude-standard` 确认两份草案一致且未被忽略。未跟踪文档的 `git diff --no-index --check` 返回差异状态 1，改由 PowerShell 核对标题、行尾空白和末尾换行，检查通过。
+- 状态：草案已同步，待确认；尚未确定可复用的会话时区来源，未实施运行时注入。
+
+### 2026-11-27（人物档案决策输出预算修复）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 依据：主仓当日 143 次 `person_profile` 都以 `AI_RESPONSE_INVALID` 结束，输入相同；同模型的成功样本显示多数输出 Token 用于推理，但失败记录没有上游终态，不能断定全部由截断造成。
+- 计划：只将人物档案请求的输出预算从 768 提至 2048 Token，并请求关闭推理；先更新人物档案专题说明。保留模型、超时、严格 JSON 校验、心情参数和归档规则。
+- 验证：两仓离线人物状态与供应商协议测试、目标 Ruff 和差异检查；不重放线上请求。
+- 实际结果：两仓同步 `person_profile` 的独立输出预算与关闭推理请求；不更换供应商，不修改共享证据、心情判断、写库或再次触发条件。
+- 验证结果：两仓在 `PYTHONPATH=src` 下运行 `uv run --no-sync pytest -q -x --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/agent/test_person_state.py tests/ai/test_providers.py` 各 21 项通过，目标 Ruff 与 `git diff --check` 通过。未部署、未调用真实模型；仍需从上线后新记录验证供应商是否遵循推理选项及失败率是否下降。
+
+### 2026-11-27（话题分类改用完整问答轮的设计修订）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：同步更新 `MEMORY_FUNNEL.md` 的重设计草案，明确同轮输入与输出都存在且共同指向话题才可分类，保留现行行为说明。
+- 影响：拟将 QQ 话题分类移出回复前路由，改在确认送达后基于完整问答轮处理；本次只改设计文档。
+- 验证计划：核对两仓回复确认与提交边界，比较草案正文并检查目标文档差异。
+- 结果：两仓草案已同步，明确缺一端或无共同主题则不分类；Agent 正文不能作为用户事实。未修改或部署运行代码，不代表已经能记录整场事件。
+- 验证结果：PowerShell 比对两仓 `MEMORY_FUNNEL.md` 草案正文一致；检查两仓 `services/conversation_queue.py` 的送达索引与 `queue_commit` 顺序；两仓执行 `git diff --check -- MEMORY_FUNNEL.md VERSION_DIFFERENCES.md` 通过。仅文档，未运行应用测试。
+
+### 2026-11-27（QQ 话题分类使用已有群聊背景）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：已授权入漏斗的 QQ 群聊队列请求，把该请求已有的近期群聊快照传给分类模型作为参考；先同步记忆漏斗文档。
+- 影响：只补群聊话题分类上下文，不扩大采集，不将背景作为本人原话或晋级证据，不新增数据库、开关或模型调用；不回放历史争执。
+- 验证：两仓离线记忆上下文测试、目标 Ruff 及差异检查；验证有背景时可接续话题、其他发言者仍隔离、背景不得充作证据。
+- 结果：已同步。分类可读取队列已有群背景的最后 2000 字符，仍只写本条原话；分类模型调用沿用现有请求归档，没有独立事件摘要或补录，未查线上样本。
+- 验证结果：两仓 `PYTHONPATH=src` 下执行 `uv run --no-sync pytest -q -x --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_memory_context.py`，主仓 39 项、租户仓 41 项通过；目标 Python 文件 Ruff 和 `git diff --check` 通过。未部署、未实测模型命中率。
+
+### 2026-11-27（QQ 语境分类关闭额外推理）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 依据：主仓最近 40 次分类中有 8 次 `AI_RESPONSE_INVALID`；三笔按时间、模型与耗时对应的失败调用在网关均已用满 512 输出 Token。成功样本归档显示 247 个输出 Token 中有 240 个用于推理，而不是分类 JSON。
+- 计划范围：两仓仅调整 QQ 语境分类请求，保留 512 上限，显式请求关闭推理；先登记记忆漏斗专题说明。严格输出校验、调用次数、失败反馈和归档逻辑不变。
+- 验证计划：两仓离线记忆上下文及模型传输检查、目标 Ruff 和差异检查；不重放线上聊天或发布。
+- 实际结果：两仓同步，分类请求固定 `reasoning_effort=none`，保留 512 输出上限和严格 JSON 校验，不调整模型选择或回复流程。
+- 验证结果：两仓执行 `uv run --no-sync pytest -q -x --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_memory_context.py tests/ai/test_langchain_http.py`，主仓 66 项、租户仓 68 项通过；目标 Python 文件 Ruff 和改动文件 `git diff --check` 通过。两仓 OpenAI Responses 离线 `MockTransport` 均确认实际请求包含 `reasoning.effort=none` 与 `max_output_tokens=512`。
+- 未验证：未发布或重放真实模型调用；历史失败没有归档上游终态，网关用量能证明达到预算但不能证明全部失败同因；该模型是否遵循关闭推理请求仍需上线后核对。
+
+### 2026-11-27（心情标题显示状态与分数）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：在角色卡片右侧的「当前心情」标题右边显示心情状态和 `分数 / 100`，保留彩色进度条及抑郁、活跃端点标签。
+- 影响：两仓管理员角色设定及租户角色工作台的心情展示；不改心情存储、自动发言规则、接口或权限。
+- 验证：两仓运行人物状态组件测试、TypeScript 检查和改动文件差异检查。
+- 实际结果：两仓已同步状态文案和实际分数，例如「平平常常 65 / 100」。有分数才显示，彩色进度条和端点标签保留。
+- 验证结果：`npm --prefix web test -- --run --maxWorkers=1 --testTimeout=20000` 定向运行人物状态及角色导航测试，主仓 7 项通过，租户仓加测角色工作台共 11 项通过。主仓首轮类型检查发现进度条参数可能为空；修正后两仓人物状态组件复验各 1 项通过，`npm --prefix web run typecheck` 与目标文件差异检查通过。未构建或部署。
+
+### 2026-11-27（QQ 戳一戳触发 Agent 回复）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：两仓接收 OneBot V11 私聊和群聊的戳一戳通知；仅其他用户戳到当前机器人时，按现有 QQ 权限和限流进入原会话的 Agent 回复队列。
+- 影响：QQ 入站通知和回复触发；不把事件提示记作用户原话，不新增页面、配置、工具或数据库结构。设计见 [QQ 戳一戳](docs/QQ_POKE_DESIGN.md)。
+- 验证计划：两仓运行前台离线 Matcher 测试，核对私聊和群聊的入队身份、Agent 预检、拒绝与来源边界，并检查改动文件 Ruff 和差异。
+- 实际结果：两仓已同步。符合条件的通知交现有 Agent 队列处理，私聊投递给戳人者，群聊投递到原群；本人自戳、戳其他人、拒绝访问和超限均不入队。通知保留真实会话身份，不提供用户原话或本地聊天工具授权。
+- 验证结果：两仓以 `PYTHONPATH=src` 执行 `uv run --no-sync pytest -q -x --no-cov --allow-hosts=127.0.0.1,::1 tests/integration/test_plugin.py -k 'poke_notice or private_natural_chat_calls_service_and_sends_text_segment or group_natural_chat_passes_group_and_sender_context'`，各 9 项通过；目标 Python 文件 `uv run --no-sync ruff check` 与目标文件差异空白检查通过。未连接真实 QQ 或模型，未部署。
+
+### 2026-11-27（记忆中心展示 QQ 记忆漏斗概要）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划范围：两仓记忆中心「基础概况」增加现行 QQ 记忆漏斗说明，同步专题文档及相邻页面测试。
+- 影响：只读展示话题划分、短期保留和归档去向；不新增请求、统计、配置或后端行为。
+- 验证计划：两仓 `MemoryCenter.test.tsx`、TypeScript 类型检查与目标文件差异检查。
+- 实际结果：两仓已同步说明卡和专题文档。统计读取失败时说明仍可见；只描述现行规则，不展示草案或推断开关状态。
+- 验证结果：主仓首轮在默认 5 秒时限下有两项测试超时。使用 `npm --prefix web test -- --run --testTimeout=20000 src/components/MemoryCenter.test.tsx` 复验，两仓各 3 项通过；两仓 `npm --prefix web run typecheck` 和目标文件 `git diff --check` 通过。未重新构建发布静态资源。
+
+### 2026-11-27（QQ 记忆入库失败不跳过短期召回）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划范围：两仓回复路由分别处理 QQ 记忆入库与召回异常，同步专题文档和故障注入用例。
+- 影响：入库失败保留原错误并尝试一次短期召回；召回异常独立反馈，取消仍终止回复；不改权限、存储、晋级或重试策略。
+- 验证计划：两仓定向记忆上下文测试、目标 Python 文件 Ruff 及文档差异检查。
+- 实际结果：两仓已同步。分类超时时普通回复和 Agent 回复都能读到 SQLite 中既有的有效证据；两步失败分别报告，不泄露异常正文。未调整模型超时、输出协议或回复等待顺序，未测线上故障率。
+- 验证结果：两仓执行 `uv run --no-sync pytest -q --no-cov --allow-hosts=127.0.0.1,::1 tests/unit/test_memory_context.py`，主仓 39 项、租户仓 41 项通过；目标文件 `uv run --no-sync ruff check src/agent_bot/ai/routing.py tests/unit/test_memory_context.py` 和 `git diff --check` 通过。
+
+### 2026-11-27（QQ 记忆漏斗重设计草案）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划范围：在两仓 `MEMORY_FUNNEL.md` 同步待确认草案，保留现行说明；只改文档。
+- 影响：拟拆开 QQ 短期召回、证据提炼和分目标归档，调整失败口径；本轮不改运行行为、页面、配置或数据库。
+- 验证计划：对照两仓源码核实现行问题，比较草案正文，检查 Markdown 差异和 Git 跟踪状态。
+- 实际结果：草案已双仓同步，保留现行说明；首个待确认执行单元仅拆开入库与召回的失败边界。现网失败分布及供应商输出终态未核验，未验证运行效果。
+- 验证结果：PowerShell 对比两仓草案章节正文一致；两仓分别通过 `git ls-files --error-unmatch -- MEMORY_FUNNEL.md VERSION_DIFFERENCES.md` 和 `git diff --check -- MEMORY_FUNNEL.md VERSION_DIFFERENCES.md`。本轮无运行改动，未跑应用测试。
+
+### 2026-11-27（Agent 每日日记设计草案）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划范围：新增每日定时日记设计草案，登记为可跟踪文档；待确认写入时间和取材范围后再实现。
+- 影响：规划中的 Agent 每日日记和管理端查看；本次仅文档及其 Git 跟踪规则，不改现有行为。
+- 验证：比对两仓设计正文，核对文档未被忽略及目标文件差异。
+- 实际结果：两仓同步[每日日记设计草案](docs/AGENT_DAILY_DIARY_DESIGN.md)及其 Git 跟踪规则。待确认日记记录时刻和是否纳入 QQ 群聊；未改功能代码或数据库。
+
+### 2026-11-27（Agent 心情联动 QQ 自动发言）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：以当前 Agent 的 80 分心情维持原频率，低分减少、高分增加自动发言判断，0 分暂停、回升后恢复。沿用原决策器，保留定时和逐消息模式。
+- 影响：QQ 群聊自动发言，不改被点名时的回复、主动问候、心情计分、权限或数据库结构。
+- 验证：两仓运行定向离线自动发言和心情读取测试、改动文件 Ruff 和差异检查。
+- 实际结果：两仓按运行 Agent 心情调节定时和逐消息的检查频率；0 分跳过决策和入队，回升后恢复检查。原有时段、决策器及显式呼叫和问候不变。规则见[人物档案与 Agent 心情设计](docs/PERSON_PROFILE_MOOD_DESIGN.md)。
+- 验证结果：两仓 `uv run --no-sync pytest --no-cov --allow-hosts=127.0.0.1,::1` 定向覆盖 `tests/unit/test_auto_speak.py`、`tests/unit/test_auto_speak_metadata.py`、`tests/unit/test_auto_speak_trigger.py`、`tests/jobs/test_auto_speak.py`、`tests/integration/test_auto_speak_plugin.py`、`tests/unit/test_runtime_reload.py::test_runtime_state_builds_group_only_auto_speak`，排除下述关停用例后各通过 92 项；`tests/agent/test_person_state.py` 单独复核各通过 1 项。两仓改动文件 Ruff 和差异检查通过。
+- 状态：部分同步（功能已同步且定向验证通过；关停回归未全通过）。首轮修正了 SQLite 夹具角色未启用、租户群聊上下文缺群号及 Ruff 行长问题；两仓 `test_shutdown_stops_auto_speak_before_closing_clients` 在贴纸队列关停时报跨事件循环错误，关停代码不在本次范围，未修改该用例。未构建或部署。
+
+### 2026-11-27（心情进度条端点标签）
+
+- 仓库：`agentBot`、`taobot-tenant`。
+- 计划：在角色卡片右侧的彩色心情进度条下方左对齐「抑郁」、右对齐「活跃」，保留原颜色和无障碍数值。
+- 影响：两仓管理员角色设定及租户角色工作台。心情联动自动发言的频率和状态规则待确认，本次不改调度或决策。
+- 验证：两仓运行人物状态组件测试、TypeScript 检查和改动文件差异检查。
+- 实际结果：两仓已同步进度条下方左「抑郁」、右「活跃」，不改人物档案位置、接口或权限。
+- 验证结果：两仓 `npm --prefix web test -- --run src/components/PersonState.test.tsx` 各通过 1 项，`npm --prefix web run typecheck` 和改动文件 `git diff --check` 通过；租户仓未跟踪的目标文件另用 `git diff --no-index --check` 核对。
+- 当时未实现自动发言联动，后续实现见「Agent 心情联动 QQ 自动发言」；该次未构建或部署。
+
 ### 2026-11-27（会话记录展示 LLM 实际响应）
 
 - 仓库：`agentBot`、`taobot-tenant`。

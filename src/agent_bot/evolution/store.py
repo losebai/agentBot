@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from agent_bot.agent.errors import AgentError
 from agent_bot.ai.database import AiDatabase, query
-from agent_bot.evolution.rules import TRAITS, extract_feedback, extract_preference
+from agent_bot.evolution.rules import MAX_MOOD_DELTA, TRAITS, extract_feedback, extract_preference
 from agent_bot.memory.policy import utc_now
 
 DEFAULT_MOOD = 80
@@ -22,10 +22,12 @@ def _profile(row: dict) -> dict:
 class EvolutionStore(AiDatabase):
     """演化范围行锁串行化观察、暂停与重置；角色关联可空且不拥有审计生命周期。"""
 
-    def __init__(self, database, *, connect, clock: Callable[[], datetime] | None = None):
+    def __init__(self, database, *, connect, clock: Callable[[], datetime] | None = None,
+                 mood_enabled: bool = True):
         """观察窗口以处理时钟为准。"""
         super().__init__(database, connect=connect)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.mood_enabled = mood_enabled
 
     def _agent(self, connection, agent_id: int, *, lock: bool = False) -> None:
         """显式关联必须指向真实 Agent；独立演化路径不调用此校验。"""
@@ -34,8 +36,21 @@ class EvolutionStore(AiDatabase):
         if row is None:
             raise AgentError('AGENT_CONFIG_NOT_FOUND', status_code=404)
 
+    @staticmethod
+    def _mood_at(row: dict | None, now: int) -> tuple[int, int]:
+        """结算低分期间的整小时恢复，达到初始分后不再累计剩余时间。"""
+        if row is None or row['score'] is None:
+            return DEFAULT_MOOD, now
+        score = row['score']
+        if score >= DEFAULT_MOOD:
+            return score, now
+        started_at = row['recovery_started_at']
+        hours = max(0, now - started_at) // 3600
+        score = min(DEFAULT_MOOD, score + hours * 2)
+        return score, now if score == DEFAULT_MOOD else started_at + hours * 3600
+
     async def person_state(self, agent_id: int | None) -> dict:
-        """读取全局档案和指定 Agent 心情，初次使用时无需写库。"""
+        """只读全局档案；仅在启用时结算指定 Agent 的心情。"""
         def read(connection):
             """通过真实 Agent 验证需要读取的心情。"""
             profile = query(connection, 'SELECT content FROM agent_bot_person_profile '
@@ -43,27 +58,29 @@ class EvolutionStore(AiDatabase):
             mood = None
             if agent_id is not None:
                 self._agent(connection, agent_id)
-                row = query(connection, 'SELECT score FROM agent_bot_agent_mood '
-                            'WHERE agent_id=%s', (agent_id,), one=True)
-                mood = row['score'] if row else DEFAULT_MOOD
+            if agent_id is not None and self.mood_enabled:
+                row = query(connection, 'SELECT score,recovery_started_at '
+                            'FROM agent_bot_agent_mood WHERE agent_id=%s', (agent_id,), one=True)
+                mood, _ = self._mood_at(row, int(self.clock().timestamp()))
             return {'profile': profile['content'] if profile else None, 'mood': mood}
         return await self.run(read)
 
     async def agent_mood(self, agent_code: str | None) -> int:
-        """自动发言只读取当前启用角色的心情，不加载共享档案。"""
+        """自动发言只读取当前启用角色结算自然恢复后的心情，不加载共享档案。"""
         if not agent_code:
             raise AgentError('AGENT_REQUIRED', status_code=422)
 
         def read(connection):
             """只有真实且启用的 Agent 在没有心情记录时使用初始分。"""
-            row = query(connection, 'SELECT a.enabled,m.score FROM agent_bot_agent a '
+            row = query(connection, 'SELECT a.enabled,m.score,m.recovery_started_at '
+                        'FROM agent_bot_agent a '
                         'LEFT JOIN agent_bot_agent_mood m ON m.agent_id=a.id '
                         'WHERE a.code=%s', (agent_code,), one=True)
             if row is None:
                 raise AgentError('AGENT_CONFIG_NOT_FOUND', status_code=404)
             if not row['enabled']:
                 raise AgentError('AGENT_CONFIG_DISABLED', status_code=409)
-            return DEFAULT_MOOD if row['score'] is None else row['score']
+            return self._mood_at(row, int(self.clock().timestamp()))[0]
 
         return await self.run(read)
 
@@ -95,19 +112,24 @@ class EvolutionStore(AiDatabase):
         await self.run(write, write=True)
 
     async def change_mood(self, agent_id: int, delta: int, *, source_key: str) -> None:
-        """以 Agent 行锁串行应用变化，限制在 0 到 100 并防止重复计分。"""
+        """在 Agent 行锁内单独结算恢复，再限制互动变化与最终分数。"""
         def write(connection):
-            """先登记已处理来源，分数和来源在同一事务提交。"""
+            """分数、未满一小时的计时起点和来源在同一事务提交。"""
             self._agent(connection, agent_id, lock=True)
             if query(connection, 'SELECT source_key FROM agent_bot_agent_mood_event '
                      'WHERE agent_id=%s AND source_key=%s', (agent_id, source_key), one=True):
                 return
-            row = query(connection, 'SELECT score FROM agent_bot_agent_mood '
+            row = query(connection, 'SELECT score,recovery_started_at FROM agent_bot_agent_mood '
                         'WHERE agent_id=%s FOR UPDATE', (agent_id,), one=True)
-            score = max(0, min(100, (row['score'] if row else DEFAULT_MOOD) + delta))
+            score, started_at = self._mood_at(row, int(self.clock().timestamp()))
+            change = max(-MAX_MOOD_DELTA, min(MAX_MOOD_DELTA, delta))
+            score = max(0, min(100, score + change))
             with connection.cursor() as cursor:
-                cursor.execute('INSERT INTO agent_bot_agent_mood (agent_id,score) VALUES (%s,%s) '
-                               'ON DUPLICATE KEY UPDATE score=VALUES(score)', (agent_id, score))
+                cursor.execute('INSERT INTO agent_bot_agent_mood '
+                               '(agent_id,score,recovery_started_at) VALUES (%s,%s,%s) '
+                               'ON DUPLICATE KEY UPDATE score=VALUES(score),'
+                               'recovery_started_at=VALUES(recovery_started_at)',
+                               (agent_id, score, started_at if score < DEFAULT_MOOD else None))
                 cursor.execute('INSERT INTO agent_bot_agent_mood_event (agent_id,source_key) '
                                'VALUES (%s,%s)', (agent_id, source_key))
         await self.run(write, write=True)

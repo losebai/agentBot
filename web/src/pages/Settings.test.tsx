@@ -128,11 +128,14 @@ describe('配置编辑', () => {
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1, values: { [name]: true } }));
   });
 
-  it('知识收录可独立开启，保存时不顺带开启动作总决策', async () => {
+  it.each([
+    ['chat_auto_decision_knowledge_enabled', '启用知识收录判断', false, /不控制回复、任务执行或人格变化/],
+    ['chat_auto_decision_mood_enabled', '启用 Agent 心情', true, /自动回复、主动问候和人物档案不受影响/],
+  ] as const)('%s 可独立切换，保存时不改动总决策', async (name, description, initial, help) => {
     let submitted: unknown;
     const fields = [
       { name: 'chat_auto_decision_enabled', description: '统一自动决策总开关', kind: 'boolean', value: false },
-      { name: 'chat_auto_decision_knowledge_enabled', description: '启用知识收录判断', kind: 'boolean', value: false },
+      { name, description, kind: 'boolean', value: initial },
       { name: 'chat_auto_decision_model', description: '统一自动决策模型', kind: 'string', value: 'model:1' },
     ].map(field => ({ ...field, nullable: false, secret_is_set: false, restart_required: false }));
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
@@ -142,12 +145,12 @@ describe('配置编辑', () => {
     }));
     render(<Settings token="offline-token" />);
     fireEvent.click(await screen.findByRole('button', { name: '自动决策' }));
-    fireEvent.click(await screen.findByLabelText('启用知识收录判断'));
+    fireEvent.click(await screen.findByLabelText(description));
     expect(screen.getByLabelText('统一自动决策总开关')).not.toBeChecked();
-    expect(screen.getByText(/不控制回复、任务执行或人格变化/)).toBeInTheDocument();
+    expect(screen.getByText(help)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(submitted).toEqual({ expected_revision: 1,
-      values: { chat_auto_decision_knowledge_enabled: true } }));
+      values: { [name]: !initial } }));
   });
 
   it('决策只在独立分类编辑，切换快速设置仍保留草稿和原回复提示词', async () => {
@@ -574,9 +577,8 @@ describe('配置编辑', () => {
     expect(screen.getByText(/单次请求还受 100 条消息总上限约束/)).toBeInTheDocument();
     expect(screen.queryByLabelText('角色 选择')).not.toBeInTheDocument();
     fireEvent.click(within(navigation).getByRole('button', { name: 'QQ' }));
-    for (const label of ['群成员 AT 工具', '群访问列表']) {
-      expect(screen.getByLabelText(label)).toBeEnabled();
-    }
+    expect(screen.getByLabelText('群成员 AT 工具')).toBeEnabled();
+    expect(screen.queryByLabelText('群访问列表')).not.toBeInTheDocument();
     expect(screen.getByLabelText('命令前缀')).toBeDisabled();
     expect(screen.queryByLabelText('自动发言')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('永劫账号 Cookie')).not.toBeInTheDocument();

@@ -108,6 +108,11 @@ MIGRATIONS = (
               "sqlite/v0.7.1.sql#memory-buffer-v1", True),
     Migration("0.7.1.2", "person-profile-mood-v1", "mysql/v0.7.1.2.sql#person-profile-mood-v1",
               "sqlite/v0.7.1.2.sql#person-profile-mood-v1", True),
+    Migration("0.7.3", "agent-mood-recovery-v1", "mysql/v0.7.3.sql#agent-mood-recovery-v1",
+              "sqlite/v0.7.3.sql#agent-mood-recovery-v1", False),
+    Migration("0.7.3", "auto-speak-call-origin-v1",
+              "mysql/v0.7.3.sql#auto-speak-call-origin-v1",
+              "sqlite/v0.7.3.sql#auto-speak-call-origin-v1", True),
 )
 
 
@@ -908,11 +913,21 @@ def upgrade_database(
                             ):
                                 with connection.cursor() as cursor:
                                     cursor.execute(statement)
+                    elif item.name == "agent-mood-recovery-v1":
+                        add_column, backfill = split_sql(script)
+                        # 新库已包含计时列；既有低分保留原分，只初始化计时起点。
+                        columns = _schema(connection, params.backend)["agent_bot_agent_mood"]
+                        with connection.cursor() as cursor:
+                            if "recovery_started_at" not in columns:
+                                cursor.execute(add_column)
+                            cursor.execute(backfill)
                     else:
                         _execute(connection, script)
                     if item.name == 'person-profile-mood-v1':
-                        _validate(_schema(connection, params.backend),
-                                  {key: expected[key] for key in PERSON_STATE_TABLES})
+                        _validate(_schema(connection, params.backend), {
+                            key: expected[key] - {"recovery_started_at"}
+                            for key in PERSON_STATE_TABLES
+                        })
                     if item.name == "job-agent-execution-v1":
                         _validate_job_execution(connection, params.backend)
                     if item.name == 'agent-portrait-v1':
@@ -942,6 +957,8 @@ def upgrade_database(
                 if not any(item.name == 'person-profile-mood-v1' for item in active):
                     for table in PERSON_STATE_TABLES:
                         expected.pop(table, None)
+                elif not any(item.name == 'agent-mood-recovery-v1' for item in active):
+                    expected['agent_bot_agent_mood'].discard('recovery_started_at')
                 _validate(_schema(connection, params.backend), expected)
                 if any(item.name == "agent-media-models-v1" for item in active):
                     _upgrade_agent_media_models(connection, params.backend, "")

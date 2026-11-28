@@ -140,7 +140,8 @@ def python_record(row, type, context=None):
     elif is_decision:
         # 单次群聊决策沿用普通调用归档，系统分类不混入普通对话分页。
         type = "auto_speak"
-        data.update(system_kind="auto_speak", decision_backend="llm")
+        data.update(system_kind="auto_speak", decision_backend="llm",
+                    call_origin="auto_speak")
     elif autonomy_call.get():
         # 沿用已建索引的系统指令分类，额外来源标记区分后台循环与真人指令。
         data.update(system_kind="command", call_origin="autonomy")

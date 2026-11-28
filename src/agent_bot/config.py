@@ -215,6 +215,7 @@ class PluginConfig(BaseModel):
     chat_autonomy_capture_enabled: bool = False
     # 总决策不替代各功能开关、访问策略与来源证据校验。
     chat_auto_decision_enabled: bool = False
+    chat_auto_decision_mood_enabled: bool = True
     # 独立授权后台审核记忆漏斗送审的群聊话题。
     chat_auto_decision_knowledge_enabled: bool = False
     chat_auto_decision_memory_buffer_enabled: bool = False
@@ -451,7 +452,7 @@ class PluginConfig(BaseModel):
         groups = {str(item).strip() for item in value if str(item).strip()}
         if len(groups) > 20:
             raise ValueError("auto-speak supports at most 20 group targets")
-        if any(not re.fullmatch(r"[1-9][0-9]{4,19}", item) for item in groups):
+        if any(not re.fullmatch(r"[1-9][0-9]{0,19}", item) for item in groups):
             raise ValueError("invalid auto-speak group ID")
         return groups
 
@@ -1014,6 +1015,7 @@ class RuntimeConfig(PluginConfig):
 
 CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_auto_decision_enabled": "统一自动决策总开关",
+    "chat_auto_decision_mood_enabled": "启用 Agent 心情",
     "chat_auto_decision_knowledge_enabled": "启用知识收录判断",
     "chat_auto_decision_memory_buffer_enabled": "启用 QQ 语境记忆缓冲 (使用统一决策模型)",
     "chat_memory_buffer_promotion": (

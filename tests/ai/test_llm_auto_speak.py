@@ -55,6 +55,7 @@ async def test_llm_decision_is_fresh_ordinary_call(catalog, ai_params, ai_databa
         page = await records.list_calls(category="system", system_kind="auto_speak")
         assert len(page.items) == 2
         assert all(row.type == "auto_speak" and row.model == "exact/model" for row in page.items)
+        assert all(row.call_origin == "auto_speak" for row in page.items)
         assert not (await records.list_calls(category="conversation")).items
         for row in page.items:
             detail = await records.get_call(row.id)

@@ -85,6 +85,217 @@
 
 ## 变更记录
 
+### 2026-11-29（修复 QQ 插件准备阶段缺少租户上下文依赖）
+
+- 范围：租户仓补齐群近期上下文的租户解析依赖；主仓核对单实例 QQ 插件装配，不引入租户层。
+- 结果：租户仓按接收 QQ 从当前租户存储解析群近期上下文归属；主仓单实例构造没有 `recent_context_tenant` 参数，无需改动运行代码。
+- 验证：两仓设置 `PYTHONPATH=src` 后以 `.venv/Scripts/python.exe -m pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/integration/test_plugin.py::test_draw_command_is_registered` 各通过 1 项。租户首轮在插件加载后的自动发言启动阶段失败；同期代码接通新接口后复验通过。
+- 同步状态：两仓已验证离线插件启动及命令注册；未连接真实 QQ、未重启运行实例、未发布。
+
+### 2026-11-29（QQ 群自动发言运行时接入租户配置）
+
+- 范围：租户仓自动发言运行时按可信 QQ 归属装配消息与定时模式、近期群快照及队列检查。主仓没有租户账号分配，不引入虚构租户，不取消独立单实例的固定 QQ 配置。
+- 实际结果：两仓定时发言的正文来源保留实际在线 QQ 和最近成员身份；仍按本仓显式配置的机器人与目标群运行。租户仓已接通账号归属、热保存和队列复核。
+- 验证：设置 `PYTHONPATH=src`，用 `uv run --no-sync pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1` 运行 `test_auto_speak.py`、`test_auto_speak_trigger.py`、`test_auto_speak_metadata.py`、`test_group_followups.py`，合计 67 项通过；`tests/integration/test_auto_speak_plugin.py` 4 项通过。首次关闭顺序测试另复现既有 NoneBug 资源跨事件循环，已改为由测试替身验证实际所有者的关闭调用顺序。改动文件 Ruff 通过。
+- 同步状态：部分同步，共同的接收 QQ 来源已同步；单实例仓没有租户分配和租户业务存储，未移入该专属路径。未连接真实 QQ、未发布或部署。
+
+### 2026-11-28（租户自动发言启用校验不再要求固定机器人 QQ）
+
+- 范围：租户仓管理员租户完整配置启用自动发言时不要求单实例 QQ 字段；保留目标群和原有决策、上下文校验，不改运行调度。
+- 主仓没有租户配置入口，仍要求固定机器人 QQ 和目标群。设置 `PYTHONPATH=src` 后运行 `uv run --no-sync pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_config.py -k 'auto_speak'`，45 项通过；租户仓自动发言配置与保存回归 47 项通过，Ruff 通过。
+- 同步状态：部分同步，已核对共同单实例行为，未移植租户专属校验或修改主仓运行代码。租户调度尚未接入对应配置，未部署。
+
+### 2026-11-28（租户 QQ 记忆漏斗与 Agent 心情使用本租户配置：部分同步）
+
+- 仓库：`taobot-tenant` 修复租户配置保存后的运行取值；`agentBot` 对照验证已有单实例行为，不引入租户层。
+- 范围：租户记忆漏斗的开关、分类/晋级配置与互动心情的决策模型，从已授权的租户配置读取；按租户目录解析模型，不继承平台业务值。不改页面、表结构、心情规则、自动发言调度或知识审核后台。
+- 验证计划：租户仓用两个租户和离线模型复现保存后的实际分类与评分，检查热更新、作用域及未配置模型；主仓运行对应的记忆和心情测试。两仓检查相关文件差异，租户仓检查改动 Python 文件 Ruff。
+- 实际结果：租户保存后下一个合格 QQ 请求使用本租户的缓冲开关、模型与超时、晋级策略及归档授权；人物状态后台恢复租户范围后使用该租户的模型。缺模型或跨租户模型均不回退。主仓已有单实例等效行为，只同步说明。见 [记忆漏斗](MEMORY_FUNNEL.md) 和 [人物档案与 Agent 心情](docs/PERSON_PROFILE_MOOD_DESIGN.md)。
+- 主仓验证：2026-11-29，`PYTHONPATH=src`，`.venv/Scripts/python.exe -m pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_memory_context.py tests/agent/test_person_state.py tests/unit/test_core_runtime.py`，47 通过、1 失败。`test_promoted_topic_uses_tagged_memory_admission[save]` 的已有替身缺少 `enabled_learning_scopes`；未改范围外的人格学习用例，标记部分同步。
+- 租户验证：相同离线选项运行 `test_tenant_persona.py`、`test_memory_context.py`、`test_person_state.py`、`test_async_evolution.py`、`test_core_runtime.py` 和 `test_evolution_routes.py`。新增端到端用例 1 项及回归 74 项通过（QQ 转移夹具补齐解绑清理后通过；跳过上述既有失败）；Ruff 通过。租户自动知识审核后台仍未接入；未运行实库、QQ 或上游模型，未发布。
+
+### 2026-11-28（QQ 七项设置按接收账号的租户生效）
+
+- 范围：租户仓 QQ 权限、主人账号、Agent 群成员 @ 工具和群聊自动发言的运行配置归属；不改数据库结构或平台接入设置。
+- 计划：租户仓的 `chat_mention_tool_enabled`、`chat_auto_speak_groups`、`chat_allowed_users`、`chat_blocked_groups`、`chat_blocked_users`、`chat_allow_all`、`superusers` 均按 OneBot 账号的有效租户读取。主仓当前没有租户绑定与配置存储，核对同等单实例行为，不引入伪造的租户身份或平台兜底。
+- 实际结果：租户仓第一独立单元接入 `chat_allowed_users`、`chat_blocked_groups`、`chat_blocked_users`、`chat_allow_all` 的实时访问、定时 Agent、轮询及投递；另三项的剩余路径尚未实施。主仓保留独立单实例配置，不改运行代码。
+- 验证：主仓 `uv run --no-sync pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_state.py tests/unit/test_ai_jobs.py tests/integration/test_plugin.py -k 'access_policy or blocked_messages or test_poller_advances_past_blocked_results'` 通过 6 项。租户仓定向 42 项通过、10 项失败；原鉴权方法也复现代表性定时工具适配器缺少 `prompt_contexts` 的失败。
+- 同步状态：部分同步。主仓缺少租户绑定和配置存储，未移植租户运行机制；租户仓扩展回归未全部通过。
+
+### 2026-11-28（租户筛选下模型列表返回 500：主仓行为已验证，部分同步）
+
+- 范围与结果：`taobot-tenant` 修复租户筛选下的目录错误，仅为已可见模型按外键读取供应商名称和协议。`agentBot` 无租户筛选，其模型目录已采用同样的元数据查询，无代码同步项。
+- 验证与剩余风险：设置 `PYTHONPATH=src` 后运行 `uv run --no-sync pytest -q --no-cov --allow-hosts=127.0.0.1,::1 tests/ai/test_catalog.py tests/admin/test_ai_routes.py`，主仓 26 项通过；两仓 `git diff --check` 通过。租户仓回归测试通过，扩展验证 42 通过、1 失败（与本次修改无关的知识学习记录领取失败，已用修改前目录代码复现）。未连接实际 MySQL 或发布。
+
+### 2026-11-28（Agent 心情独立开关与性格评分：两仓实现，部分验证）
+
+- 范围：`agentBot` 与 `taobot-tenant` 的 `0.7.3` 机器人配置、角色状态、心情评分及 QQ 自动发言联动。
+- 结果：在「机器人配置 → 自动决策」新增默认开启的 `chat_auto_decision_mood_enabled`。关闭后不发起心情评分或注入分数，自动发言不再受心情影响；自动回复、问候与人物档案配置不变。评分参考本轮 Agent 性格；租户开关独立保存和使用，不新增 SQL 迁移。本轮不发布。
+- 后端：`PYTHONPATH=src uv run --no-sync pytest --no-cov --allow-hosts=127.0.0.1,::1` 定向检查 `test_person_state.py`、`test_evolution_routes.py`、`test_auto_speak.py`、`test_runtime_reload.py`、`test_config.py`（租户另含 `test_tenant_persona.py`、`test_memory_context.py`）。主仓 295 通过，租户 342 通过、1 失败；本次改动相关用例均通过。
+- 前端：`npm --prefix web test -- --run src/pages/Settings.test.tsx src/components/PersonState.test.tsx` 中本次用例通过；主仓 3 个、租户 2 个既有用例超过默认 5 秒，仅对这些用例用 `-t` 和 `--testTimeout 20000` 复核后全部通过。两仓 `npm --prefix web run typecheck`、改动文件 Ruff 与 `git diff --check` 通过。
+- 未解决风险（部分同步：租户扩展验证未全绿）：`test_promoted_topic_uses_tagged_memory_admission[save]` 的既有替身未提供原本就需要的 `enabled_learning_scopes`，后台 `AttributeError` 导致未记录偏好；未修改无关学习逻辑或测试替身。未连接真实模型或 QQ。
+
+### 2026-11-28（独立自动发言决策补记调用来源：两仓同步）
+
+- 仓库：`agentBot`、`taobot-tenant`；归入 `0.7.3`，不发布。
+- 计划与影响：独立 LLM 自动发言决策在归档时写入 `call_origin="auto_speak"`，系统调用页显示「独立自动发言决策」，不再回退为内部来源 `python:agent_bot_ai_session`。只影响来源展示，不改变调用、分类、模型、用量或权限；主仓持续智能体来源不变。
+- 历史数据：新增 `auto-speak-call-origin-v1` 增量，仅对 `source='python:agent_bot_ai_session'`、`request_id` 以 `auto-decision-` 开头且原 `data` 无 `call_origin` 的记录补写；统一自动决策、失败说明及其它记录保持不变。无结构变更，初始化脚本不变。
+- 实际结果：归档分支和页面文案已修改，回填增量已登记到 `database_upgrade.py` 与 `v0.7.3.sql`；持续智能体、统一自动决策、失败说明和其他来源不变。
+- 本地资源：主仓源码已同步，但本地 editable 安装未刷新；运行前需执行 `uv sync --locked --extra dev --python 3.12 --reinstall-package taobot`。迁移资源读取逻辑未改。
+- 验证结果：`uv run --no-sync pytest -q --no-cov --allow-hosts=127.0.0.1,::1 tests/ai/test_llm_auto_speak.py tests/ai/test_call_classification.py` 20 项通过；`tests/unit/test_database_upgrade.py -k "mood_recovery or release_071"` 2 项通过。前端新用例通过；`CallRecords.test.tsx` 全量 12 项通过、2 项失败（既有供应商响应可见性断言）。Ruff、TypeScript 类型检查、构建输入核对、`git diff --check` 和迁移登记核对通过。
+- 边界：未连接 MySQL 实库、未构建静态资源或部署；历史回填在下次启动升级时执行。
+- 设计见 [对话上下文设计 · 调用来源归档](docs/CONVERSATION_CONTEXT_DESIGN.md#调用来源归档)。
+
+### 2026-11-28（Agent 心情单轮波动范围收窄为 `-3` 至 `+3`）
+
+- 仓库：`agentBot`、`taobot-tenant` 同步修改自动决策的心情增量校验与提示词；不改自然恢复、主人倍率、分数上下限、数据库结构或接口。
+- 影响：模型基础变化只接受 `-3` 至 `+3`；主人互动仍按既有规则加倍，但加倍后实际单轮变化也限制在 `-3` 至 `+3`。
+- 验证计划：两仓运行人物状态定向测试，覆盖模型输入边界、主人倍率、实际波动上限和自然恢复；检查改动文件 Ruff 与 `git diff --check`。
+- 实际结果：两仓共用同一边界约束模型输出和实际互动变化，主人倍率照常计算后限幅。文档见[心情设计](docs/PERSON_PROFILE_MOOD_DESIGN.md)。
+- 验证：两仓设置 `PYTHONPATH=src` 后运行 `uv run --no-sync pytest -q --no-cov --allow-hosts=127.0.0.1,::1 tests/agent/test_person_state.py`，各 2 项通过；两仓改动文件 Ruff、`git diff --check` 通过。租户仓首轮 Ruff 的测试闭包变量告警修正后，追加 `-k configured_owner` 复验通过。未构建或发布。
+
+### 2026-11-28（租户 Token 总量与每月固定模式：主仓未同步）
+
+- 仓库：`taobot-tenant` 实施租户额度模式；`agentBot` 当前没有租户身份、归属、额度账本及管理页面，未同步。
+- 影响范围：租户额度 API、实际模型请求校验、管理端与租户端额度展示，以及新库和既有库结构。主仓单实例接口与数据库不变。
+- 实际结果与验证：租户仓已实现两种额度模式，额度定向验证及 SQLite 迁移通过，前端相关测试有一项权限切换超时，详见租户仓同题记录。主仓仅登记差异，未同步实现或运行同等功能测试；租户删除未实现。
+
+### 2026-11-28（QQ 主人账号按租户配置：租户仓已完成，主仓未同步）
+
+- 仓库：`taobot-tenant`；主仓 `agentBot` 没有租户配置层和租户 QQ 归属，继续使用单实例 `superusers`。
+- 问题：`superusers` 属于启动静态字段，租户完整配置快照和 QQ 插件配置都不显示它，管理员无法为每个租户维护自己的主人 QQ；运行路径仍读取进程级平台主人列表，属于共享配置兜底。
+- 本次范围：租户完整配置把 `superusers` 作为可覆盖静态字段，只在 QQ 分类显示和保存；未配置时使用空集合，不继承平台主人列表。新增按接收 QQ 查询所属租户主人列表的存储方法；QQ 事件权限、工具白名单、素材库授权、宿主工具、B站写工具、配置修改工具和回复后的心情主人倍率按接收 QQ 的租户主人列表判定；未分配 QQ 保留平台单实例行为，已分配但停用的 QQ 不回退平台值。
+- 验证计划：两个租户分别保存不同主人列表并读回；平台 `chat_setting` 无租户行不被改写；QQ 页面显示 `superusers` 且机器人配置页不显示；对应 QQ 的 `/new`、配置修改工具、宿主工具和心情主人倍率按租户值放行或拒绝；运行 Ruff、定向 pytest、前端类型检查和相关页面测试后回填结果。
+- 实际结果与验证：租户仓已完成：租户配置快照和保存包含 `superusers`，QQ 页面显示并提交，机器人配置页不显示；运行路径按接收 QQ 读取租户主人，未分配 QQ 才使用平台单实例主人。租户仓 12 项租户配置、64 项配置/宿主/工具、3 项人物状态、54 项演化服务、84 项会话上下文、13 项自动决策、15 项插件、3 项 B站写工具测试及前端 55 项测试通过，Ruff、类型检查和 `git diff --check` 通过；详细命令与既有无关失败见租户仓同题记录。主仓未实现租户归属和同等测试。
+- 主仓状态：未同步。主仓没有租户归属、租户配置接口和租户页面，不能把单实例主人列表伪装成租户隔离实现。
+
+### 2026-11-28（自动发言目标群接受短数字群号：两仓修复）
+
+- 仓库：`taobot-tenant`、`agentBot`。
+- 问题：管理员在 QQ 配置保存自动发言目标群 `["123"]` 时，后端以“必须填写有效的 QQ 群号”拒绝；群号校验额外要求至少 5 位数字，用户确认的短数字群号无法保存。
+- 本次范围：`chat_auto_speak_groups` 只接受 1–20 位、首位非零的纯数字群号，允许 `123` 等短群号；仍拒绝前导零、超过 20 位和非数字值。`chat_auto_speak_bot_id`、OneBot 账号等其他 QQ 标识校验不变。
+- 验证计划：两仓更新自动发言配置单测，覆盖 `123` 可保存及前导零、超长、非数字仍被拒绝；租户完整配置测试改用 `["123"]` 验证真实保存路径；运行 Ruff 和两仓定向 pytest 后回填结果。
+- 实际结果：`chat_auto_speak_groups` 已接受 `["123"]`；前导零、超过 20 位和非数字值仍返回配置校验错误。租户完整配置保存测试实际写入并读回 `["123"]`。
+- 验证：租户仓自动发言配置定向测试 14 项、租户完整配置保存测试 1 项、Ruff 通过；主仓自动发言配置定向测试 13 项、Ruff 通过。
+
+### 2026-11-28（租户删除无效自动发言机器人 ID，目标群归入 QQ：租户仓已完成，主仓未同步）
+
+- 仓库：`taobot-tenant`；主仓 `agentBot` 没有租户配置接口，继续保留单实例自动发言配置。
+- 本次范围：租户仓从租户配置和 QQ 插件页删除 `chat_auto_speak_bot_id`，将 `chat_auto_speak_groups` 归入 QQ 分类；主仓不修改单实例字段或页面。
+- 验证计划：租户仓后端与前端定向测试、类型检查；主仓仅核对文档与既有单实例配置。
+- 实际结果：主仓未修改。租户仓快照和保存接口已排除 `chat_auto_speak_bot_id`，提交该字段返回 422；`chat_auto_speak_groups` 只在 QQ 分类展示和保存。主仓继续保留单实例自动发言字段，不引入租户分类页面。
+- 验证：租户仓后端定向测试 1 项、`ruff check`、TypeScript 类型检查、`Settings` 28 项、`PluginNavigation` 15 项和 `App` 12 项均通过；主仓无代码改动，未运行主仓测试。
+- 同步状态：未同步。按用户确认，主仓不需要租户分类编辑；主仓没有租户配置接口或租户修订，不能将单实例配置视为租户隔离实现。租户仓自动发言运行时目标选择仍未按租户隔离。
+
+### 2026-11-28（机器人名称归回机器人配置层：主仓未同步）
+
+- 仓库：`taobot-tenant`；主仓 `agentBot` 没有租户机器人配置页，继续使用单实例配置。
+- 本次范围：租户仓把机器人名称与触发别名从 QQ 分类移到机器人基础/快速配置，QQ 插件页不再显示该字段；主仓不增加租户入口，不修改单实例配置。
+- 验证计划：租户仓定向页面测试和类型检查；主仓仅核对文档与既有单实例配置。
+- 实际结果：主仓未修改；租户仓机器人名称与触发别名已出现在“机器人配置”的基础/快速设置，QQ 插件页仍只保留 QQ 分类且不显示名称。主仓继续使用单实例配置。
+
+### 2026-11-28（QQ 插件配置仅保留 QQ 分类：主仓未同步）
+
+- 仓库：`taobot-tenant`；主仓 `agentBot` 没有租户插件配置页，继续使用单实例 QQ 配置。
+- 本次范围：租户仓“QQ 配置 → 配置”只保留 QQ 分类，不再显示非 QQ 分类；主仓不增加租户分类入口，不修改单实例配置。
+- 验证计划：租户仓定向页面测试和类型检查；主仓仅核对文档与既有单实例配置。
+- 实际结果：主仓未修改；租户仓 QQ 插件页只显示 QQ 分类，单分类导航隐藏，非 QQ 设置不再出现在该页。主仓继续使用单实例 QQ 配置。
+
+### 2026-11-28（QQ 专属配置归入 QQ 插件页：主仓未同步）
+
+- 仓库：`taobot-tenant`；主仓 `agentBot` 没有租户配置页和租户选择，继续在单实例“QQ 配置”中维护 QQ 字段。
+- 本次范围：租户仓管理员“机器人配置”隐藏 QQ 分类及快速设置中的 QQ 访问权限分组，QQ 专属字段只在租户“QQ 配置 → 配置”中编辑；机器人名称随后按上一条归回机器人配置层。主仓不增加租户入口，不修改单实例配置行为。
+- 验证计划：租户仓前端定向测试和类型检查；主仓仅核对文档与既有单实例配置，不把该租户页面差异视为主仓能力。
+- 实际结果：主仓未修改。主仓没有租户选择或租户机器人配置页，继续在单实例“QQ 配置”维护 QQ 字段；该分类拆分只适用于租户仓。租户仓已通过类型检查及 `App.test.tsx`、`PluginNavigation.test.tsx`、`Settings.test.tsx` 定向测试。租户仓 QQ 插件页随后按上一条要求只保留 QQ 分类。
+
+### 2026-11-28（QQ 插件配置改为租户完整分类设置：主仓未同步）
+
+- 仓库：`taobot-tenant`；主仓 `agentBot` 没有租户插件配置、租户修订或对应接口，继续使用单实例 QQ 配置，不伪造租户范围。
+- 本次范围：租户仓把“QQ 配置 → 配置”从名称与私聊白名单两项专用表单改为租户完整分类设置；主仓不增加对应页面、接口或数据库字段。
+- 验证计划：主仓核对现有 QQ 配置与单实例保存，运行类型检查和定向页面测试；租户能力未同步。
+- 实际结果：本轮未修改主仓。主仓没有租户选择、租户修订或 `/api/v1/tenants/{id}/config`，继续在“QQ 配置”使用单实例保存，不增加租户分类入口，也不把平台配置伪装成租户配置。租户仓该入口默认打开“QQ”分类，随后按更新要求只保留 QQ 分类，属于租户专属能力，未同步。
+
+### 2026-11-28（管理员租户完整机器人配置：租户仓必需能力，主仓未同步）
+
+- 仓库：`agentBot`、`taobot-tenant`；租户仓新增管理员按租户读写完整机器人业务配置并移除平台业务配置页。主仓没有租户管理架构，继续使用单实例完整配置，未同步 `Settings` 的租户模式，不伪造租户范围。
+- 最新确认：业务设置按租户隔离，管理员逐个租户查看编辑完整设置和权限，租户只编辑获准子集；启动基础设施和平台连接不进入租户业务值。
+- 本次范围：租户仓新增 `GET/PATCH /api/v1/tenants/{id}/config`，复用租户修订和 `chat_setting.tenant_id`，快照使用启动静态基础与运行默认值，不读取平台动态值。主仓不增加租户接口、数据库字段或页面入口，保留平台单实例完整配置。
+- 验证计划：主仓验证 `Settings` 既有完整配置编辑与类型检查；租户仓验证完整快照隔离、静态拒绝、前端多分类一次保存、未选租户不请求以及租户子集。完成后回填两仓实际结果和同步状态。
+- 实际结果：租户仓已移除平台业务配置页和双页签，管理员必须选择具体租户后按分类编辑完整业务字段；主仓未修改 `App.tsx`、`Settings.tsx` 或新增租户模块，仍以平台入口编辑单实例配置。主仓此前仅隐藏不参与鉴权的 `chat_allowed_groups` 输入，不改变平台 API 或数据库。
+- 验证：主仓 `npm --prefix web run typecheck` 通过；`npm --prefix web test -- --run src/pages/Settings.test.tsx -t "记忆、QQ 接入" --maxWorkers=1 --testTimeout=25000` 1 项通过；`npm --prefix web test -- --run src/App.test.tsx -t "管理员无需切换平台表单即可修改并保存平台配置" --maxWorkers=1 --testTimeout=25000` 1 项通过。
+- 同步状态：未同步。主仓没有租户配置接口、租户修订、租户业务配置页或运行时租户路由；不将单实例平台配置视为等价实现。租户仓运行时仍未全量隔离，详见租户仓记录。
+
+### 2026-11-28（业务配置按租户隔离：QQ 保存先行，整体未完成）
+
+- 仓库：`agentBot`、`taobot-tenant`；同步下线不参与鉴权的 `chat_allowed_groups` 编辑入口，保留历史值和平台 API 兼容。
+- 主仓保持单实例 QQ 配置及一个保存按钮，不增加租户 UI。按用户最新确认，租户仓不新增 QQ 平台业务配置，选定租户后由管理员单次保存；总体租户化和租户可编辑字段尚未完成，主仓无对应租户架构。
+- 验证计划：两仓 QQ 配置页面定向测试、类型检查及差异空白检查；单独验证租户事务与隔离。不改变群聊黑名单或私聊用户白名单鉴权。
+- 实际结果：主仓隐藏无效群名单输入，保留历史值、平台 API 兼容和原单实例保存；租户 QQ 表单无平台业务入口，选定租户后一次保存已支持的别名和私聊用户白名单。管理员完整租户字段及租户部分字段授权仍待迁移，租户专属接口未同步主仓（主仓无租户架构）。
+- 验证：主仓 `npm --prefix web test -- --run src/pages/Settings.test.tsx --maxWorkers=1 --testTimeout=25000 -t '记忆、QQ 接入'` 1 项通过；两仓类型检查和目标文件 `git diff --check` 通过。租户后端定向 4 项通过，按最新要求撤销 QQ 平台页后，受影响的前端定向 3 项通过。未部署。
+
+### 2026-11-28（Agent 心情自然恢复：`0.7.3`，两仓实现同步）
+
+- 仓库：`agentBot`、`taobot-tenant`；实现及迁移归入 `0.7.3`，同步更新版本声明，不发布。
+- 计划与影响：Agent 心情低于 80 时每满一小时增加 2 点，到 80 停止；高于 80 不因恢复规则而下降。角色设定、对话上下文和 QQ 自动发言沿用同一心情读取口径，互动计分不变。
+- 验证计划：两仓用离线时钟和 SQLite 验证整小时边界、80 分上限、高分不变、重启与互动叠加，并核对 MySQL、SQLite 初始化与迁移结构。
+- 实际结果：两仓心情读取和互动写入共用恢复计算，保留未满一小时的进度，不新增后台任务。`agent-mood-recovery-v1` 保留既有分数及互动记录，低分从升级时起算；初始化 SQL、资源声明和版本声明已同步。见[心情设计](docs/PERSON_PROFILE_MOOD_DESIGN.md)和[升级说明](sql/UPGRADE-0.7.3.md)。
+- 主仓验证：设置 `PYTHONPATH=src`，运行 `uv run --no-sync pytest -q --no-cov --allow-hosts=127.0.0.1,::1 tests/agent/test_person_state.py tests/agent/test_release.py tests/unit/test_database_upgrade.py tests/unit/test_auto_speak.py tests/admin/test_evolution_routes.py -k 'mood or person_state or package_versions_match or patch_release_preserves_completed or memory_buffer_upgrade'`，16 项通过；租户仓对应定向 17 项通过。两仓改动文件 `uv run --no-sync ruff check`、`uv run --no-sync python tools/ci/check_build_inputs.py --root .`、`git diff --check` 通过。
+- 验证限制：首轮 Ruff 发现查询行超长，断行后通过。首轮 MySQL 替身在到达本次迁移前失败：主仓执行历史 `agent-media-models-v1` 失败，租户仓夹具引用已归档的 `comfy-plugin.sql`。本次核对 MySQL 增量与初始化的列定义，实际升级走独立 SQLite 库；未连接 MySQL 实库，未构建或发布。
+
+### 2026-11-28（QQ 机器人名称与触发别名按租户保存：主仓无对应租户能力）
+
+- 范围：`taobot-tenant` 修复 QQ 别名的单租户配置和触发；`agentBot` 不含租户接口，保留现有单实例别名保存、热刷新和触发机制，不引入假租户。
+- 验证计划：主仓跑 `tests/unit/test_bot_names.py` 与 QQ 配置页面定向用例，分别核对保存、热更新和触发；租户能力未同步。
+- 实际结果：不修改主仓代码。设置 `PYTHONPATH=src` 后运行 `uv run --no-sync pytest -q --no-cov --allow-hosts=127.0.0.1,::1 tests/unit/test_bot_names.py` 四项通过；`npm --prefix web test -- --run src/pages/PluginNavigation.test.tsx -t 'QQ 插件页独立管理接入' --maxWorkers=1 --testTimeout=25000` 一项通过。租户接口、页面和运行时能力未同步，未构建或部署。
+
+### 2026-11-28（禁止全部租户插件配置：主仓无对应租户能力）
+
+- 范围：`taobot-tenant` 撤销插件的全部租户配置表单与 QQ 白名单批量接口，保留平台 QQ 账户管理和单租户插件配置；机器人配置的批量保存不变。
+- 主仓 `agentBot` 无对应租户筛选或批量接口，计划不改主仓单实例插件代码，定向验证既有 QQ 配置页面。
+- 实际结果：租户仓已移除全部租户插件配置入口及 QQ 白名单批量写入；主仓只保留既有单实例配置，租户接口和页面未同步。主仓 `npm --prefix web test -- --run src/pages/PluginNavigation.test.tsx -t 'QQ 插件页独立管理接入' --maxWorkers=1 --testTimeout=25000` 一项通过；两仓 `git diff --check` 通过。未构建或部署。
+
+### 2026-11-28（QQ 私聊白名单按租户保存并鉴权：未同步）
+
+- 范围：租户仓修复按接收 QQ 归属保存和读取的私聊白名单（消息、戳一戳和离线文件），并在「全部租户」二次确认后替换每个租户的名单。主仓缺少租户管理和数据归属，本次不变更平台私聊白名单。
+- 验证计划：核对主仓既有访问策略和本文档差异，不将单实例测试视为租户验收。
+- 实际结果：主仓已有单实例白名单，不改代码；`git ls-files -- 'src/agent_bot/tenants/**' 'web/src/tenants/**'` 无匹配，租户能力未同步。设置 `PYTHONPATH=src` 后运行 `uv run --no-sync pytest -q --no-cov --allow-hosts=127.0.0.1,::1 tests/unit/test_state.py -k access_policy`，4 项通过。直接校验 JSON 时首轮导入路径写错；改用 `agent_bot.admin.models.SettingsUpdate` 后确认 `['12321']` 能解析为平台白名单。`git diff --check -- VERSION_DIFFERENCES.md` 通过。
+- 页面调整计划：租户仓把白名单并回 QQ 插件配置的字段列表，验证分类位置、租户切换和批量确认；主仓无对应租户页面和接口，保持单实例配置，仅核对差异。
+- 页面调整核对：`git ls-files -- 'src/agent_bot/tenants/**' 'web/src/tenants/**'` 无匹配，`git diff --check -- VERSION_DIFFERENCES.md` 通过；主仓未改代码，无对应页面可验证，租户页面调整未同步。
+
+### 2026-11-28（租户独立设置只保留常用设置和自动回复：未同步）
+
+- 范围：`taobot-tenant` 收敛单租户、批量和租户工作台共用的配置表单；主仓没有租户表单，不移除平台 LLM 设置。
+- 核对：`git ls-files 'src/agent_bot/tenants/**' 'web/src/tenants/**'` 无匹配，`git diff --check -- VERSION_DIFFERENCES.md` 通过。主仓未改功能，无对应租户表单验收。
+
+### 2026-11-28（QQ 账户列表不受管理员租户筛选）
+
+- 范围：租户仓拆分 QQ 账户列表与插件配置的租户筛选；主仓无租户切换，保留既有全局 QQ 账户列表，不改功能。
+- 实际结果：平台 QQ 账号管理在两仓均不受租户筛选；主仓单实例不适用租户配置页签，租户能力未同步。
+- 验证：`npm --prefix web test -- --run src/pages/PluginNavigation.test.tsx -t 'QQ 插件页独立管理接入' --maxWorkers=1 --testTimeout=20000` 一项通过，本文档 `git diff --check` 通过。
+
+### 2026-11-28（全部租户机器人配置批量保存与二次确认：未同步）
+
+- `taobot-tenant` 增加现有租户机器人配置的局部批量写入；平台配置仍独立。主仓无对应租户入口与存储，本次不改变单实例行为。
+- 核对结果：主仓 `git ls-files 'src/agent_bot/tenants/**' 'web/src/tenants/**'` 无匹配，`web/src/App.tsx` 仍挂载原有平台配置表单；`git diff --check -- VERSION_DIFFERENCES.md` 通过。无对应租户功能，未执行主仓租户验收。
+
+### 2026-11-28（恢复管理员完整配置与租户独立编辑）
+
+- 仓库：`taobot-tenant` 恢复租户管理员完整配置；`agentBot` 保留现有单实例完整配置，不改行为。
+- 验证：主仓 `npm --prefix web test -- --run src/App.test.tsx -t '管理员无需切换平台表单即可修改并保存平台配置' --maxWorkers=1` 一项通过，本文档 `git diff --check` 通过。主仓无对应租户页签，租户独立配置能力仍未同步。
+
+### 2026-11-28（管理员机器人配置入口绑定租户：由恢复完整配置记录纠正）
+
+- 范围：`taobot-tenant` 管理员「机器人配置」改为先选择租户，只使用已有单租户设置接口；不再在该页修改平台配置。
+- 实际结果：租户仓第一执行单元已通过入口回归；主仓无对应租户入口与接口，未同步实现，单实例配置保留。
+- 验证：主仓 `git ls-files 'src/agent_bot/tenants/**' 'web/src/tenants/**'` 无匹配，`git diff --check -- VERSION_DIFFERENCES.md` 通过；未执行主仓租户功能验收。
+
+### 2026-11-28（机器人与各插件配置按租户隔离：要求已确认，运行时未完成）
+
+- 仓库：`taobot-tenant`；`agentBot` 同步记录差异，不改主仓单实例行为。
+- 范围：租户版全部机器人配置及各插件业务配置必须按租户读、写和生效；租户筛选、菜单授权及插件进程状态不等于配置隔离。本次仅登记要求，不改代码、数据库或部署。
+- 实际结果：租户仓已更新协作规则及租户模块说明，源码仍有平台共享配置读取；主仓当前无对应租户工作台或租户模块，租户隔离实现未同步，不将单实例配置视为等效实现。
+- 验证：核对主仓 `git ls-files 'src/agent_bot/tenants/**' 'web/src/tenants/**'` 无匹配；`git diff --check -- VERSION_DIFFERENCES.md` 通过。仅文档更新，未执行运行时验收。
+
 ### 2026-11-27（QQ Agent 失败回复携带 Token 用量：已同步）
 
 - 仓库：`agentBot` 与 `taobot-tenant` 同步。

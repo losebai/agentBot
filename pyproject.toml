@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "taobot"
-version = "0.7.1.2"
+version = "0.7.3"
 description = "taobot service with browser administration"
 readme = "README.md"
 requires-python = ">=3.12,<4.0"
@@ -74,6 +74,9 @@ artifacts = ["src/static/**"]
 # 只把根目录示例加入源码包，避免否定通配规则重新纳入本地基线中的同名文件。
 [tool.hatch.build.targets.sdist.force-include]
 ".env.example" = ".env.example"
+"sql/mysql/v0.7.3.sql" = "sql/mysql/v0.7.3.sql"
+"sql/sqlite/v0.7.3.sql" = "sql/sqlite/v0.7.3.sql"
+"sql/UPGRADE-0.7.3.md" = "sql/UPGRADE-0.7.3.md"
 
 [tool.hatch.build.targets.sdist.hooks.custom]
 path = "tools/build_hook.py"
@@ -111,6 +114,8 @@ path = "tools/build_hook.py"
 "sql/sqlite/v0.7.1.sql" = "agent_bot/resources/sqlite/v0.7.1.sql"
 "sql/mysql/v0.7.1.2.sql" = "agent_bot/resources/mysql/v0.7.1.2.sql"
 "sql/sqlite/v0.7.1.2.sql" = "agent_bot/resources/sqlite/v0.7.1.2.sql"
+"sql/mysql/v0.7.3.sql" = "agent_bot/resources/mysql/v0.7.3.sql"
+"sql/sqlite/v0.7.3.sql" = "agent_bot/resources/sqlite/v0.7.3.sql"
 "sql/sqlite/v0.6.5.sql" = "agent_bot/resources/sqlite/v0.6.5.sql"
 "sql/script/mysql/v0.5.5.sql" = "agent_bot/resources/script/mysql/v0.5.5.sql"
 "sql/script/sqlite/v0.5.5.sql" = "agent_bot/resources/script/sqlite/v0.5.5.sql"
@@ -122,6 +127,7 @@ path = "tools/build_hook.py"
 "sql/UPGRADE-0.7.1.md" = "agent_bot/resources/UPGRADE-0.7.1.md"
 "sql/UPGRADE-0.7.1.1.md" = "agent_bot/resources/UPGRADE-0.7.1.1.md"
 "sql/UPGRADE-0.7.1.2.md" = "agent_bot/resources/UPGRADE-0.7.1.2.md"
+"sql/UPGRADE-0.7.3.md" = "agent_bot/resources/UPGRADE-0.7.3.md"
 "sql/UPGRADE-AUTOMATIC.md" = "agent_bot/resources/UPGRADE-AUTOMATIC.md"
 "sql/UPGRADE-BILIBILI.md" = "agent_bot/resources/UPGRADE-BILIBILI.md"
 "sql/UPGRADE-MODEL-IDENTITY.md" = "agent_bot/resources/UPGRADE-MODEL-IDENTITY.md"

@@ -200,7 +200,7 @@ async def test_message_mood_changes_interval_and_pauses_without_recording():
     now = [0.0]
     bot = FakeBot()
     jobs = FakeJobSubmitter()
-    client = FakeDecisionClient([decision(True)] * 4)
+    client = FakeDecisionClient([decision(True)] * 5)
     service = make_service(
         job_submitter=jobs, decision_client=client, context_store=FakeContextStore({}),
         bot_provider=lambda _: bot, trigger_mode="message", message_interval_seconds=40,
@@ -224,7 +224,10 @@ async def test_message_mood_changes_interval_and_pauses_without_recording():
     assert not await check_at(180)
     mood.return_value = 80
     assert await check_at(181)
-    assert len(client.calls) == len(jobs.jobs) == 4
+    mood.return_value = None
+    assert not await check_at(220)
+    assert await check_at(221)
+    assert len(client.calls) == len(jobs.jobs) == 5
     record.assert_not_awaited()
 
 
@@ -242,7 +245,7 @@ async def test_message_mood_reduces_checks_when_configured_interval_is_zero(monk
     )
     assert not await service.handle_group_message(bot, "88888", None, trigger_message="群消息")
     assert await service.handle_group_message(bot, "88888", None, trigger_message="群消息")
-    mood.return_value = 80
+    mood.return_value = None
     assert await service.handle_group_message(bot, "88888", None, trigger_message="群消息")
     assert len(client.calls) == 2
 
@@ -250,24 +253,24 @@ async def test_message_mood_reduces_checks_when_configured_interval_is_zero(monk
 @pytest.mark.parametrize("base,active_delay", [(60, 60), (120, 90)])
 async def test_interval_mood_pauses_and_resumes_on_next_cycle(base, active_delay):
     """零分按基准间隔复查，回升后恢复，低分拉长间隔而高分保留定时下限。"""
-    mood = AsyncMock(side_effect=[0, 40, 100])
-    client = FakeDecisionClient([decision(False)] * 2)
+    mood = AsyncMock(side_effect=[0, 40, 100, None])
+    client = FakeDecisionClient([decision(False)] * 3)
     sleeps: list[tuple[float, int]] = []
 
-    async def stop_after_three_rounds(delay: float) -> None:
-        """离线记录间隔及本轮决策次数，到第三轮结束后取消。"""
+    async def stop_after_four_rounds(delay: float) -> None:
+        """离线记录间隔及本轮决策次数，到第四轮结束后取消。"""
         sleeps.append((delay, len(client.calls)))
-        if len(sleeps) == 4:
+        if len(sleeps) == 5:
             raise asyncio.CancelledError
 
     service = make_service(
         job_submitter=FakeJobSubmitter(), decision_client=client,
         context_store=FakeContextStore({"88888": "群消息"}), bot_provider=lambda _: FakeBot(),
-        interval_seconds=base, sleep=stop_after_three_rounds, agent_mood_provider=mood,
+        interval_seconds=base, sleep=stop_after_four_rounds, agent_mood_provider=mood,
     )
     with pytest.raises(asyncio.CancelledError):
         await service.run()
-    assert sleeps == [(10, 0), (base, 0), (base * 1.5, 1), (active_delay, 2)]
+    assert sleeps == [(10, 0), (base, 0), (base * 1.5, 1), (active_delay, 2), (base, 3)]
 
 
 @pytest.mark.parametrize("outcome", [decision(True), decision(False), RuntimeError("failed")])

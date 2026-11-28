@@ -175,6 +175,7 @@ async def test_shutdown_stops_auto_speak_before_closing_clients(
     monkeypatch: pytest.MonkeyPatch,
     chat_plugin,
 ) -> None:
+    """只验证关闭顺序，不从本用例关闭 NoneBug 夹具循环里的资源。"""
     order: list[str] = []
 
     async def stop_auto_speak() -> None:
@@ -204,6 +205,12 @@ async def test_shutdown_stops_auto_speak_before_closing_clients(
     monkeypatch.setattr(chat_plugin, "stop_auto_speak", stop_auto_speak)
     monkeypatch.setattr(chat_plugin.conversation_queue, "stop", stop_queue)
     monkeypatch.setattr(chat_plugin.image_queue, "stop", stop_image_queue)
+    monkeypatch.setattr(chat_plugin.sticker_queue, "stop", AsyncMock())
+    monkeypatch.setattr(chat_plugin, "stop_greeting", AsyncMock())
+    monkeypatch.setattr(chat_plugin, "stop_ai_job_polling", AsyncMock())
+    monkeypatch.setattr(chat_plugin, "stop_memory_cleanup", AsyncMock())
+    monkeypatch.setattr(chat_plugin, "_chat_mcp_server", None)
+    monkeypatch.setattr(chat_plugin._database_pool, "aclose", AsyncMock())
     monkeypatch.setattr(chat_plugin._redis_client, "aclose", close_redis)
     # 生命周期测试只验证先后关系；共享夹具的素材存储替身不拥有实际资源。
     monkeypatch.setattr(chat_plugin._media_resources, "aclose", AsyncMock())
@@ -212,7 +219,7 @@ async def test_shutdown_stops_auto_speak_before_closing_clients(
         "_runtime_state",
         replace(
             chat_plugin._runtime_state,
-            ai_client=fake_ai_client,
+            core_state=replace(chat_plugin._runtime_state.core_state, ai_client=fake_ai_client),
             naraka_client=fake_naraka_client,
         ),
     )
@@ -225,6 +232,6 @@ async def test_shutdown_stops_auto_speak_before_closing_clients(
         "close-redis",
         "stop-settings-refresh",
         "stop-auto-speak",
-        "close-ai",
         "close-naraka",
+        "close-ai",
     ]

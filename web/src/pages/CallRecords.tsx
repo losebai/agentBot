@@ -73,6 +73,7 @@ function callSource(record: CallSummary): string {
   };
   const origins: Record<string, string> = {
     autonomy: '持续智能体自主任务', failure_explanation: '失败说明', memory_funnel: '记忆漏斗',
+    auto_speak: '独立自动发言决策',
   };
   const {call_origin: origin, decision_action: action} = record;
   if (origin === 'automatic_decision') {

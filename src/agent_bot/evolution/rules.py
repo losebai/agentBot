@@ -2,6 +2,7 @@
 
 import re
 
+MAX_MOOD_DELTA = 3
 TRAITS = ('verbosity', 'warmth', 'humor', 'initiative')
 FEEDBACK = {
     '简洁一点': ('verbosity', -1), '简短一点': ('verbosity', -1),

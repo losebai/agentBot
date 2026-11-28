@@ -33,6 +33,7 @@ class _Observation:
     memory_identity: MemoryIdentity | None
     reply: str | None = None
     owner: bool = False
+    personality_prompt: str = ''
 
 
 class EvolutionService:
@@ -101,10 +102,12 @@ class EvolutionService:
 
     def after_reply(
         self, agent_id: int | None, request: AgentRequest, authority: ExecutionAuthority,
-        reply: str,
+        reply: str, *, personality_prompt: str,
     ) -> None:
-        """从可信入口捕获成功交互，服务端判定调分倍率。"""
+        """从可信入口捕获成功交互及本轮性格，服务端判定调分倍率。"""
         if self.automatic_decision is None:
+            return
+        if self.memories is None and (agent_id is None or not self.store.mood_enabled):
             return
         if authority.entry == 'admin':
             source = self._key('admin-source', request.session_id, request.request_id)
@@ -122,7 +125,7 @@ class EvolutionService:
             text, stamp = facts['source_text'], binding.created_at
             owner = binding.user_id in self.superusers
         self._enqueue(_Observation(agent_id, '', source, text, stamp,
-                                   request.session_id, None, reply, owner))
+                                   request.session_id, None, reply, owner, personality_prompt))
 
     @staticmethod
     def _pending_key(observation: _Observation) -> tuple[int | None, str, bool]:
@@ -162,12 +165,13 @@ class EvolutionService:
             self._worker = None
 
     async def _update_person_state(self, observation: _Observation, reply: str) -> None:
-        """成功轮更新心情，只有有效共享记忆发生变化时才归纳档案。"""
+        """仅在心情启用时评分；共享档案仍独立按证据更新。"""
         decision = self.automatic_decision
         assert decision is not None
-        if observation.agent_id is not None:
+        if observation.agent_id is not None and self.store.mood_enabled:
             delta = await decision.judge_agent_mood(
                 context={'user': observation.text[:2000], 'reply': reply[:2000]},
+                personality_prompt=observation.personality_prompt,
                 session_id=observation.session_id, request_id=f'mood-{observation.source}',
             )
             await self.store.change_mood(observation.agent_id,

@@ -157,6 +157,57 @@ def query(params, statement):
         return connection.execute(statement).fetchall()
 
 
+def test_mood_recovery_upgrade_preserves_scores_and_history(tmp_path):
+    """旧分数及来源不改，只有低分从升级时开始计时，结构与新库一致。"""
+    path = tmp_path / 'mood-upgrade.sqlite3'
+    init = resource('agent_bot_init.sqlite.sql')
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.executescript(init)
+        connection.execute('ALTER TABLE agent_bot_agent_mood DROP COLUMN recovery_started_at')
+        connection.executescript('''
+            INSERT INTO agent_bot_agent(id,code,name,model_id,enabled,description,system_prompt,
+                                        tools,max_steps,options,created_at,updated_at)
+            VALUES (1,'one','One',1,1,'','','[]',1,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+                   (2,'two','Two',1,1,'','','[]',1,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+            INSERT INTO agent_bot_agent_mood VALUES (1,0),(2,95);
+            INSERT INTO agent_bot_agent_mood_event VALUES (1,'old-event');
+        ''')
+    params = DatabaseParams(backend='sqlite', sqlite_path=str(path))
+    upgrade_database(params, read_resource=resource, target_version='0.7.1.2')
+    history = "SELECT * FROM agent_bot_schema_migration WHERE target_version<>'0.7.3'"
+    before = query(params, history)
+    [(started,)] = query(params, 'SELECT unixepoch()')
+
+    result = upgrade_database(params, read_resource=resource)
+
+    assert (result.previous_version, result.current_version, result.applied) == (
+        '0.7.1.2', '0.7.3',
+        ('agent-mood-recovery-v1', 'auto-speak-call-origin-v1'),
+    )
+    mood_query = 'SELECT * FROM agent_bot_agent_mood ORDER BY agent_id'
+    scores = query(params, mood_query)
+    [(finished,)] = query(params, 'SELECT unixepoch()')
+    assert scores[0][:2] == (1, 0) and started <= scores[0][2] <= finished
+    assert scores[1] == (2, 95, None)
+    assert query(params, 'SELECT * FROM agent_bot_agent_mood_event') == [(1, 'old-event')]
+    assert query(params, history) == before
+    with closing(sqlite3.connect(':memory:')) as fresh:
+        fresh.executescript(init)
+        structure = 'PRAGMA table_info(agent_bot_agent_mood)'
+        assert query(params, structure) == fresh.execute(structure).fetchall()
+    assert not upgrade_database(params, read_resource=resource).applied
+    assert query(params, mood_query) == scores
+
+
+def test_mood_recovery_mysql_column_matches_initialization():
+    """静态核对 MySQL 初始化和增量使用相同类型、可空性和字段注释。"""
+    add_column, _ = split_sql(resource('mysql/v0.7.3.sql#agent-mood-recovery-v1'))
+    definition = re.search(r'^    (recovery_started_at .+),$', resource('agent_bot_init.sql'), re.M)
+    assert definition and add_column.split() == (
+        'ALTER TABLE agent_bot_agent_mood ADD COLUMN ' + definition[1]
+    ).split()
+
+
 @pytest.mark.parametrize('previous_version', ['0.7.1.1', '0.7.1.2'])
 def test_patch_release_preserves_completed_071_database(tmp_path, previous_version):
     """新旧补丁构建均能补人物状态表，同时保留原结构、迁移凭证和数据。"""
@@ -182,12 +233,13 @@ def test_patch_release_preserves_completed_071_database(tmp_path, previous_versi
         "SELECT * FROM chat_memory_buffer ORDER BY id",
     )
     before = [query(params, statement) for statement in statements]
-    result = upgrade_database(params, read_resource=resource)
+    result = upgrade_database(params, target_version="0.7.1.2", read_resource=resource)
     assert (result.previous_version, result.current_version, result.applied) == (
         previous_version, "0.7.1.2", ('person-profile-mood-v1',),
     )
     with closing(sqlite3.connect(':memory:')) as fresh:
         fresh.executescript(resource('agent_bot_init.sqlite.sql'))
+        fresh.execute('ALTER TABLE agent_bot_agent_mood DROP COLUMN recovery_started_at')
         structure = f"SELECT sql FROM sqlite_master WHERE type='table' AND name IN ({tables}) " \
                     "ORDER BY name"
         upgraded_sql = '\n'.join(f'{sql};' for (sql,) in query(params, structure))
@@ -197,7 +249,7 @@ def test_patch_release_preserves_completed_071_database(tmp_path, previous_versi
         ]
     assert query(params, "SELECT version FROM agent_bot_schema_version") == [("0.7.1.2",)]
     assert [query(params, statement) for statement in statements] == before
-    assert upgrade_database(params, read_resource=resource).applied == ()
+    assert upgrade_database(params, target_version="0.7.1.2", read_resource=resource).applied == ()
     assert [query(params, statement) for statement in statements] == before
 
 
@@ -642,7 +694,7 @@ def test_memory_buffer_upgrade_preserves_data_and_matches_fresh_schema(
 
     result = upgrade_database(params, read_resource=resource)
     assert result.previous_version == previous_version
-    assert result.current_version == __version__ == "0.7.1.2"
+    assert result.current_version == __version__ == "0.7.3"
     assert "memory-buffer-v1" in result.applied
     if previous_version == __version__:
         assert result.applied == ("memory-buffer-v1",)

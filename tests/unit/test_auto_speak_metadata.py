@@ -77,6 +77,7 @@ async def test_interval_auto_speak_uses_snapshot_sender_and_nickname_setting(for
     assert (await service.run_once()).sent == 1
     job = jobs.jobs[0]
     assert job.chat_context.scene == "group" and job.chat_context.group_id == "88888"
+    assert job.chat_context.bot_id == bot.self_id
     assert job.chat_context.sender_id == "10002"
     assert job.chat_context.sender_name == "快照成员"
     assert job.user == ("快照成员" if forward else None)

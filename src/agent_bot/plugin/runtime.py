@@ -185,8 +185,10 @@ def build_runtime_state(
         assert config.chat_auto_speak_bot_id is not None
         evolution_store = EvolutionStore(database, connect=database_pool.connect)
 
-        async def current_agent_mood(_bot_id: str, _group_id: str) -> int:
+        async def current_agent_mood(_bot_id: str, _group_id: str) -> int | None:
             """主仓按当前运行预设读取心情，不取群成员的状态。"""
+            if not config.chat_auto_decision_mood_enabled:
+                return None
             return await evolution_store.agent_mood(ai_client.agent_code)
 
         async def current_agent_name(bot_id: str, group_id: str) -> str:

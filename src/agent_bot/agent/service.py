@@ -499,8 +499,10 @@ class AgentService:
                 if status == "completed":
                     if self.evolution is not None and request.interaction:
                         agent = prepared.snapshot.agent
-                        self.evolution.after_reply(agent.id if agent else None, request,
-                                                   prepared.authority, text)
+                        self.evolution.after_reply(
+                            agent.id if agent else None, request, prepared.authority, text,
+                            personality_prompt=agent.personality_prompt if agent else '',
+                        )
                     final = final.model_copy(
                         update={
                             "record_saved": saved,

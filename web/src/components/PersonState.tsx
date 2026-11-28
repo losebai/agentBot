@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { errorMessage } from '../api';
 import { EvolutionApi, type PersonState } from '../evolution-api';
 
-/** 状态文案和进度条沿用同一心情区间，未取得分数时不显示摘要。 */
+/** 状态文案和进度条沿用同一心情区间，显式区分读取中和关闭。 */
 function MoodDisplay({ score }: { score: number | null | undefined }) {
   const band = score == null ? null : score < 40 ? { score, label: '抑郁', color: '#d64550' }
     : score < 70 ? { score, label: '平平常常', color: '#b86b15' } : { score, label: '活跃', color: '#24836b' };
@@ -17,7 +17,7 @@ function MoodDisplay({ score }: { score: number | null | undefined }) {
       <Progress aria-label="当前心情" percent={band.score} showInfo={false}
         strokeColor={band.color} trailColor={`${band.color}22`} />
       <div className="agent-mood-labels"><span>抑郁</span><span>活跃</span></div>
-    </> : <p>{score === undefined ? '正在读取…' : '暂无心情记录。'}</p>}
+    </> : <p>{score === undefined ? '正在读取…' : '心情功能已关闭。'}</p>}
   </aside>;
 }
 

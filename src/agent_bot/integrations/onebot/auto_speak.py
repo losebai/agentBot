@@ -41,7 +41,7 @@ AvailableToolsProvider = Callable[[], Sequence[ChatToolName]]
 ConversationContextProvider = Callable[[str], Awaitable[ConversationContext]]
 AutoSpeakMetadataProvider = Callable[[], Awaitable[ChatContext]]
 AgentNameProvider = Callable[[str, str], Awaitable[str]]
-AgentMoodProvider = Callable[[str, str], Awaitable[int]]
+AgentMoodProvider = Callable[[str, str], Awaitable[int | None]]
 
 _DECISION_LOCK = asyncio.Lock()
 _AUTO_SPEAK_CONTEXT_RULE = (
@@ -172,8 +172,10 @@ class AutoSpeakService:
             await self._sleep(delay)
 
     @staticmethod
-    def _mood_interval(base: float, mood: int) -> float:
-        """80 分维持配置间隔，较低分拉长、较高分缩短，倍率有界。"""
+    def _mood_interval(base: float, mood: int | None) -> float:
+        """关闭心情或 80 分时沿用配置间隔，其余分数有界调节。"""
+        if mood is None:
+            return base
         return base * (2 * DEFAULT_MOOD - mood) / DEFAULT_MOOD
 
     async def run_once(self) -> AutoSpeakCycleResult:
@@ -221,7 +223,7 @@ class AutoSpeakService:
                     agent_name=agent_name,
                     message_interval_seconds=None,
                     chat_context=ChatContext(
-                        scene="group", groupId=group_id,
+                        scene="group", botId=self._bot_id, groupId=group_id,
                         senderId=snapshot.latest_message.sender_id,
                         senderName=snapshot.latest_message.sender_name,
                         messageTime=snapshot.latest_message.message_time,
@@ -253,7 +255,7 @@ class AutoSpeakService:
             mood = await self._agent_mood_provider(self._bot_id, group_id)
             if mood == 0:
                 return False
-            if self._message_interval_seconds == 0 and mood < DEFAULT_MOOD:
+            if mood is not None and self._message_interval_seconds == 0 and mood < DEFAULT_MOOD:
                 # 不限间隔时没有可拉长的基准，用放行比例减少低心情时的模型调用。
                 if random() * DEFAULT_MOOD >= mood:
                     return False

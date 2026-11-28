@@ -510,6 +510,7 @@ def test_enabled_auto_speak_requires_decision_dependencies(
 @pytest.mark.parametrize(
     ("field", "raw_value", "expected"),
     [
+        ("chat_auto_speak_groups", "123", {"123"}),
         ("chat_auto_speak_groups", 20001, {"20001"}),
         ("chat_auto_speak_groups", "20001", {"20001"}),
         (
@@ -599,7 +600,6 @@ def test_blank_auto_speak_values_disable_feature_through_nonebot_environment(
         ("chat_auto_speak_bot_id", "01234"),
         ("chat_auto_speak_bot_id", "123456789012345678901"),
         ("chat_auto_speak_bot_id", "\uff11\uff12\uff13\uff14\uff15"),
-        ("chat_auto_speak_groups", "1234"),
         ("chat_auto_speak_groups", "01234"),
         ("chat_auto_speak_groups", "123456789012345678901"),
         ("chat_auto_speak_groups", "group-20001"),

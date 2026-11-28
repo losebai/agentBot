@@ -218,6 +218,21 @@ it('系统调用列表和失败详情显示语境来源与实际模型', async (
   expect(dialog.queryByText(/所选模型/)).not.toBeInTheDocument();
 });
 
+it('独立自动发言决策显示业务来源而不是内部存储标识', async () => {
+  const detail = { ...record, type: 'auto_speak', system_kind: 'auto_speak',
+    call_origin: 'auto_speak', source: 'python:agent_bot_ai_session' };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? { total: 1 } : String(url).includes('?') ? { items: [detail], next_cursor: null } : detail)));
+  render(<CallRecords token="offline" category="system" />);
+  const button = await screen.findByRole('button', { name: '查看详情' });
+  const row = within(button.closest('tr')!);
+  expect(row.getByText('独立自动发言决策')).toBeVisible();
+  fireEvent.click(button);
+  const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
+  await waitFor(() => expect(dialog.getByText('调用来源：独立自动发言决策')).toBeVisible());
+  expect(dialog.queryByText('调用来源：python:agent_bot_ai_session')).not.toBeInTheDocument();
+});
+
 it('同次调用详情保留原始失败和独立失败说明，不把说明成功显示为任务成功', async () => {
   const explanation = { ...record, id: 2, request_id: 'request-failure',
     system_kind: 'command',

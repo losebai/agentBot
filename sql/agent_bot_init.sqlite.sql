@@ -1270,6 +1270,7 @@ CREATE TABLE IF NOT EXISTS agent_bot_person_profile (
 CREATE TABLE IF NOT EXISTS agent_bot_agent_mood (
     agent_id BIGINT NOT NULL PRIMARY KEY, -- Agent 主键，保证心情隔离
     score INTEGER NOT NULL DEFAULT 80 CHECK (score BETWEEN 0 AND 100), -- 当前心情
+    recovery_started_at BIGINT NULL, -- 低于 80 分时未结算恢复区间的起点（UTC 秒）
     FOREIGN KEY (agent_id) REFERENCES agent_bot_agent(id) ON DELETE CASCADE -- 回收心情
 );
 

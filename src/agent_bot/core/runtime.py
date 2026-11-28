@@ -186,7 +186,8 @@ def build_core_state(
         maximum_tool_calls=config.chat_agent_max_steps,
         maximum_context_chars=config.chat_llm_context_max_chars,
         evolution=EvolutionService(
-            EvolutionStore(database, connect=database_pool.connect),
+            EvolutionStore(database, connect=database_pool.connect,
+                           mood_enabled=config.chat_auto_decision_mood_enabled),
             secret=config.chat_session_secret.get_secret_value(),
             memories=memories if config.chat_tagged_memory_enabled else None,
             superusers=frozenset(config.superusers),

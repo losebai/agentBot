@@ -127,3 +127,35 @@ def test_increment_and_fresh_database_have_identical_classification():
         assert connection.execute("SELECT system_kind FROM agent_bot_call_record").fetchall() == [
             ("command",),
         ]
+
+
+def test_auto_speak_origin_backfill_only_fills_missing(ai_database):
+    """历史独立自动发言只补缺失来源，统一决策和其它来源保持原值，可重复执行。"""
+    connection = ai_database.connection
+    rows = [
+        ("auto-decision-missing", "python:agent_bot_ai_session", "auto_speak", {}),
+        ("auto-decision-classified", "python:agent_bot_ai_session", "auto_speak",
+         {"call_origin": "automatic_decision"}),
+        ("auto-decision-other-source", "python:agent_bot_agent_run", "auto_speak", {}),
+        ("qq-summary-command", "python:agent_bot_ai_session", "ordinary", {}),
+    ]
+    for request_id, source, type, data in rows:
+        connection.execute(
+            "INSERT INTO agent_bot_call_record"
+            "(request_id,source,source_id,type,status,data) VALUES (?,?,?,?,'completed',?)",
+            (request_id, source, request_id, type, json.dumps(data)),
+        )
+    script = read_sql_file(ROOT / "sqlite/v0.7.3.sql#auto-speak-call-origin-v1")
+    for _ in range(2):
+        for statement in split_sql(script):
+            connection.execute(statement)
+    origins = dict(connection.execute(
+        "SELECT source_id, JSON_EXTRACT(data, '$.call_origin') "
+        "FROM agent_bot_call_record ORDER BY source_id"
+    ))
+    assert origins == {
+        "auto-decision-classified": "automatic_decision",
+        "auto-decision-missing": "auto_speak",
+        "auto-decision-other-source": None,
+        "qq-summary-command": None,
+    }

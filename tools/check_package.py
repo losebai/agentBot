@@ -15,6 +15,7 @@ def check(path: Path) -> None:
         names = archive.namelist()
         required = {
             'agent_bot/resources/UPGRADE-0.7.1.2.md',
+            'agent_bot/resources/UPGRADE-0.7.3.md',
             'agent_bot/resources/mysql/v0.6.7.sql',
             'agent_bot/resources/sqlite/v0.6.7.sql',
             'agent_bot/resources/mysql/v0.7.1.sql',

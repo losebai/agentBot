@@ -85,6 +85,15 @@
 
 ## 变更记录
 
+### 2026-11-29（主仓版本更新至 `0.7.4`）
+
+- 仓库：`agentBot`；沿用当前 `0.7.4` 分支，不改 `taobot-tenant`。
+- 计划与影响：同步 Python 和前端版本声明及锁文件，更新版本断言和升级说明；不改业务、页面和数据库结构。两种数据库继续使用现有完整初始化 SQL 及已登记增量。
+- 验证计划：检查锁文件、版本一致性、离线数据库升级及 SQL 打包资源，不连接真实服务。
+- 实际结果：主仓版本声明及锁文件已更新至 `0.7.4`；`sql/README.md` 记录升级顺序和影响，保留 MySQL、SQLite 初始化与历史迁移原文。前端构建重新生成静态入口，不涉及页面源码。
+- 验证：`uv lock --check --offline` 和修改的 Python 文件 Ruff 检查通过；`uv run --no-sync pytest -q --no-cov -x --disable-socket --allow-hosts=127.0.0.1,::1 tests/agent/test_release.py tests/unit/test_database_upgrade.py -k 'package_versions_match or packaged_nondestructive_resource or mood_recovery or memory_buffer_upgrade_preserves_data'` 通过 8 项，确认已完整升级的 SQLite 库只推进总版本，不重放迁移。`npm --prefix web run build`、`uv build --offline` 均成功，Vite 提示主分块超过 500 kB。
+- 未解决：`uv run --no-sync python tools/check_package.py dist/taobot-0.7.4-py3-none-any.whl` 未通过。包检查器的允许名单未列入两后端现有 `v0.7.1.2.sql`、`v0.7.3.sql`，将已登记资源误报为 `unregistered SQL`；本次不修改检查器。未发布或部署，未连接真实 MySQL。
+
 ### 2026-11-29（租户 Agent 人设仅由管理员维护）
 
 - 仓库：`agentBot` 核对已有的管理员维护和对话使用行为；`taobot-tenant` 移除租户提示词覆盖。

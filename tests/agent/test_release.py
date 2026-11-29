@@ -65,6 +65,6 @@ def test_package_versions_match():
     package = next(item for item in lock["package"] if item["name"] == "taobot")
     web = json.loads((root / "web/package.json").read_text(encoding="utf-8"))
     web_lock = json.loads((root / "web/package-lock.json").read_text(encoding="utf-8"))
-    assert agent_bot.__version__ == project["project"]["version"] == "0.7.3"
+    assert agent_bot.__version__ == project["project"]["version"] == "0.7.4"
     assert package["version"] == web["version"] == agent_bot.__version__
     assert web_lock["version"] == web_lock["packages"][""]["version"] == agent_bot.__version__

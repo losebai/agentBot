@@ -158,7 +158,7 @@ def query(params, statement):
 
 
 def test_mood_recovery_upgrade_preserves_scores_and_history(tmp_path):
-    """旧分数及来源不改，只有低分从升级时开始计时，结构与新库一致。"""
+    """心情迁移只初始化低分计时；后续无增量版本保留结构、流水和分数。"""
     path = tmp_path / 'mood-upgrade.sqlite3'
     init = resource('agent_bot_init.sqlite.sql')
     with closing(sqlite3.connect(path)) as connection, connection:
@@ -178,7 +178,7 @@ def test_mood_recovery_upgrade_preserves_scores_and_history(tmp_path):
     before = query(params, history)
     [(started,)] = query(params, 'SELECT unixepoch()')
 
-    result = upgrade_database(params, read_resource=resource)
+    result = upgrade_database(params, read_resource=resource, target_version='0.7.3')
 
     assert (result.previous_version, result.current_version, result.applied) == (
         '0.7.1.2', '0.7.3',
@@ -195,7 +195,14 @@ def test_mood_recovery_upgrade_preserves_scores_and_history(tmp_path):
         fresh.executescript(init)
         structure = 'PRAGMA table_info(agent_bot_agent_mood)'
         assert query(params, structure) == fresh.execute(structure).fetchall()
-    assert not upgrade_database(params, read_resource=resource).applied
+    migration_history = 'SELECT * FROM agent_bot_schema_migration'
+    completed = query(params, migration_history)
+    result = upgrade_database(params, read_resource=resource)
+    assert (result.previous_version, result.current_version, result.applied) == (
+        '0.7.3', __version__, (),
+    )
+    assert query(params, 'SELECT version FROM agent_bot_schema_version') == [(__version__,)]
+    assert query(params, migration_history) == completed
     assert query(params, mood_query) == scores
 
 
@@ -694,7 +701,7 @@ def test_memory_buffer_upgrade_preserves_data_and_matches_fresh_schema(
 
     result = upgrade_database(params, read_resource=resource)
     assert result.previous_version == previous_version
-    assert result.current_version == __version__ == "0.7.3"
+    assert result.current_version == __version__
     assert "memory-buffer-v1" in result.applied
     if previous_version == __version__:
         assert result.applied == ("memory-buffer-v1",)

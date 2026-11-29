@@ -8,6 +8,8 @@ from zipfile import ZipFile
 import pytest
 import tomllib
 
+from agent_bot.database_upgrade import MIGRATIONS
+
 ROOT = Path(__file__).resolve().parents[2]
 RESOURCES = ('mysql/v0.5.10.sql', 'sqlite/v0.5.10.sql')
 
@@ -33,9 +35,14 @@ def test_package_checker_rejects_missing_personality_resource(tmp_path, missing)
         and any(isinstance(target, ast.Name) and target.id == 'required' for target in node.targets)
     )
     wheel = tmp_path / 'missing.whl'
+    catalog = 'agent_bot/database_upgrade.py'
+    migrations = {ref.partition('#')[0] for item in MIGRATIONS for ref in (item.mysql, item.sqlite)}
     with ZipFile(wheel, 'w') as archive:
-        for name in required - {f'agent_bot/resources/{missing}'}:
+        for name in required - {catalog}:
             archive.writestr(name, '')
+        archive.write(ROOT / 'src' / catalog, catalog)
+        for relative in sorted(migrations - {missing}):
+            archive.write(ROOT / 'sql' / relative, f'agent_bot/resources/{relative}')
     spec = importlib.util.spec_from_file_location('personality_package_checker', source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

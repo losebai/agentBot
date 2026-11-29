@@ -13,20 +13,11 @@ def check(path: Path) -> None:
     """只读核对 wheel 资源与迁移版本归属，不安装、启动服务或执行 SQL。"""
     with ZipFile(path) as archive:
         names = archive.namelist()
+        entries = set(names)
         required = {
             'agent_bot/resources/UPGRADE-0.7.1.2.md',
             'agent_bot/resources/UPGRADE-0.7.3.md',
-            'agent_bot/resources/mysql/v0.6.7.sql',
-            'agent_bot/resources/sqlite/v0.6.7.sql',
-            'agent_bot/resources/mysql/v0.7.1.sql',
-            'agent_bot/resources/sqlite/v0.7.1.sql',
             'agent_bot/ai/providers/mossapi.py',
-            'agent_bot/resources/mysql/v0.6.4.sql',
-            'agent_bot/resources/sqlite/v0.6.4.sql',
-            'agent_bot/resources/mysql/v0.6.5.sql',
-            'agent_bot/resources/sqlite/v0.6.5.sql',
-            'agent_bot/resources/mysql/v0.6.3.sql',
-            'agent_bot/resources/sqlite/v0.6.3.sql',
             "agent_bot/updates.py",
             "agent_bot/desktop_updates.py",
             'agent_bot/resources/UPGRADE-0.6.3.md',
@@ -37,8 +28,6 @@ def check(path: Path) -> None:
             'agent_bot/resources/UPGRADE-0.7.1.md',
             'agent_bot/autonomy/worker.py',
             'agent_bot/autonomy/store.py',
-            'agent_bot/resources/mysql/v0.6.2.sql',
-            'agent_bot/resources/sqlite/v0.6.2.sql',
             'agent_bot/jobs/worker.py',
             'agent_bot/evolution/__init__.py',
             'agent_bot/evolution/contracts.py',
@@ -54,13 +43,7 @@ def check(path: Path) -> None:
             'agent_bot/plugins/stickers/tool_contracts.py',
             'agent_bot/plugins/stickers/routes.py',
             'agent_bot/plugins/stickers/plugin.py',
-            'agent_bot/resources/mysql/v0.5.10.sql',
-            'agent_bot/resources/sqlite/v0.5.10.sql',
-            'agent_bot/resources/mysql/v0.6.0.sql',
-            'agent_bot/resources/sqlite/v0.6.0.sql',
             'agent_bot/database_upgrade.py',
-            'agent_bot/resources/mysql/v0.5.9.sql',
-            'agent_bot/resources/sqlite/v0.5.9.sql',
             'agent_bot/plugin_cli.py',
             'agent_bot/plugins/comfy/__init__.py',
             'agent_bot/plugins/comfy/plugin.py',
@@ -68,8 +51,6 @@ def check(path: Path) -> None:
             'agent_bot/plugins/gpt_sovits/plugin.py',
             'agent_bot/media/speech.py',
             'agent_bot/sql_scripts.py',
-            'agent_bot/resources/mysql/v0.5.7.sql',
-            'agent_bot/resources/sqlite/v0.5.7.sql',
             'agent_bot/resources/UPGRADE-AUTOMATIC.md',
             'agent_bot/plugins/bilibili/plugin.py',
             'agent_bot/plugins/bilibili/tools.py',
@@ -120,7 +101,7 @@ def check(path: Path) -> None:
             "agent_bot/napcat/webui.py",
             "agent_bot/resources/template.json",
         }
-        missing = required - set(names)
+        missing = required - entries
         if missing:
             raise ValueError(f"wheel resources missing: {sorted(missing)}")
         source = archive.read('agent_bot/database_upgrade.py').decode('utf-8')
@@ -136,11 +117,13 @@ def check(path: Path) -> None:
                 relative, _, section = ast.literal_eval(item.args[index]).partition('#')
                 if relative != f"{backend}/v{release}.sql":
                     raise ValueError(f"wheel migration resource version mismatch: {relative}")
+                resource = 'agent_bot/resources/' + relative
+                if resource not in entries:
+                    raise ValueError(f"wheel resources missing: {[resource]}")
                 # 与运行时 Path.read_text 一致处理换行，Windows 打包不能误报片段缺失。
-                script = archive.read('agent_bot/resources/' + relative).decode('utf-8').replace(
-                    '\r\n', '\n',
-                )
+                script = archive.read(resource).decode('utf-8').replace('\r\n', '\n')
                 read_sql_section(script, section)
+                required.add(resource)
         unexpected_sql = {name for name in names if name.endswith(".sql")} - required
         if unexpected_sql:
             raise ValueError(f"wheel contains unregistered SQL: {sorted(unexpected_sql)}")

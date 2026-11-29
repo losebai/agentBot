@@ -26,7 +26,7 @@ async def test_person_state_requires_auth_and_checks_agent(agent_api, agent_data
     path = '/api/v1/evolution/person-state'
     assert (await api.get(path)).status_code == 401
     response = await api.get(path, headers=HEADERS)
-    assert response.json() == {'profile': None, 'mood': None}
+    assert response.json() == {'profile': [], 'mood': None}
     assert (await api.get(f'{path}?agent_id=999', headers=HEADERS)).status_code == 404
 
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Sequence
-from datetime import UTC, datetime
 
 from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS, format_qq_context, qq_time_label
 from agent_bot.models import ChatContext, ChatMessage
@@ -135,12 +134,6 @@ class ChatPromptBuilder:
             message.model_copy(update={"current_context": True})
             for message in current_system_messages
         )
-        if chat_context is not None:
-            current_system_messages += (ChatMessage(
-                role="system", current_context=True,
-                content=f"本轮处理时间 (北京时间 UTC+8)：{qq_time_label(datetime.now(UTC))}。"
-                "消息开头的时间是该条消息的来源时间，不是处理时间。未标注的历史消息时间未知。",
-            ),)
         history_messages: Sequence[ChatMessage] = ()
         memory_messages: tuple[ChatMessage, ...] = ()
         if persist_history:

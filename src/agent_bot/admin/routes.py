@@ -4,9 +4,8 @@ import asyncio
 import uuid
 from contextlib import aclosing
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, Header, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
@@ -15,7 +14,7 @@ from starlette.responses import JSONResponse
 
 from agent_bot.admin.agent_routes import install_agent_routes
 from agent_bot.admin.ai_routes import install_ai_routes
-from agent_bot.admin.auth import require_token
+from agent_bot.admin.auth import install_admin_auth
 from agent_bot.admin.chat import ChatProbe
 from agent_bot.admin.comfy_routes import install_comfy_routes
 from agent_bot.admin.config import AdminConfig
@@ -72,10 +71,10 @@ def install_admin(app: FastAPI, store, runtime, admin: AdminConfig) -> None:
     app.state.bot_config_tools = BotConfigTools(manager)
     chat = ChatProbe(runtime)
 
-    async def authorize(authorization: Annotated[str | None, Header()] = None) -> None:
-        """所有管理操作共享启动密码校验，仅空密码模式允许匿名访问。"""
-        require_token(authorization, admin.token.get_secret_value())
-
+    password = admin.token.get_secret_value()
+    authorize = install_admin_auth(
+        app, password, runtime.config.chat_session_secret.get_secret_value(),
+    )
     router = APIRouter(prefix="/api/v1", dependencies=[Depends(authorize)])
     install_queue_routes(router, runtime)
     install_job_routes(router, runtime)
@@ -87,14 +86,9 @@ def install_admin(app: FastAPI, store, runtime, admin: AdminConfig) -> None:
         return supervisor.snapshot() if supervisor is not None else NapCatStatus()
 
     install_napcat_routes(
-        router, napcat_snapshot, password_required=bool(admin.token.get_secret_value()),
+        router, napcat_snapshot, password_required=bool(password),
     )
     install_comfy_routes(router, runtime)
-
-    @app.get("/api/v1/auth")
-    async def auth_mode() -> dict[str, bool]:
-        """公开登录模式供页面选择入口，仅返回是否需要密码，不返回凭据。"""
-        return {"password_required": bool(admin.token.get_secret_value())}
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:

@@ -106,6 +106,62 @@ async def test_auth_mode_and_management_password_boundary(admin_store, admin_run
             assert saved.status_code == 200
 
 
+async def test_browser_login_cookie_and_logout(api):
+    """正确密码签发会话，跨来源写入被拒绝，退出后浏览器不再有权限。"""
+    origin = {"Origin": "http://offline.test"}
+    cross_origin = {"Origin": "http://offline.test:9000"}
+    embedded_origin = {"Origin": "null", "Sec-Fetch-Site": "same-origin"}
+    wrong_password = {"Authorization": "Bearer wrong"}
+    auth_path = "/api/v1/auth"
+    settings_path = "/api/v1/settings"
+    wrong = await api.post(auth_path, headers={**origin, **wrong_password})
+    assert wrong.status_code == 401 and "set-cookie" not in wrong.headers
+    assert (await api.post(auth_path, headers={**cross_origin, **HEADERS})).status_code == 403
+    login = await api.post(auth_path, headers={**origin, **HEADERS})
+    assert login.status_code == 204 and login.headers["cache-control"] == "no-store"
+    cookie = login.headers["set-cookie"]
+    assert all(part in cookie for part in (
+        "Max-Age=604800", "HttpOnly", "SameSite=strict", "Path=/api/v1",
+    ))
+    assert TOKEN not in cookie and "Secure" not in cookie
+    assert (await api.get(settings_path)).status_code == 200
+    assert (await api.get(settings_path, headers=wrong_password)).status_code == 401
+    update = {"expected_revision": 1, "values": {"chat_llm_temperature": 0.4}}
+    assert (await api.patch(settings_path, headers=cross_origin, json=update)).status_code == 403
+    assert (await api.patch(settings_path, json=update)).status_code == 403
+    assert (await api.patch(settings_path, headers=origin, json=update)).status_code == 200
+    assert (await api.delete(auth_path, headers=cross_origin)).status_code == 403
+    assert (await api.get(settings_path)).status_code == 200
+    assert (await api.delete(auth_path, headers={"Origin": "null"})).status_code == 403
+    assert (await api.delete(auth_path, headers=embedded_origin)).status_code == 204
+    assert (await api.get(auth_path)).json() == {"password_required": True}
+    assert (await api.get(settings_path)).status_code == 401
+
+
+async def test_browser_session_expires_without_renewal(api, monkeypatch):
+    """HTTPS 会话不能被修改，并在固定七天边界由服务端拒绝。"""
+    timestamp = 2_000_000_000
+    monkeypatch.setattr("agent_bot.admin.auth.time", lambda: timestamp)
+    api.base_url = "https://offline.test"
+    auth_path = "/api/v1/auth"
+    login = await api.post(auth_path, headers={"Origin": "https://offline.test", **HEADERS})
+    assert login.status_code == 204
+    assert "Secure" in login.headers["set-cookie"]
+    valid_mode = await api.get(auth_path)
+    assert valid_mode.json() == {"password_required": True, "session_expires_in": 604800}
+    assert "set-cookie" not in valid_mode.headers
+    name, value = next(iter(login.cookies.items()))
+    expires, digest = value.split(".")
+    modified = {"Cookie": f"{name}={int(expires) + 1}.{digest}"}
+    assert (await api.get("/api/v1/bots", headers=modified)).status_code == 401
+    timestamp += 604799
+    assert (await api.get(auth_path)).json()["session_expires_in"] == 1
+    assert (await api.get("/api/v1/bots")).status_code == 200
+    timestamp += 1
+    assert (await api.get(auth_path)).json() == {"password_required": True}
+    assert (await api.get("/api/v1/bots")).status_code == 401
+
+
 async def test_status_without_connected_bots_is_ready(api):
     response = await api.get("/api/v1/status", headers=HEADERS)
     assert response.status_code == 200

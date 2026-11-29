@@ -264,6 +264,35 @@ describe('配置编辑', () => {
       values: { chat_keyword_at_replies: { '你好': '你好呀！' } } }));
   });
 
+  /** 主仓单实例仍能编辑同一组 QQ 业务值，不依赖租户接口。 */
+  it('单实例按已有分类保存 QQ 访问策略和发言目标群', async () => {
+    const fields = [
+      { name: 'chat_allow_all', description: '接受所有私聊', kind: 'boolean', value: false },
+      { name: 'chat_allowed_users', description: '私聊白名单', kind: 'json', value: [] },
+      { name: 'chat_blocked_users', description: '用户黑名单', kind: 'json', value: [] },
+      { name: 'chat_blocked_groups', description: '群黑名单', kind: 'json', value: [] },
+      { name: 'chat_auto_speak_groups', description: '自动发言目标群', kind: 'json', value: [] },
+    ];
+    const fetcher = vi.fn(async (_url, init?: RequestInit) => Response.json({ ...snapshot, fields }));
+    vi.stubGlobal('fetch', fetcher);
+    render(<Settings token="offline-token" categoryKeys={['qq', 'reply']} />);
+    fireEvent.click(await screen.findByLabelText('接受所有私聊'));
+    fireEvent.change(screen.getByLabelText('私聊白名单'), { target: { value: '["12321"]' } });
+    fireEvent.change(screen.getByLabelText('用户黑名单'), { target: { value: '["12322"]' } });
+    fireEvent.change(screen.getByLabelText('群黑名单'), { target: { value: '["20001"]' } });
+    fireEvent.click(screen.getByRole('button', { name: '自动回复设置' }));
+    fireEvent.change(screen.getByLabelText('自动发言目标群'), { target: { value: '["20002"]' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await screen.findByText('配置已保存；请查看应用版本与重启提示。');
+    const writes = fetcher.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0]).toBe('/api/v1/settings');
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ expected_revision: 1, values: {
+      chat_allow_all: true, chat_allowed_users: ['12321'], chat_blocked_users: ['12322'],
+      chat_blocked_groups: ['20001'], chat_auto_speak_groups: ['20002'],
+    } });
+  });
+
   it('旧元数据把数组标为数值时仍显示 JSON，非法 JSON 保留草稿且不发送请求', async () => {
     let submitted = false;
     const fields = [{ name: 'chat_auto_speak_groups', description: '自动发言群', kind: 'number',

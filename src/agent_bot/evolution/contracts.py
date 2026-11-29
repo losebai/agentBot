@@ -1,6 +1,15 @@
 """管理端可研究既有反馈并手动应用，不能伪造互动证据、身份或任意档位。"""
 
+from typing import TypedDict
+
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class PersonProfile(TypedDict):
+    """同一共享范围内可区分的人物及其整理后的事实。"""
+
+    name: str
+    entries: list[str]
 
 
 class EvolutionConfigUpdate(BaseModel):

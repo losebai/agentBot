@@ -8,10 +8,12 @@ from datetime import datetime, timedelta, timezone
 
 from agent_bot.agent.errors import AgentError
 from agent_bot.ai.database import AiDatabase, query
+from agent_bot.evolution.contracts import PersonProfile
 from agent_bot.evolution.rules import MAX_MOOD_DELTA, TRAITS, extract_feedback, extract_preference
 from agent_bot.memory.policy import utc_now
 
 DEFAULT_MOOD = 80
+PERSON_PROFILE_DIGEST_PREFIX = 'v2:'
 
 
 def _profile(row: dict) -> dict:
@@ -49,40 +51,55 @@ class EvolutionStore(AiDatabase):
         score = min(DEFAULT_MOOD, score + hours * 2)
         return score, now if score == DEFAULT_MOOD else started_at + hours * 3600
 
+    def _recover_mood(self, connection, agent_id: int) -> int:
+        """持有 Agent 行锁后读取最新分数，仅在恢复实际生效时同事务写回。"""
+        row = query(connection, 'SELECT score,recovery_started_at FROM agent_bot_agent_mood '
+                    'WHERE agent_id=%s FOR UPDATE', (agent_id,), one=True)
+        mood, started_at = self._mood_at(row, int(self.clock().timestamp()))
+        if row is not None and mood != row['score']:
+            with connection.cursor() as cursor:
+                cursor.execute('UPDATE agent_bot_agent_mood SET score=%s,recovery_started_at=%s '
+                               'WHERE agent_id=%s',
+                               (mood, started_at if mood < DEFAULT_MOOD else None, agent_id))
+        return mood
+
     async def person_state(self, agent_id: int | None) -> dict:
-        """只读全局档案；仅在启用时结算指定 Agent 的心情。"""
+        """读取档案并持久化指定 Agent 已到期的自然恢复。"""
         def read(connection):
             """通过真实 Agent 验证需要读取的心情。"""
-            profile = query(connection, 'SELECT content FROM agent_bot_person_profile '
-                            'WHERE scope_key=%s', ('global',), one=True)
+            profile = query(connection, 'SELECT content,evidence_digest FROM '
+                            'agent_bot_person_profile WHERE scope_key=%s', ('global',), one=True)
             mood = None
             if agent_id is not None:
-                self._agent(connection, agent_id)
-            if agent_id is not None and self.mood_enabled:
-                row = query(connection, 'SELECT score,recovery_started_at '
-                            'FROM agent_bot_agent_mood WHERE agent_id=%s', (agent_id,), one=True)
-                mood, _ = self._mood_at(row, int(self.clock().timestamp()))
-            return {'profile': profile['content'] if profile else None, 'mood': mood}
-        return await self.run(read)
+                self._agent(connection, agent_id, lock=self.mood_enabled)
+                if self.mood_enabled:
+                    mood = self._recover_mood(connection, agent_id)
+            people: list[PersonProfile] | None = []
+            if profile is not None:
+                if profile['evidence_digest'].startswith(PERSON_PROFILE_DIGEST_PREFIX):
+                    people = json.loads(profile['content'])
+                elif profile['content'] is not None:
+                    # 旧纯文本缺少可靠的人物边界，明确标记等待重新整理。
+                    people = None
+            return {'profile': people, 'mood': mood}
+        return await self.run(read, write=agent_id is not None and self.mood_enabled)
 
     async def agent_mood(self, agent_code: str | None) -> int:
-        """自动发言只读取当前启用角色结算自然恢复后的心情，不加载共享档案。"""
+        """自动发言取得已持久化的心情，不加载共享档案。"""
         if not agent_code:
             raise AgentError('AGENT_REQUIRED', status_code=422)
 
         def read(connection):
             """只有真实且启用的 Agent 在没有心情记录时使用初始分。"""
-            row = query(connection, 'SELECT a.enabled,m.score,m.recovery_started_at '
-                        'FROM agent_bot_agent a '
-                        'LEFT JOIN agent_bot_agent_mood m ON m.agent_id=a.id '
-                        'WHERE a.code=%s', (agent_code,), one=True)
+            row = query(connection, 'SELECT id,enabled FROM agent_bot_agent '
+                        'WHERE code=%s FOR UPDATE', (agent_code,), one=True)
             if row is None:
                 raise AgentError('AGENT_CONFIG_NOT_FOUND', status_code=404)
             if not row['enabled']:
                 raise AgentError('AGENT_CONFIG_DISABLED', status_code=409)
-            return self._mood_at(row, int(self.clock().timestamp()))[0]
+            return self._recover_mood(connection, row['id'])
 
-        return await self.run(read)
+        return await self.run(read, write=True)
 
     async def profile_evidence(self) -> tuple[str | None, list[dict]]:
         """只取明确全局共享且当前有效的记忆，使用摘要识别证据变化。"""
@@ -99,8 +116,10 @@ class EvolutionStore(AiDatabase):
             return profile['evidence_digest'] if profile else None, evidence
         return await self.run(read)
 
-    async def save_person_profile(self, content: str | None, digest: str) -> None:
-        """保存共享记忆快照对应的档案；证据清空时清除档案正文。"""
+    async def save_person_profile(self, people: list[PersonProfile], digest: str) -> None:
+        """保存结构化档案快照；证据清空时保存空列表。"""
+        content = json.dumps(people, ensure_ascii=False)
+
         def write(connection):
             """使用范围主键覆盖此前生成的快照。"""
             with connection.cursor() as cursor:

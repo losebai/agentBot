@@ -24,22 +24,36 @@ from agent_bot.ai.errors import AiError
 from agent_bot.services.llm_timing import timing_snapshot
 
 CallType = Literal["ordinary", "agent", "auto_speak", "unknown"]
-CallCategory = Literal["conversation", "system"]
+CallCategory = Literal["conversation", "system", "memory"]
 SystemKind = Literal["auto_speak", "command"]
 SystemFilter = Literal["auto_speak", "command", "memory_log"]
 _TABLE = "agent_bot_call_record"
 _MEMORY_LOG_SOURCE = "python:agent_bot_memory_log"
+_MEMORY_DECISIONS = (
+    "memory_context", "memory_promotion", "summarize_memory", "apply_memory",
+    "knowledge_admission", "person_profile",
+)
+_MEMORY_COMPRESSION = (
+    "source='python:agent_bot_ai_session' AND SUBSTR(request_id,1,10)='qq-memory-' "
+    "AND SUBSTR(session_Id,-7)=':memory'"
+)
 _RECORD_TIMEZONE = timezone(timedelta(hours=8))
-_MODEL_METADATA = """
+_CALL_ORIGIN = (
+    "COALESCE(JSON_EXTRACT(data,'$.call_origin'),"
+    "JSON_EXTRACT(data,'$.original_data.call_origin'))"
+)
+_DECISION_ACTION = (
+    "COALESCE(JSON_EXTRACT(data,'$.decision_action'),"
+    "JSON_EXTRACT(data,'$.original_data.decision_action'))"
+)
+_MODEL_METADATA = f"""
 JSON_OBJECT(
  'configured_model',COALESCE(JSON_EXTRACT(data,'$.configured_model'),
                             JSON_EXTRACT(data,'$.original_data.configured_model')),
  'primary_model',JSON_EXTRACT(request_context,'$.model_routes.primary'),
  'fallback_model',JSON_EXTRACT(request_context,'$.model_routes.fallback'),
- 'call_origin',COALESCE(JSON_EXTRACT(data,'$.call_origin'),
-                        JSON_EXTRACT(data,'$.original_data.call_origin')),
- 'decision_action',COALESCE(JSON_EXTRACT(data,'$.decision_action'),
-                            JSON_EXTRACT(data,'$.original_data.decision_action'))
+ 'call_origin',{_CALL_ORIGIN},
+ 'decision_action',{_DECISION_ACTION}
 ) AS model_metadata
 """
 # 分类规则由数据库生成列维护，索引保存分类值，计数不再扫描历史大 JSON。
@@ -312,14 +326,36 @@ class CallCount(AiModel):
     total: int = Field(ge=0)
 
 
+def _call_source_condition(call_source: str) -> tuple[str, tuple[str, ...]]:
+    """区分原始归档、业务来源与决策动作；两个数据库的 JSON 字符串引号不同。"""
+    kind, separator, value = call_source.partition(":")
+    if separator and kind == "origin" and not value:
+        return f"COALESCE({_CALL_ORIGIN},'') IN (%s,%s,%s)", ("", '""', "null")
+    if not separator or not 1 <= len(value) <= 191:
+        raise AiError("AI_INVALID_PAGE", status_code=422)
+    if kind == "archive":
+        return "source=%s", (value,)
+    if kind == "memory" and value == "compression":
+        return _MEMORY_COMPRESSION, ()
+    encoded = json.dumps(value, ensure_ascii=False)
+    if kind == "origin":
+        return f"{_CALL_ORIGIN} IN (%s,%s)", (value, encoded)
+    if kind == "decision":
+        return (
+            f"{_CALL_ORIGIN} IN (%s,%s) AND {_DECISION_ACTION} IN (%s,%s)",
+            ("automatic_decision", '"automatic_decision"', value, encoded),
+        )
+    raise AiError("AI_INVALID_PAGE", status_code=422)
+
+
 def _call_conditions(
     type: CallType | None, session_id: str | None, status: str | None,
-    category: CallCategory | None, system_kind: SystemFilter | None,
+    category: CallCategory | None, system_kind: SystemFilter | None, call_source: str | None,
 ) -> tuple[list[str | None], list[str], list[Any]]:
     """列表和计数共用分类及筛选校验，防止总页数与实际记录范围不一致。"""
     if type not in {None, "ordinary", "agent", "auto_speak", "unknown"}:
         raise AiError("AI_INVALID_PAGE", status_code=422)
-    if category not in {None, "conversation", "system"} or system_kind not in {
+    if category not in {None, "conversation", "system", "memory"} or system_kind not in {
         None, "auto_speak", "command", "memory_log",
     }:
         raise AiError("AI_INVALID_PAGE", status_code=422)
@@ -331,7 +367,16 @@ def _call_conditions(
         if value is not None:
             conditions.append(f"`{field}`=%s")
             args.append(value)
-    if category is not None:
+    if category == "memory":
+        actions = (*_MEMORY_DECISIONS, *(json.dumps(action) for action in _MEMORY_DECISIONS))
+        placeholders = ",".join(["%s"] * len(actions))
+        conditions.append(
+            f"(source IN (%s,%s) OR ({_MEMORY_COMPRESSION}) OR ({_CALL_ORIGIN} IN (%s,%s) "
+            f"AND {_DECISION_ACTION} IN ({placeholders})))"
+        )
+        args.extend((_MEMORY_LOG_SOURCE, "python:chat_memory_buffer",
+                     "automatic_decision", '"automatic_decision"', *actions))
+    elif category is not None:
         # SQLite 对虚拟列的 IS NOT NULL 可能全表扫描，列举两个确定分类以使用索引。
         conditions.append(
             f"{_SYSTEM_KIND} IN ('auto_speak','command')" if category == "system"
@@ -343,6 +388,11 @@ def _call_conditions(
     elif system_kind is not None:
         conditions.append(f"({_SYSTEM_KIND})=%s")
         args.append(system_kind)
+    if call_source is not None:
+        source_condition, values = _call_source_condition(call_source)
+        filters.append(call_source)
+        conditions.append(source_condition)
+        args.extend(values)
     return filters, conditions, args
 
 
@@ -454,6 +504,57 @@ def _add_record_metadata(connection, rows: list[dict[str, Any]]) -> list[dict[st
         providers = {model["provider_name"] for model in candidates}
         row["provider_name"] = next(iter(providers)) if len(providers) == 1 else None
     return rows
+
+
+def _memory_log_children(
+    connection, row: dict[str, Any], projection: str,
+) -> list[dict[str, Any]]:
+    """只关联同会话可核实的直接模型子调用，不猜测重放的历史归属。"""
+    data = row["data"]
+    requests: dict[str, str] = {}
+    classification_id = data.get("classification_request_id")
+    if isinstance(classification_id, str) and classification_id:
+        requests[classification_id] = "memory_context"
+    topic_id = data.get("topic_id")
+    if data.get("stage") == "tagged_admission" and type(topic_id) is int:
+        requests[f"memory-buffer-topic-{topic_id}"] = "memory_promotion"
+    if not requests:
+        return []
+    placeholders = ",".join("%s" for _ in requests)
+    candidates = query(
+        connection,
+        f"SELECT {projection} FROM {_TABLE} WHERE session_Id=%s AND source=%s "
+        f"AND request_id IN ({placeholders})",
+        (row["session_Id"], "python:agent_bot_ai_session", *requests),
+    )
+    matches: dict[str, list[dict[str, Any]]] = {key: [] for key in requests}
+    for child in candidates:
+        request_id = child["request_id"]
+        metadata = json_value(child["model_metadata"])
+        if (
+            request_id in requests and metadata["call_origin"] == "automatic_decision"
+            and metadata["decision_action"] == requests[request_id]
+        ):
+            matches[request_id].append(child)
+    children = {
+        key: items[0] for key, items in matches.items()
+        if len(items) == 1 and items[0]["id"] > row["id"]
+    }
+    if (
+        isinstance(classification_id, str) and classification_id in children
+        and classification_id != f"memory-context-{row['source_id']}"
+    ):
+        # 旧请求 ID 在重放中可能复用；只剩一份模型归档也不能反推归属。
+        duplicate = query(
+            connection,
+            f"SELECT id FROM {_TABLE} WHERE session_Id=%s AND source=%s AND id<>%s "
+            "AND JSON_EXTRACT(data,'$.classification_request_id')=JSON_EXTRACT(%s,'$') LIMIT 1",
+            (row["session_Id"], _MEMORY_LOG_SOURCE, row["id"], json.dumps(classification_id)),
+            one=True,
+        )
+        if duplicate is not None:
+            del children[classification_id]
+    return list(children.values())
 
 
 class CallRecordStore(AiDatabase):
@@ -643,13 +744,17 @@ class CallRecordStore(AiDatabase):
             peers = []
             if include_related and row["request_id"] and row["session_Id"]:
                 data = row["data"] if isinstance(row["data"], dict) else {}
-                parent = data.get("parent_request_id") or row["request_id"]
-                peers = query(
-                    connection,
-                    f"SELECT {projection} FROM {_TABLE} WHERE session_Id=%s "
-                    "AND request_id IN (%s,%s) AND id<>%s ORDER BY create_time,id",
-                    (row["session_Id"], parent, f"{parent[:120]}-failure", id),
-                )
+                if row["source"] == _MEMORY_LOG_SOURCE:
+                    if data:
+                        peers = _memory_log_children(connection, row, projection)
+                else:
+                    parent = data.get("parent_request_id") or row["request_id"]
+                    peers = query(
+                        connection,
+                        f"SELECT {projection} FROM {_TABLE} WHERE session_Id=%s "
+                        "AND request_id IN (%s,%s) AND id<>%s ORDER BY create_time,id",
+                        (row["session_Id"], parent, f"{parent[:120]}-failure", id),
+                    )
             rows = _add_record_metadata(connection, [row, *peers])
             executions = {
                 item["execution_id"] for item in rows
@@ -690,10 +795,12 @@ class CallRecordStore(AiDatabase):
     async def count_calls(
         self, *, type: CallType | None = None, session_id: str | None = None,
         status: str | None = None, category: CallCategory | None = None,
-        system_kind: SystemFilter | None = None,
+        system_kind: SystemFilter | None = None, call_source: str | None = None,
     ) -> CallCount:
-        """按可索引分类精确计数，不为历史兼容解析正文或 JSON，也不缓存陈旧总数。"""
-        _, conditions, args = _call_conditions(type, session_id, status, category, system_kind)
+        """复用列表条件精确计数，只按需解析来源，不缓存陈旧总数。"""
+        _, conditions, args = _call_conditions(
+            type, session_id, status, category, system_kind, call_source,
+        )
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         row = await self.run(lambda c: query(
             c, f"SELECT COUNT(*) AS total FROM {_TABLE}{where}", tuple(args), one=True,
@@ -704,7 +811,7 @@ class CallRecordStore(AiDatabase):
         self, *, type: CallType | None = None, session_id: str | None = None,
         status: str | None = None, limit: int = 10, cursor: str | None = None,
         category: CallCategory | None = None, system_kind: SystemFilter | None = None,
-        page: int | None = None,
+        page: int | None = None, call_source: str | None = None,
     ) -> Page[CallSummary]:
         """兼容游标与直接页码，先限定当前页主键，再提取用量，避免深页重复解析 JSON。"""
         page_limit(limit)
@@ -713,7 +820,7 @@ class CallRecordStore(AiDatabase):
         ):
             raise AiError("AI_INVALID_PAGE", status_code=422)
         filters, conditions, args = _call_conditions(
-            type, session_id, status, category, system_kind,
+            type, session_id, status, category, system_kind, call_source,
         )
         if cursor:
             try:

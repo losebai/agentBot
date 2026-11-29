@@ -610,8 +610,9 @@ def main() -> int:
             update_operation.release()
 
     try:
-        # 明确使用现代内核，避免退回不支持 React 管理页面的旧 IE 内核。
-        webview.start(restart, gui="edgechromium", private_mode=True, menu=[
+        # 使用独立的 WebView2 配置目录，使管理会话在关闭本窗口后仍可恢复。
+        webview.start(restart, gui="edgechromium", private_mode=False,
+                      storage_path=str(directory / "data" / "webview"), menu=[
             Menu("服务", [
                 MenuAction("重启后端", restart), MenuAction("修改端口…", change_port),
                 MenuAction("停止机器人服务(保留智能体)", controller.stop_robot),

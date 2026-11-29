@@ -4,6 +4,7 @@ import { errorMessage } from '../api';
 import type { CatalogPage } from '../ai-types';
 import { KnowledgeApi } from '../knowledge-api';
 import type { BufferTopic, BufferTopicDetail, KnowledgeEntry } from '../knowledge-types';
+import { CallRecords } from '../pages/CallRecords';
 import type { MemoryStatistics } from '../types';
 import { DetailDialog } from './DetailDialog';
 import { EvolutionLearning } from './EvolutionLearning';
@@ -32,7 +33,7 @@ export function MemoryCenter({token}: {token: string}) {
   const [tab, setTab] = useState<(typeof memoryTabs)[number]['id']>('overview');
   return <div className="page-content">
     <div className="page-heading"><div><p className="eyebrow">MEMORY</p><h1>记忆中心</h1>
-      <p>查看记忆与知识学习记录，管理长期记忆和知识条目，追溯 QQ 临时话题并浏览素材。</p></div></div>
+      <p>查看记忆概要、召回指标、决策与日志，管理长期记忆和知识条目，追溯 QQ 临时话题。</p></div></div>
     <div className="mode-tabs memory-center-tabs" role="tablist" aria-label="记忆中心栏目" onKeyDown={event => {
       // 栏目组只占一个 Tab 焦点，方向键在栏目之间移动并切换内容。
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -47,7 +48,7 @@ export function MemoryCenter({token}: {token: string}) {
         onClick={() => setTab(id)}>{label}</button>)}
     </div>
     <div role="tabpanel" id="memory-center-panel" aria-labelledby={`memory-tab-${tab}`}>
-      {tab === 'overview' && <><MemoryOverview token={token} /><MemoryFunnelSummary /></>}
+      {tab === 'overview' && <><MemoryOverview token={token} /><MemoryFunnelSummary /><MemoryDecisionLog token={token} /></>}
       {tab === 'memory' && <TaggedMemories token={token} />}
       {tab === 'topic' && <BufferTopics token={token} />}
       {tab === 'knowledge' && <KnowledgeEntries token={token} />}
@@ -55,6 +56,19 @@ export function MemoryCenter({token}: {token: string}) {
       {tab === 'material' && <MaterialLibrary token={token} />}
     </div>
   </div>;
+}
+
+/** 展开后才查询归档；离开概况或折叠时取消读取并卸载详情。 */
+function MemoryDecisionLog({token}: {token: string}) {
+  const [expanded, setExpanded] = useState(false);
+  return <section aria-labelledby="memory-decision-log">
+    <Card size="small" title={<span id="memory-decision-log">记忆决策与日志</span>}
+      extra={<Button aria-expanded={expanded} aria-controls="memory-decision-records"
+        onClick={() => setExpanded(!expanded)}>{expanded ? '收起日志' : '展开日志'}</Button>}>
+      <p>统一查看漏斗处理、记忆归纳与写入、会话摘要生成、人物档案归纳及知识审核。审核结果以回执详情为准。</p>
+      <div id="memory-decision-records">{expanded && <CallRecords token={token} category="memory" />}</div>
+    </Card>
+  </section>;
 }
 
 /** 静态说明不依赖实时统计，也不表示当前已启用漏斗。 */
@@ -115,7 +129,7 @@ function MemoryOverview({token}: {token: string}) {
       <div className="metric"><span>有效 QQ 临时话题</span><strong>{topics?.toLocaleString('zh-CN') ?? '—'}</strong>
         <p>当前尚未到期的话题数</p></div>
       <div className="metric"><span>今日召回次数</span><strong>{memory?.recall_count.toLocaleString('zh-CN') ?? '—'}</strong>
-        <p>北京时间今日已完成的召回</p></div>
+        <p>北京时间今日已完成的长期标签记忆召回</p></div>
       <div className="metric"><span>今日召回命中率</span>
         <strong>{memory?.recall_rate == null ? '—' : `${(memory.recall_rate * 100).toFixed(1)}%`}</strong>
         <p>{!memory ? '统计不可用' : memory.recall_rate == null ? '今日暂无召回记录'

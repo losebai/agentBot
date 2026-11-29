@@ -49,13 +49,14 @@ def install_ai_routes(router: APIRouter, runtime) -> None:
         type: CallType | None = None,
         category: CallCategory = "conversation",
         system_kind: SystemFilter | None = None,
+        call_source: str | None = Query(None, max_length=200),
         session_id: str | None = Query(None, max_length=255),
         status: str | None = Query(None, max_length=16),
     ):
         """统计接口与列表采用相同认证和筛选，独立加载避免阻塞当前页。"""
         return await call_records(
             "count_calls", type=type, category=category, system_kind=system_kind,
-            session_id=session_id, status=status,
+            session_id=session_id, status=status, call_source=call_source,
         )
 
     @router.get("/ai/records", response_model=Page[CallSummary])
@@ -63,18 +64,20 @@ def install_ai_routes(router: APIRouter, runtime) -> None:
         type: CallType | None = None,
         category: CallCategory = "conversation",
         system_kind: SystemFilter | None = None,
+        call_source: str | None = Query(None, max_length=200),
         session_id: str | None = Query(None, max_length=255),
         status: str | None = Query(None, max_length=16),
         limit: int = Query(10, ge=1, le=100),
         cursor: str | None = Query(None, max_length=2048),
         page: int | None = Query(None, ge=1),
     ):
-        """默认排除系统调用；系统页显式选择分组，类型、会话和游标一起约束。"""
+        """默认排除系统调用；来源与类型、会话等条件一起约束分页。"""
         return await call_records(
             "list_calls",
             type=type,
             category=category,
             system_kind=system_kind,
+            call_source=call_source,
             session_id=session_id,
             status=status,
             limit=limit,

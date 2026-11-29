@@ -353,6 +353,107 @@ async def test_system_records_api_filters_and_validates_category(python_api):
     assert (await api.get("/api/v1/ai/records?category=system")).status_code == 401
 
 
+async def test_record_source_filters_apply_before_paging_and_count(python_api):
+    """来源与分组、会话组合，旧包装与新归档使用同一动作名称。"""
+    from agent_bot.ai.call_records import CallRecordStore, legacy_record
+
+    api, _, runtime = python_api
+    sessions = runtime.ai_service.sessions
+    store = CallRecordStore(sessions.params, connect=sessions.connect)
+    mood = {"system_kind": "command", "call_origin": "automatic_decision",
+            "decision_action": "agent_mood"}
+    await store.import_batch([
+        legacy_record({"id": 1, "session_Id": "selected", "data": mood}, "offline"),
+        legacy_record({"id": 2, "session_Id": "selected", "data": {
+            **mood, "decision_action": "memory_context",
+        }}, "offline"),
+        legacy_record({"id": 3, "session_Id": "selected", "data": {
+            "original_data": mood,
+        }}, "offline"),
+        legacy_record({"id": 4, "session_Id": "other", "data": mood}, "offline"),
+        legacy_record({"id": 5, "data": {"system_kind": "command"}}, "offline"),
+        legacy_record({"id": 6, "data": {"choices": []}}, "import:custom"),
+        legacy_record({"id": 7, "data": {"choices": []}}, "offline"),
+    ])
+    path = "/api/v1/ai/records"
+    filters = {"category": "system", "session_id": "selected", "call_source": "decision:agent_mood"}
+    count = await api.get(f"{path}/count", params=filters, headers=HEADERS)
+    assert count.json() == {"total": 2}
+    all_decisions = await api.get(f"{path}/count", params={
+        **filters, "call_source": "origin:automatic_decision",
+    }, headers=HEADERS)
+    assert all_decisions.json() == {"total": 3}
+    for page, expected in ((1, "3"), (2, "1")):
+        listed = await api.get(path, params={**filters, "page": page, "limit": 1}, headers=HEADERS)
+        assert [(row["source_id"], row["decision_action"]) for row in listed.json()["items"]] == [
+            (expected, "agent_mood"),
+        ]
+    first = await api.get(path, params={**filters, "limit": 1}, headers=HEADERS)
+    cursor = first.json()["next_cursor"]
+    assert cursor
+    mismatch = await api.get(path, params={
+        **filters, "call_source": "decision:memory_context", "cursor": cursor,
+    }, headers=HEADERS)
+    assert mismatch.status_code == 422
+    archive = await api.get(path, params={"call_source": "archive:import:custom"}, headers=HEADERS)
+    assert [row["source_id"] for row in archive.json()["items"]] == ["6"]
+    unmarked = await api.get(path, params={
+        "category": "system", "call_source": "origin:",
+    }, headers=HEADERS)
+    assert unmarked.status_code == 200, unmarked.text
+    assert [row["source_id"] for row in unmarked.json()["items"]] == ["5"]
+
+
+async def test_memory_record_category_filters_before_paging_and_count(python_api):
+    """归纳宿主日志、知识回执和记忆决策，不把普通记录或其他决策混入。"""
+    from agent_bot.ai.call_records import CallRecordStore, legacy_record
+
+    api, _, runtime = python_api
+    sessions = runtime.ai_service.sessions
+    store = CallRecordStore(sessions.params, connect=sessions.connect)
+    actions = ("memory_context", "memory_promotion", "summarize_memory", "apply_memory",
+               "knowledge_admission", "person_profile")
+    await store.import_batch([
+        legacy_record({"id": index, "data": {"original_data": {
+            "system_kind": "command", "call_origin": "automatic_decision",
+            "decision_action": action,
+        }}}, "offline") for index, action in enumerate((*actions, "agent_mood"), 1)
+    ] + [
+        legacy_record({"id": 8, "data": {"system_kind": "command"}}, "python:chat_memory_buffer"),
+        legacy_record({"id": 9, "data": {"choices": [], "decision_action": "apply_memory"}},
+                      "offline"),
+        legacy_record({"id": 10, "request_id": "qq-memory-offline", "session_Id": "qq:memory"},
+                      "python:agent_bot_ai_session"),
+    ])
+    await store.start_memory_log("offline-session", {"source_event_id": "qq:offline:1"})
+    path = "/api/v1/ai/records"
+    filters = {"category": "memory"}
+    assert (await api.get(f"{path}/count", params=filters)).status_code == 401
+    count = await api.get(f"{path}/count", params=filters, headers=HEADERS)
+    assert count.json() == {"total": 9}
+    first = await api.get(path, params={**filters, "limit": 5, "page": 1}, headers=HEADERS)
+    second = await api.get(path, params={**filters, "limit": 5, "page": 2}, headers=HEADERS)
+    all_rows = first.json()["items"] + second.json()["items"]
+    assert len(first.json()["items"]) == 5 and len(second.json()["items"]) == 4
+    assert len({row["id"] for row in all_rows}) == 9
+    assert {row["source"] for row in all_rows} == {
+        "offline", "python:chat_memory_buffer", "python:agent_bot_memory_log",
+        "python:agent_bot_ai_session",
+    }
+    decisions = {row["decision_action"] for row in all_rows if row["source"] == "offline"}
+    assert decisions == set(actions)
+    selected = {**filters, "call_source": "decision:apply_memory"}
+    result = await api.get(path, params=selected, headers=HEADERS)
+    assert [row["decision_action"] for row in result.json()["items"]] == ["apply_memory"]
+    assert (await api.get(f"{path}/count", params=selected, headers=HEADERS)).json() == {"total": 1}
+    compression = await api.get(path, params={
+        **filters, "call_source": "memory:compression",
+    }, headers=HEADERS)
+    assert [row["source_id"] for row in compression.json()["items"]] == ["10"]
+    default = await api.get(path, headers=HEADERS)
+    assert [row["source_id"] for row in default.json()["items"]] == ["10", "9"]
+
+
 async def test_numbered_record_api_and_independent_count_keep_authentication(python_api):
     """页码查询和独立统计沿用管理认证，相同筛选得到一致总数，不返回归档正文。"""
     from agent_bot.ai.call_records import CallRecordStore, legacy_record

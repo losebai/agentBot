@@ -2,7 +2,52 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { ConfigProvider } from 'antd';
 import { expect, it, vi } from 'vitest';
 import type { MemoryEntry } from '../knowledge-types';
+import { chooseSelect } from '../test-select';
 import { MemoryCenter } from './MemoryCenter';
+
+/** 概况保留统计，展开后只读记忆归档并沿用真实流程详情。 */
+it('在基础概况汇总召回指标、记忆决策与日志', async () => {
+  const queries: URL[] = [];
+  const log = {id: 12, source: 'python:agent_bot_memory_log', type: 'unknown',
+    session_Id: 'qq-session', status: 'completed', duration: null,
+    data: {source_event_id: 'qq:offline:12', result: 'discarded', action: 'drop'}};
+  const decision = {...log, id: 13, source: 'python:agent_bot_ai_session', type: 'ordinary',
+    call_origin: 'automatic_decision', decision_action: 'summarize_memory', model: 'offline-model'};
+  const compression = {...log, id: 14, source: decision.source, type: 'ordinary',
+    request_id: 'qq-memory-offline', session_Id: 'qq-session:memory'};
+  vi.stubGlobal('fetch', vi.fn(async url => {
+    const request = new URL(String(url), 'http://offline');
+    if (request.pathname.endsWith('/status')) return Response.json({memory_statistics: {
+      memory_count: 12, recall_count: 4, recall_hit_count: 1, recall_rate: 0.25,
+    }});
+    if (request.pathname.endsWith('/topics')) return Response.json({total: 2, items: []});
+    queries.push(request);
+    if (request.pathname.endsWith('/records/12')) return Response.json(log);
+    expect(request.searchParams.get('category')).toBe('memory');
+    const items = request.searchParams.has('call_source') ? [log] : [decision, compression, log];
+    return Response.json(request.pathname.endsWith('/count') ? {total: items.length}
+      : {items, next_cursor: null});
+  }));
+  render(<ConfigProvider theme={{token: {motion: false}}}><MemoryCenter token="offline" /></ConfigProvider>);
+  const overview = within(screen.getByRole('tabpanel', {name: '基础概况'}));
+  expect(await overview.findByText('25.0%')).toBeVisible();
+  expect(overview.getByRole('region', {name: '记忆漏斗概要'})).toBeVisible();
+  const logs = within(overview.getByRole('region', {name: '记忆决策与日志'}));
+  expect(queries).toHaveLength(0);
+  fireEvent.click(logs.getByRole('button', {name: '展开日志'}));
+  expect(await logs.findByRole('cell', {name: '记忆归纳决策'})).toBeVisible();
+  expect(logs.getByRole('cell', {name: '会话摘要生成'})).toBeVisible();
+  await chooseSelect(logs.getByRole('combobox', {name: '来源'}), 'QQ 记忆漏斗日志');
+  fireEvent.click(logs.getByRole('button', {name: /筛\s*选/}));
+  await waitFor(() => expect(logs.getByRole('status', {name: '分页信息'})).toHaveTextContent('共 1 条'));
+  const filtered = queries.filter(request => request.searchParams.get('call_source') === `archive:${log.source}`);
+  expect(filtered.some(request => request.pathname.endsWith('/count'))).toBe(true);
+  expect(filtered.some(request => request.searchParams.get('page') === '1')).toBe(true);
+  fireEvent.click(await logs.findByRole('button', {name: '查看详情'}));
+  const detail = within(await screen.findByRole('dialog', {name: '记忆日志 #12'}));
+  await waitFor(() => expect(detail.getByText('来源事件：qq:offline:12')).toBeVisible());
+  expect(detail.getByRole('region', {name: '记忆处理流程'})).toBeVisible();
+});
 
 /** 共享知识学习记录只在自己的页签内读取和展示。 */
 it('在记忆中心按需加载知识学习记录', async () => {

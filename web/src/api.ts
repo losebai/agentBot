@@ -13,11 +13,16 @@ export class ApiFailure extends Error {
 export class ApiClient {
   constructor(protected token: string) {}
 
-  protected async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
-    // 免登录模式省略认证头，避免把空密码伪装成 Bearer 凭据。
+  /** 工作台由浏览器附带 Cookie；只有显式凭据才发送 Bearer 认证头。 */
+  protected authHeaders(credential = this.token): Record<string, string> {
+    return credential ? { Authorization: `Bearer ${credential}` } : {};
+  }
+
+  /** 普通管理请求与登录请求共享错误解析。 */
+  protected async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal, credential?: string): Promise<T> {
     const response = await fetch(`/api/v1/${path}`, {
       method,
-      headers: { ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { ...this.authHeaders(credential), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal,
     });
@@ -27,8 +32,12 @@ export class ApiClient {
     return value as T;
   }
 
-  /** 查询公开登录模式，不读取任何管理员密码。 */
-  auth(signal?: AbortSignal) { return this.request<{ password_required: boolean }>('auth', 'GET', undefined, signal); }
+  /** 查询登录模式及当前 Cookie 剩余时长，不读取任何凭据。 */
+  auth(signal?: AbortSignal) { return this.request<{ password_required: boolean; session_expires_in?: number }>('auth', 'GET', undefined, signal); }
+  /** 密码只用于此次登录请求，不保存在管理客户端上。 */
+  login(password: string) { return this.request<void>('auth', 'POST', undefined, undefined, password); }
+  /** 由后端清除 HttpOnly Cookie。 */
+  logout() { return this.request<void>('auth', 'DELETE'); }
   /** 概览按北京时间日期区间读取，取消旧请求以阻止过期统计覆盖新筛选。 */
   status(signal?: AbortSignal, range?: { start_date: string; end_date: string }) {
     const query = range ? `?${new URLSearchParams(range)}` : '';
@@ -128,7 +137,7 @@ export class ApiClient {
   }
   async *streamChat(body: {prompt: string; session_id: string; messages: ChatMessage[]; model?: string}, signal: AbortSignal) {
     const response = await fetch('/api/v1/chat/stream', {method: 'POST', signal,
-      headers: {Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+      headers: {...this.authHeaders(), 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     if (!response.ok) { const value = await response.json(); throw new ApiFailure(value.message || '对话请求失败', response.status, value.code, value.request_id); }
     yield* readChatEvents(response, signal);
   }

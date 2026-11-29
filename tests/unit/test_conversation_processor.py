@@ -407,11 +407,12 @@ async def test_empty_or_cleaned_reply_is_not_explicit_silence(
     '["第一条", "```py\\nx = 1\\n\\ny = 2\\n```"]',
     '["第一条"]\n["```py\\nx = 1\\n\\ny = 2\\n```"]',
     '{"消息内容":"第一条"}\n{"消息内容":"```py\\nx = 1\\n\\ny = 2\\n```"}',
+    '第一条\n\n```py\nx = 1\n\ny = 2\n```',
 ])
 async def test_multi_reply_preserves_model_boundaries_and_mentions_first_only(
     monkeypatch, chat_plugin, tools, multi_reply_session, answer,
 ):
-    """单个或连续 JSON 在普通和工具回复中均按原边界发送，只在首条提醒。"""
+    """JSON 和纯文本均按各自的边界投递，普通与工具回复都只在首条提醒。"""
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", True)
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_chunk_chars", 1)
     agent = AsyncMock(return_value=answer)
@@ -433,17 +434,22 @@ async def test_multi_reply_preserves_model_boundaries_and_mentions_first_only(
         await processor.deliver_part(job, result, index)
     messages = [call.kwargs["message"] for call in bot.call_api.await_args_list]
     assert messages[0][0].type == "at"
+    assert messages[0].extract_plain_text().strip() == "第一条"
     assert messages[1].extract_plain_text() == "```py\nx = 1\n\ny = 2\n```"
     assert all(segment.type != "at" for segment in messages[1])
     assert ConversationResult.model_validate_json(result.model_dump_json(by_alias=True)) == result
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["你好呀", '["残缺"'])
-async def test_multi_reply_non_json_reaches_onebot_once(
-    monkeypatch, chat_plugin, multi_reply_session, answer,
+@pytest.mark.parametrize(("answer", "expected"), [
+    ("你好呀", ("你好呀",)),
+    ('["残缺"', ('["残缺"',)),
+    ("第一条\n\n第二条", ("第一条", "第二条")),
+])
+async def test_multi_reply_non_json_reaches_onebot(
+    monkeypatch, chat_plugin, multi_reply_session, answer, expected,
 ):
-    """模型返回非 JSON 正文时只向 QQ 投递一条，不再触发分条协议错误。"""
+    """单行纯文本发送一次，多行纯文本按行依次发送。"""
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", True)
     monkeypatch.setattr(
         chat_plugin.chat_service, "generate_queued", AsyncMock(return_value=answer),
@@ -455,12 +461,14 @@ async def test_multi_reply_non_json_reaches_onebot_once(
     result = await processor.generate(job)
 
     assert result.multi_reply
-    assert result.delivery_parts == (answer,)
-    assert result.reply.text == answer
-    assert await processor.delivery_count(job, result) == 1
-    await processor.deliver_part(job, result, 0)
-    assert bot.call_api.await_count == 1
-    assert bot.call_api.await_args.kwargs["message"].extract_plain_text() == answer
+    assert result.delivery_parts == expected
+    assert result.reply.text == "\n".join(expected)
+    assert await processor.delivery_count(job, result) == len(expected)
+    for index in range(len(expected)):
+        await processor.deliver_part(job, result, index)
+    assert tuple(
+        call.kwargs["message"].extract_plain_text() for call in bot.call_api.await_args_list
+    ) == expected
 
 
 @pytest.mark.asyncio

@@ -69,13 +69,11 @@ def test_current_identity_stays_after_history_and_counts_toward_fixed_budget():
     ), context)
     assert messages[0] == ChatMessage(role="system", content=GUARDRAIL)
     assert tuple(messages[1:3]) == history
-    assert messages[-3].current_context and messages[-3].role == "system"
-    assert messages[-3].content == identity.content
-    assert messages[-2].current_context and messages[-2].content.startswith("本轮处理时间")
+    assert messages[-2] == identity.model_copy(update={"current_context": True})
     first = format_qq_context(builder.messages(
         "首轮", current_system_messages=(identity,), chat_context=context,
     ), context)
-    assert first[0] == messages[0] and first[-2].current_context
+    assert len(first) == 3 and first[:2] == (messages[0], messages[-2])
     fixed_chars = sum(len(message.content) for message in first)
     smaller = ChatPromptBuilder(
         system_prompt="", max_input_chars=100, max_context_chars=fixed_chars - 1,
@@ -139,10 +137,9 @@ def test_changing_background_and_sender_preserves_system_and_history_prefix(hist
         (first, "旧摘要", "成员甲：早上好", history_turns),
         (second, "新摘要", "成员乙：晚上好", history_turns + 1),
     ):
-        assert len(messages) == assistant_count * 2 + 6
-        assert memory in messages[-4].content and group in messages[-3].content
-        assert [message.role for message in messages[-4:]] == ["user", "user", "system", "user"]
-        assert messages[-2].current_context and messages[-2].content.startswith("本轮处理时间")
+        assert len(messages) == assistant_count * 2 + 5
+        assert memory in messages[-3].content and group in messages[-2].content
+        assert [message.role for message in messages[-3:]] == ["user", "user", "user"]
         # 助手消息均来自已发生的历史，不为背景资料生成虚构确认。
         assert sum(message.role == "assistant" for message in messages) == assistant_count
         TextRequest(model="text", session_id="s", request_id="r", prompt=messages[-1].content,
@@ -247,10 +244,9 @@ def test_qq_source_does_not_displace_history_within_character_budget():
     qq = ChatContext(scene="group", groupId="20001", senderId="10001", senderName="bai")
     messages = builder.messages("当前问题", conversation_context=context, chat_context=qq)
     final = format_qq_context(messages, qq)
-    assert len(final) == 113
+    assert len(final) == 112
     assert final[0].content == GUARDRAIL
-    assert final[1:-2] == context.messages
-    assert final[-2].current_context and final[-2].content.startswith("本轮处理时间")
+    assert final[1:-1] == context.messages
     assert final[-1].content.endswith("当前问题")
     assert len(context.messages) == 110
     AgentRequest(prompt="当前问题", session_id="s", request_id="r", messages=final)

@@ -15,7 +15,7 @@ function setup(pending = false, empty = false, failAgents = false) {
   const fetcher = vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
     const path = String(input);
     if (path.endsWith('/auth')) return Response.json({ password_required: false });
-    if (path.includes('/evolution/person-state')) return Response.json({ profile: '共享档案',
+    if (path.includes('/evolution/person-state')) return Response.json({ profile: [{ name: '小林', entries: ['共享档案'] }],
       mood: path.endsWith('?agent_id=1') ? 82 : path.endsWith('?agent_id=2') ? 63 : null });
     if (path.includes('/evolution/records?')) return Response.json({ items: [], next_cursor: null });
     if (path.includes('/evolution?')) {
@@ -51,11 +51,13 @@ it('角色设定展示档案与心情，日志不重复读取，切换页签保�
   fireEvent.click(within(submenu).getByRole('button', { name: '角色配置' }));
   const role = await screen.findByLabelText('角色');
   const config = screen.getByRole('tabpanel', { name: '角色设定' });
-  const card = within(config).getByRole('region', { name: '当前角色预览' });
+  const summary = within(config).getByRole('region', { name: '角色概要' });
+  const card = within(summary).getByRole('region', { name: '当前角色预览' });
   const mood = within(card).getByRole('complementary', { name: '当前心情' });
-  const profile = within(config).getByRole('region', { name: '人物档案' });
-  expect(card.lastElementChild).toBe(mood);
-  expect(within(config).getByRole('form', { name: 'Agent 配置' }).nextElementSibling).toBe(profile);
+  const profile = within(summary).getByRole('region', { name: '人物档案' });
+  const editor = within(config).getByRole('form', { name: 'Agent 配置' });
+  expect(within(editor).getByRole('heading', { name: '角色配置' })).toBeVisible();
+  expect(summary).not.toContainElement(editor);
   expect(await within(profile).findByText('共享档案')).toBeVisible();
   expect(within(mood).getByRole('progressbar', { value: { now: 82 } })).toBeVisible();
   fireEvent.change(role, { target: { value: '尚未保存的角色' } });

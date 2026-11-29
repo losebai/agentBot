@@ -1,6 +1,6 @@
 import { Alert, Button, ConfigProvider, Drawer, Input, Spin } from 'antd';
 import { DashboardOutlined, LogoutOutlined, MenuOutlined, MessageOutlined, SettingOutlined, ApiOutlined, RobotOutlined, HistoryOutlined, TagsOutlined } from '@ant-design/icons';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ApiClient, errorMessage } from './api';
 import { Overview } from './pages/Overview';
 import { Settings } from './pages/Settings';
@@ -132,22 +132,30 @@ function MobileBottomNav({ token, page, canLogout, onNavigate, onLogout }: {
 
 /** 按服务端登录模式进入工作台；插件设置保留草稿，离开配置页取消专属读取。 */
 export function App() {
-  // null 表示尚未登录，空字符串表示后端明确启用了免登录。
-  const [token, setToken] = useState<string | null>(null);
+  // 工作台客户端由浏览器附带会话 Cookie，不持有 Bearer 凭据。
+  const token = '';
+  // null 表示尚未登录，0 表示服务端免登录，其余为本次会话的到期时间。
+  const [session, setSession] = useState<number | null>(null);
   const [access, setAccess] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [candidate, setCandidate] = useState('');
   const [error, setError] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [page, setPage] = useState('overview');
   const [visited, setVisited] = useState(['overview']);
+  const canLogout = Boolean(session);
+  /** 退出或过期时丢弃已访问页面和未提交草稿。 */
+  const closeWorkspace = useCallback(() => {
+    setSession(null); setVisited(['overview']); setPage('overview');
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
-    /** 先确认是否需要密码；查询失败时保留错误，不能自动放行。 */
+    /** 先由后端确认是否免登录或已有有效会话，查询失败不能自动放行。 */
     async function checkAccess() {
       try {
         const mode = await new ApiClient('').auth(controller.signal);
         if (controller.signal.aborted) return;
-        if (mode.password_required === false) setToken('');
+        if (mode.password_required === false) setSession(0);
+        else if (mode.session_expires_in) setSession(Date.now() + mode.session_expires_in * 1000);
         setAccess('ready');
       } catch (failure) {
         if (controller.signal.aborted) return;
@@ -159,21 +167,40 @@ export function App() {
     // 卸载或 StrictMode 重建时取消旧查询，防止旧响应改变入口状态。
     return () => controller.abort();
   }, []);
-  /** 先验证密码，成功后才把密码放入本次页面内存。 */
+  useEffect(() => {
+    if (!session) return;
+    const timeout = window.setTimeout(() => {
+      closeWorkspace(); setError('登录已过期，请重新登录。');
+    }, session - Date.now());
+    return () => window.clearTimeout(timeout);
+  }, [session, closeWorkspace]);
+  /** 密码验证后再确认浏览器接受了 Cookie，不在页面中保留密码。 */
   async function connect() {
     if (!candidate.trim() || connecting) return;
     setConnecting(true); setError('');
-    try { await new ApiClient(candidate).status(); setToken(candidate); setCandidate(''); }
-    catch (failure) { setError(errorMessage(failure)); }
+    try {
+      const client = new ApiClient(token);
+      await client.login(candidate);
+      setCandidate('');
+      const mode = await client.auth();
+      if (!mode.session_expires_in) throw new Error('未能建立登录会话，请确认浏览器允许 Cookie。');
+      setSession(Date.now() + mode.session_expires_in * 1000);
+    } catch (failure) { setError(errorMessage(failure)); }
     finally { setConnecting(false); }
   }
   /** 一级导航按需挂载页面，已访问的配置保留当前草稿。 */
   function navigate(next: string) { setPage(next); setVisited(previous => [...new Set([...previous, next])]); }
-  /** 退出时清除页面缓存和页面内存中的管理员凭据。 */
-  function logout() { setToken(null); setVisited(['overview']); setPage('overview'); }
+  /** 只有后端确认清除 Cookie 后才退出，避免刷新时意外恢复。 */
+  async function logout() {
+    if (connecting) return;
+    setConnecting(true); setError('');
+    try { await new ApiClient(token).logout(); closeWorkspace(); }
+    catch (failure) { setError(errorMessage(failure)); }
+    finally { setConnecting(false); }
+  }
   return <ConfigProvider theme={workspaceTheme}>
     {access !== 'ready' ? <main className="page-content">{access === 'loading' ? <Spin tip="正在连接管理服务"><div className="loading" /></Spin> : <Alert message={error} type="error" showIcon />}</main>
-      : token === null ? <main className="login-screen">
+      : session === null ? <main className="login-screen">
       <form className="login-form" onSubmit={event => { event.preventDefault(); void connect(); }}>
         <div className="brand-lockup"><span className="bot-mark">TB</span><span>taobot</span></div>
         <h1>登录工作台</h1><p>输入管理员密码，管理你的机器人。</p>
@@ -181,7 +208,7 @@ export function App() {
         <label htmlFor="admin-password">管理员密码</label>
         <Input.Password id="admin-password" value={candidate} autoComplete="off" size="large" placeholder="输入管理员密码" onChange={event => setCandidate(event.target.value)} />
         <Button block type="primary" size="large" htmlType="submit" loading={connecting} disabled={!candidate.trim()}>登录</Button>
-        <span className="login-note">密码只保留在本次浏览器会话中。</span>
+        <span className="login-note">此浏览器将保持登录 7 天，不保存密码。</span>
       </form></main>
       : <div className="workspace"><aside className="sidebar"><div className="brand-lockup"><span className="bot-mark">TB</span><span>taobot</span></div><p className="nav-label">工作空间</p><nav aria-label="主导航">{[
         { key: 'overview', label: '运行概览', icon: <DashboardOutlined /> },
@@ -195,9 +222,10 @@ export function App() {
         { key: 'plugins', label: '插件管理', icon: <ApiOutlined /> },
       ].map(item => item.key === 'agents' ? <AgentMenu key={item.key} page={page} onNavigate={navigate} />
         : item.key === 'plugins' ? <PluginMenu key={item.key} token={token} page={page} onNavigate={navigate} />
-        : <button key={item.key} className={page === item.key ? 'active' : ''} aria-current={page === item.key ? 'page' : undefined} onClick={() => navigate(item.key)}>{item.icon}{item.label}</button>)}</nav><div className="sidebar-footer"><span className="status-dot" />管理服务已连接{token && <button onClick={logout} aria-label="退出管理"><LogoutOutlined /></button>}</div></aside>
-        <MobileBottomNav token={token} page={page} canLogout={Boolean(token)} onNavigate={navigate} onLogout={logout} />
+        : <button key={item.key} className={page === item.key ? 'active' : ''} aria-current={page === item.key ? 'page' : undefined} onClick={() => navigate(item.key)}>{item.icon}{item.label}</button>)}</nav><div className="sidebar-footer"><span className="status-dot" />管理服务已连接{canLogout && <button onClick={logout} aria-label="退出管理"><LogoutOutlined /></button>}</div></aside>
+        <MobileBottomNav token={token} page={page} canLogout={canLogout} onNavigate={navigate} onLogout={logout} />
         <main className="main-area"><header className="topbar"><span className="topbar-title">{titles[page]}</span><span className="workspace-label">taobot</span></header>
+          {error && <Alert message={error} type="error" showIcon className="notice" />}
           <section hidden={page !== 'overview'}>{visited.includes('overview') && <Overview token={token} />}</section>
           {/* 单实例只编辑平台配置，常用字段和完整字段共用同一份草稿。 */}
           <section hidden={page !== 'settings'}>{visited.includes('settings') && <Settings token={token} complete

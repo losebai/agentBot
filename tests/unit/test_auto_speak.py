@@ -986,7 +986,7 @@ async def test_speak_enqueues_normal_group_chat_with_all_selected_tools() -> Non
 async def test_auto_speak_uses_real_input_and_shared_multi_reply_rules(
     monkeypatch, chat_plugin, trigger_mode, backend, generation_prompt,
 ) -> None:
-    """两种触发都把对应的真实消息交给正文模型，并经过普通队列的分条规则。"""
+    """两种触发均使用真实消息和统一 JSON 协议，不把历史标签带入投递。"""
     from unittest.mock import AsyncMock
 
     store = RecentGroupContextStore(
@@ -1019,12 +1019,16 @@ async def test_auto_speak_uses_real_input_and_shared_multi_reply_rules(
     assert job.auto_speak_max_reply_chars == 20
     assert "请结合当前自动发言会话历史和群聊上下文" not in job.prompt
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", True)
-    agent = AsyncMock(return_value='["第一条", "第二条"]')
+    agent = AsyncMock(return_value='["[26-11-29 17:39] [AT 10001] 第一条", "第二条"]')
     monkeypatch.setattr(chat_plugin.chat_service, "generate_queued", agent)
     result = await chat_plugin._ConversationProcessor().generate(job)
     assert agent.await_args.args[1] == expected
-    assert "JSON" in agent.await_args.kwargs["system_prompt_append"]
+    system_prompt = agent.await_args.kwargs["system_prompt_append"]
+    assert "只输出一个标准 JSON 字符串数组" in system_prompt
+    assert "不要生成或照抄消息来源时间标签" in system_prompt
+    assert "消息时间由宿主在后续上下文中添加" in system_prompt
     assert result.delivery_parts == ("第一条", "第二条")
+    assert result.reply.text == "第一条\n第二条"
 
 
 async def test_interval_without_latest_message_skips_decision_and_generation() -> None:

@@ -1,6 +1,7 @@
-"""QQ 回复的 JSON 正文解码与非 JSON 单条投递，不改变模型工具调用协议。"""
+"""QQ 回复的 JSON 正文解码与纯文本分条，不改变模型工具调用协议。"""
 
 import json
+import re
 from typing import TYPE_CHECKING
 
 from agent_bot.ai.chat_errors import ChatAiProtocolError
@@ -33,7 +34,7 @@ PLAIN_REPLY_PROMPT = (
 
 
 def build_multi_reply_prompt(config: "RuntimeConfig") -> str:
-    """在表达规则后固定正文和素材投递协议，避免历史标记冒充真实附件。"""
+    """在表达规则后固定 JSON 正文边界，区别可发送内容和上下文元数据。"""
     return (
         f"{config.chat_multi_reply_prompt}\n\n"
         "[QQ 多条回复协议]\n"
@@ -43,13 +44,40 @@ def build_multi_reply_prompt(config: "RuntimeConfig") -> str:
         '例如：["第一条消息", "第二条消息"]；单条也使用 ["回答正文"]。'
         "决定不回复时只输出空数组 []，表示沉默，不生成空字符串消息。"
         "数组之外不得输出说明、Markdown 代码块围栏或其他文字。"
+        "数组元素只包含可直接发送的聊天正文，不要生成或照抄消息来源时间标签、"
+        "[AT ...] 提醒、发言人前缀或素材标记。历史消息带有这些标记也不得模仿；"
+        "消息时间由宿主在后续上下文中添加。"
         "工具调用保持原工具协议；该数组不是工具参数，不要把工具轮的解释当成最终回复。"
     ) + _MATERIAL_DELIVERY_PROMPT
 
 
+def _split_plain_reply(text: str) -> tuple[str, ...]:
+    """按非空行分条，围栏代码块内的换行保留原样。"""
+    parts: list[str] = []
+    block: list[str] = []
+    fence = ""
+    for line in text.splitlines(keepends=True):
+        match = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if fence:
+            block.append(line)
+            if (match and match[1].startswith(fence) and not match[2].strip()):
+                parts.append("".join(block).rstrip())
+                block.clear()
+                fence = ""
+        elif match and (match[1][0] == "~" or "`" not in match[2]):
+            fence = match[1]
+            block.append(line)
+        elif line.strip():
+            parts.append(line.strip())
+    if block:
+        parts.append("".join(block).rstrip())
+    return tuple(parts)
+
+
 def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:
-    """连续 JSON 按顺序展开为消息；空数组沉默，非 JSON 保留原有单条处理。"""
+    """按 JSON 定义的边界或纯文本换行分条；空数组表示沉默。"""
     messages = []
+    is_plain_text = False
     decoder = json.JSONDecoder()
     remaining = text.lstrip()
     try:
@@ -70,13 +98,15 @@ def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:
     except (ValueError, RecursionError):
         # 只有完整解析所有文档才采用分条结果，避免尾部普通正文被丢弃。
         messages = [text]
+        is_plain_text = True
     if messages == []:
         return ()
-    if (isinstance(messages, list) and 1 <= len(messages) <= maximum
-            and all(isinstance(item, str) for item in messages)):
+    if len(messages) <= maximum and all(isinstance(item, str) for item in messages):
         # 在生成持久化正文和分段之前使用同一结果，避免投递时改写造成来源不一致。
         cleaned = tuple(clean_internal_reply_text(item) for item in messages)
-        if all(item.strip() for item in cleaned):
+        if is_plain_text:
+            cleaned = _split_plain_reply(cleaned[0])
+        if 1 <= len(cleaned) <= maximum and all(item.strip() for item in cleaned):
             return cleaned
     raise ChatAiProtocolError(
         f"多条回复须包含 1 至 {maximum} 条非空字符串消息",

@@ -14,7 +14,7 @@ from agent_bot.ai.routing import RoutedModelGuard, RoutingAiClient
 from agent_bot.model_guard import ModelNotAvailableError
 from agent_bot.model_router import ContentModelRouter
 from agent_bot.models import ChatContext, ChatMessage, LlmRequestOptions
-from agent_bot.services.chat import ChatService, prompting
+from agent_bot.services.chat import ChatService
 from agent_bot.services.replies import (
     FeatureUnavailableFacts,
     LlmReplyComposer,
@@ -200,13 +200,10 @@ async def test_model_guard_uses_local_catalog(catalog, ai_params, ai_database):
 @pytest.mark.parametrize("bot_id", [None, "90001"])
 @pytest.mark.parametrize("use_agent", [False, True])
 async def test_qq_long_history_reserves_source_budget_before_agent_request(
-    bot_id, use_agent, monkeypatch,
+    bot_id, use_agent,
 ):
-    """普通文本和 Agent 均区分跨午夜的发言、处理时间与无来源时间的历史。"""
+    """普通文本和 Agent 均保留真实发言时间，不附加处理时间说明。"""
     requests = []
-    monkeypatch.setattr(prompting, "datetime", SimpleNamespace(
-        now=lambda _: datetime(2026, 11, 27, 16, 3, tzinfo=UTC),
-    ))
 
     async def complete(request, *args):
         """保留真正经路由验证的请求，不连接外部模型。"""
@@ -247,10 +244,10 @@ async def test_qq_long_history_reserves_source_budget_before_agent_request(
         assert "QQ 消息来源字段" in requests[0].messages[0].content
         assert "对其他成员说的你不代表在与你对话" in requests[0].messages[0].content
         assert "不代他人提交绘图或其他任务" in requests[0].messages[0].content
-        assert tuple(requests[0].messages[1:-2]) == (tuple(before) if use_agent else ())
-        assert requests[0].messages[-2].current_context
-        assert "本轮处理时间 (北京时间 UTC+8)：[26-11-28 00:03]" in (
-            requests[0].messages[-2].content
+        assert tuple(requests[0].messages[1:-1]) == (tuple(before) if use_agent else ())
+        assert not any(
+            "本轮处理时间" in message.content or "未标注的历史消息时间未知" in message.content
+            for message in requests[0].messages if message.role == "system"
         )
         assert not any("当前真实发言人" in message.content for message in requests[0].messages)
         assert requests[0].messages[-1].content.endswith("bai：当前问题")

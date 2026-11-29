@@ -119,6 +119,8 @@ async def test_memory_logs_keep_dropped_replayed_and_failed_events(memory_runtim
     classify.side_effect = AiError("AI_TIMEOUT", status_code=504)
     with pytest.raises(AiError, match="AI_TIMEOUT"):
         await ingest(context, qq_job(103))
+    with pytest.raises(AiError, match="AI_TIMEOUT"):
+        await ingest(context, qq_job(103))
     classify.side_effect = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
         await ingest(context, qq_job(104))
@@ -127,20 +129,24 @@ async def test_memory_logs_keep_dropped_replayed_and_failed_events(memory_runtim
     records = CallRecordStore(params, connect=database_connector(params))
     filters = {"category": "system", "system_kind": "memory_log"}
     page = await records.list_calls(**filters, page=1)
-    assert (await records.count_calls(**filters)).total == 5
+    assert (await records.count_calls(**filters)).total == 6
     assert not (await records.list_calls(category="conversation")).items
     logs = [await records.get_call(row.id) for row in reversed(page.items)]
     assert [log.status for log in logs] == [
-        "completed", "completed", "completed", "failed", "cancelled",
+        "completed", "completed", "completed", "failed", "failed", "cancelled",
     ]
     assert [log.data.get("result") for log in logs] == [
-        "buffered", "duplicate", "discarded", None, None,
+        "buffered", "duplicate", "discarded", None, None, None,
     ]
     assert logs[0].data["source_event_id"] == logs[1].data["source_event_id"]
     assert logs[0].data["request_id"] == "qq-101" and logs[0].data["topic_id"] > 0
-    assert logs[0].data["classification_request_id"] == "memory-context-qq-101"
+    first_classification = classify.await_args_list[0].args[0]
+    assert logs[0].data["classification_request_id"] == first_classification.request_id
+    assert "classification_request_id" not in logs[1].data
     assert logs[3].data["stage"] == "classification" and logs[3].data["error_code"] == "AI_TIMEOUT"
-    assert logs[4].data["error_type"] == "CancelledError"
+    assert logs[3].data["request_id"] == logs[4].data["request_id"] == "qq-103"
+    assert logs[3].data["classification_request_id"] != logs[4].data["classification_request_id"]
+    assert logs[5].data["error_type"] == "CancelledError"
     assert all(log.content is None and log.model is None for log in logs)
     assert (await records.statistics()).model_call_count == 0
 

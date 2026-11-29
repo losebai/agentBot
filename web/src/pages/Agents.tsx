@@ -308,24 +308,29 @@ export function Agents({ token, active = true }: { token: string; active?: boole
       <Alert type="error" showIcon message={error}/></div>}
     {notice && <Alert type="success" showIcon className="notice" message={notice}/>}
     {!draft && <div className="panel empty-list">{loading ? '正在加载…' : '暂无 Agent，点击“新增 Agent”开始配置。'}</div>}
-    {draft && <section className="agent-character-overview" aria-label="当前角色预览">
-      <CharacterPortrait image={selected ? portraits.images[selected] : undefined} name={draft.name || '新角色'} disabled={busy}
-        onChange={file => { if (selected) portraits.choose(selected, file); }} error={selected ? portraits.errors[selected] ?? '' : ''} />
-      <div className="agent-character-intro"><span className="agent-section-kicker">{isCreating ? '创建中的角色' : '当前编辑角色'}</span>
-        <div className="agent-intro-title"><h2>{draft.name || '为角色取个名字'}</h2><span className={`agent-identity-status${draft.enabled ? ' is-enabled' : ''}`}>{draft.enabled ? '已启用' : '未启用'}</span></div>
-        <p>{draft.description || '从一个名字、一段故事开始，让你的 Agent 拥有鲜明的人格。'}</p>
-        <div className="agent-identity-chips"><span>@{draft.code || 'agent_code'}</span>
-          <span>{draft.personality_prompt?.trim() ? '已设定性格' : '待设定性格'}</span>
-          <span>{edit ? '有未保存的修改' : '配置已保存'}</span></div>
-        <dl className="agent-character-facts"><div><dt>角色设定</dt><dd>{Array.from(draft.system_prompt).length}<small> 字</small></dd></div>
-          <div><dt>性格设定</dt><dd>{Array.from(draft.personality_prompt ?? '').length}<small> 字</small></dd></div>
-          <div><dt>工具与服务</dt><dd>{draft.tools.length + draft.mcp_ids.length}<small> 项</small></dd></div></dl>
-        <p className="agent-preview-note">下方修改会实时反映在预览中，保存后角色配置才会生效。</p>
-      </div>
-      {mood}
+    {(draft || profile) && <section className="agent-character-summary" aria-label="角色概要">
+      <h2 className="agent-workspace-heading">角色概要</h2>
+      {draft && <section className="agent-character-overview" aria-label="当前角色预览">
+        <CharacterPortrait image={selected ? portraits.images[selected] : undefined} name={draft.name || '新角色'} disabled={busy}
+          onChange={file => { if (selected) portraits.choose(selected, file); }} error={selected ? portraits.errors[selected] ?? '' : ''} />
+        <div className="agent-character-intro"><span className="agent-section-kicker">{isCreating ? '创建中的角色' : '当前编辑角色'}</span>
+          <div className="agent-intro-title"><h3>{draft.name || '为角色取个名字'}</h3><span className={`agent-identity-status${draft.enabled ? ' is-enabled' : ''}`}>{draft.enabled ? '已启用' : '未启用'}</span></div>
+          <p>{draft.description || '从一个名字、一段故事开始，让你的 Agent 拥有鲜明的人格。'}</p>
+          <div className="agent-identity-chips"><span>@{draft.code || 'agent_code'}</span>
+            <span>{draft.personality_prompt?.trim() ? '已设定性格' : '待设定性格'}</span>
+            <span>{edit ? '有未保存的修改' : '配置已保存'}</span></div>
+          <dl className="agent-character-facts"><div><dt>角色设定</dt><dd>{Array.from(draft.system_prompt).length}<small> 字</small></dd></div>
+            <div><dt>性格设定</dt><dd>{Array.from(draft.personality_prompt ?? '').length}<small> 字</small></dd></div>
+            <div><dt>工具与服务</dt><dd>{draft.tools.length + draft.mcp_ids.length}<small> 项</small></dd></div></dl>
+          <p className="agent-preview-note">配置修改会实时更新概要，保存后才会生效。</p>
+        </div>
+        {mood}
+      </section>}
+      {profile}
     </section>}
     {draft && <form className="catalog-form panel agent-editor" aria-label="Agent 配置"
       onSubmit={event => { event.preventDefault(); void save(); }}>
+      <h2 className="agent-workspace-heading">角色配置</h2>
       <fieldset className="agent-editor-fields" disabled={busy}>
         {/* 保存留在表单内维持原生校验，标题操作区随窄屏换行。 */}
         <div className="agent-basics-header">
@@ -372,7 +377,6 @@ export function Agents({ token, active = true }: { token: string; active?: boole
         </div>
       </fieldset>
     </form>}
-    {profile}
   </div>}
   </PersonStatePanel>;
 }

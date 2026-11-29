@@ -38,7 +38,7 @@ def install_agent_routes(router: APIRouter, runtime):
     async def evolution_operation(action, *args, **kwargs):
         """演化管理沿用外层管理员认证，变更必须持有正常运行时租约。"""
         async with runtime.lease(read_only=action in {'profiles', 'history', 'records',
-                                                     'record_history', 'preview', 'person_state'}):
+                                                     'record_history', 'preview'}):
             evolution = chat.service().evolution
             if evolution is None:
                 raise AgentError('AGENT_NOT_INITIALIZED', status_code=503)

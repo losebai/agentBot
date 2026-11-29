@@ -49,7 +49,7 @@ export class AgentApi extends ApiClient {
   /** 认证后流式执行，正文和附件都经过事件校验。 */
   async *streamAgent(body: AgentProbe, signal: AbortSignal) {
     const response=await fetch('/api/v1/agent-runs/stream',{method:'POST',signal,
-      headers:{Authorization:`Bearer ${this.token}`,'Content-Type':'application/json'},body:JSON.stringify(body)});
+      headers:{...this.authHeaders(),'Content-Type':'application/json'},body:JSON.stringify(body)});
     if(!response.ok){const value=await response.json();throw new ApiFailure(value.message||'Agent 请求失败',response.status,value.code,value.request_id);}
     yield* streamAgent(response,signal);
   }

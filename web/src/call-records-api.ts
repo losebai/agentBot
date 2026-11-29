@@ -3,7 +3,7 @@ import type { Page, TokenUsage } from './ai-types';
 import type { RunStep } from './agent-types';
 
 export type CallType = 'ordinary' | 'agent' | 'auto_speak' | 'unknown';
-export type CallCategory = 'conversation' | 'system';
+export type CallCategory = 'conversation' | 'system' | 'memory';
 export type SystemKind = 'auto_speak' | 'command';
 export interface CallSummary {
   id: number; session_Id: string | null; create_time: string | null;
@@ -20,10 +20,13 @@ export interface CallDetail extends CallSummary {
   tool_steps?: RunStep[];
   /** 仅在详情中返回模型步骤，按轮次与工具步骤对应。 */
   model_steps?: RunStep[];
-  /** 同会话原调用与失败说明分别归档，详情合并展示且不递归展开关联。 */
+  /** 同会话关联调用：普通记录关联原调用与失败说明，记忆日志关联直接模型子调用。 */
   related_records?: CallDetail[];
 }
-export interface CallFilters { type: string; session_id: string; status: string; category?: CallCategory; system_kind?: string }
+export interface CallFilters {
+  type: string; session_id: string; status: string; category?: CallCategory; system_kind?: string;
+  call_source: string;
+}
 
 /** 统一调用记录沿用管理员认证，列表和独立计数使用同一组筛选条件。 */
 export class CallRecordsApi extends ApiClient {

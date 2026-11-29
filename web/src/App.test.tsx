@@ -52,6 +52,7 @@ async function findVisibleDialog(title: string) {
 
 /** 使用离线响应验证登录流程，避免连接真实后端或机器人。 */
 function managementResponse(url: string) {
+  if (url.includes('/evolution/person-state')) return Response.json({ profile: [], mood: 80 });
   if (url.endsWith('/plugins')) return Response.json([]);
   return url.endsWith('/bots')
     ? Response.json([{ id: '123456', adapter: 'OneBot V11' }])
@@ -153,7 +154,7 @@ it('机器人配置默认打开快速设置，并提供与 LLM 同级的记忆�
 });
 
 it('密码校验失败时保持登录页面且不持久化密码', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (url) => String(url).endsWith('/auth')
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => String(url).endsWith('/auth') && init?.method === 'GET'
     ? Response.json({ password_required: true })
     : Response.json({ code: 'UNAUTHORIZED', message: '管理密码无效', request_id: 'offline' }, { status: 401 })));
   const persist = vi.spyOn(Storage.prototype, 'setItem');
@@ -166,21 +167,51 @@ it('密码校验失败时保持登录页面且不持久化密码', async () => {
   persist.mockRestore();
 });
 
-it('自定义密码登录后显示真实状态，退出清空密码', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
-    if (String(url).endsWith('/auth')) return Response.json({ password_required: true });
-    if (new Headers(init?.headers).get('Authorization') !== 'Bearer Easy!123') {
-      return Response.json({ message: '管理密码无效' }, { status: 401 });
+it('成功登录后重新打开工作台无需密码，退出后不再恢复', async () => {
+  // 用离线响应模拟浏览器保留 Cookie；jsdom 的 fetch 不会管理真实会话。
+  let hasSession = false;
+  const fetcher = vi.fn(async (url, init?: RequestInit) => {
+    if (String(url).endsWith('/auth')) {
+      if (init?.method === 'POST') {
+        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer Easy!123');
+        hasSession = true;
+        return new Response(null, { status: 204 });
+      }
+      if (init?.method === 'DELETE') {
+        hasSession = false;
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ password_required: true, ...(hasSession && { session_expires_in: 604800 }) });
     }
+    expect(hasSession).toBe(true);
+    expect(new Headers(init?.headers).has('Authorization')).toBe(false);
     return managementResponse(String(url));
-  }));
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const initial = render(<App />);
+  fireEvent.change(await screen.findByLabelText('管理员密码'), { target: { value: 'Easy!123' } });
+  fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }));
+  expect(await screen.findByText('123456')).toBeInTheDocument();
+  initial.unmount();
+  const reopened = render(<App />);
+  expect(await screen.findByText('123456')).toBeInTheDocument();
+  expect(screen.getByText(/以下设置需要重启：port/)).toBeInTheDocument();
+  expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: '退出管理' }));
+  expect(await screen.findByLabelText('管理员密码')).toHaveValue('');
+  reopened.unmount();
+  render(<App />);
+  expect(await screen.findByLabelText('管理员密码')).toHaveValue('');
+  expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+});
+
+it('浏览器不保留会话时不进入工作台并提示 Cookie 问题', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => init?.method === 'POST'
+    ? new Response(null, { status: 204 }) : Response.json({ password_required: true })));
   render(<App />);
   fireEvent.change(await screen.findByLabelText('管理员密码'), { target: { value: 'Easy!123' } });
   fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }));
-  expect(await screen.findByRole('navigation')).toBeInTheDocument();
-  expect(await screen.findByText('123456')).toBeInTheDocument();
-  expect(screen.getByText(/以下设置需要重启：port/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '退出管理' }));
+  expect(await screen.findByText('未能建立登录会话，请确认浏览器允许 Cookie。')).toBeVisible();
   expect(screen.getByLabelText('管理员密码')).toHaveValue('');
   expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
 });

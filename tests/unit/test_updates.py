@@ -256,7 +256,9 @@ def test_desktop_menu_prevents_duplicate_dialog_and_installer(tmp_path, monkeypa
     monkeypatch.setattr(desktop_updates, "update_dialog", dialog)
 
     def start(_startup, **options):
-        """用菜单替身点击实际闭包，覆盖重入和安装完成后的再次检查。"""
+        """核对桌面会话目录，并通过菜单替身验证升级重入限制。"""
+        assert options["private_mode"] is False
+        assert options["storage_path"] == str(tmp_path / "data" / "webview")
         service = next(items for title, items in options["menu"] if title == "服务")
         update = next(action for label, action in service if label == "检查更新…")
 

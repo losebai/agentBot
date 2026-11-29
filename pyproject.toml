@@ -56,6 +56,11 @@ dev = [
 [dependency-groups]
 windows-build = ["pyinstaller>=6.16,<7; sys_platform == 'win32'"]
 
+# 锁文件与各构建环境使用同一个 Python 依赖源。
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
 [tool.hatch.build]
 exclude = [
   "/AGENTS.md", "/.superpowers", "/.venv", "/web/node_modules",

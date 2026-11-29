@@ -15,16 +15,13 @@ default:
 variables:
   UV_VERSION: "0.11.2"
   UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
-  # pip 引导安装复用同一持久化缓存目录，避免每个作业重新下载 uv。
-  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache/pip"
   UV_LINK_MODE: "copy"
   PYTHONUTF8: "1"
-  PIP_DISABLE_PIP_VERSION_CHECK: "1"
   HAR_DOCKER_HOST: "har.loserbai.cn"
   HAR_NAMESPACE: "dispatch"
 
 .python:
-  image: python:3.12-slim-bookworm
+  image: "ghcr.io/astral-sh/uv:${UV_VERSION}-python3.12-trixie-slim"
   cache:
     key:
       files: [uv.lock]
@@ -32,14 +29,7 @@ variables:
   before_script:
     # 依赖安装会构建项目；先明确检查检出资源，避免到 Hatch 阶段才发现遗漏文件。
     - python tools/ci/check_build_inputs.py
-    - python -m pip install "uv==$UV_VERSION"
     - uv sync --locked --extra dev
-
-python-check:
-  extends: .python
-  stage: check
-  script:
-    - uv run --no-sync ruff check .
 
 frontend-check:
   stage: check
@@ -59,8 +49,9 @@ frontend-check:
 package:
   extends: .python
   stage: package
-  needs: [python-check, frontend-check]
+  needs: [frontend-check]
   script:
+    - uv run --no-sync ruff check .
     - uv build --out-dir dist-ci
     - uv run --no-sync python tools/check_package.py dist-ci/*.whl
   artifacts:

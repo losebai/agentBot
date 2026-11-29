@@ -26,25 +26,19 @@ def shell_path(path):
     return f"/{value[0].lower()}{value[2:]}" if os.name == "nt" else value
 
 
-def test_ci_checks_gate_packaging_and_protected_manual_deployment():
-    """发布必须依赖完整检查，部署不能被 MR 或未保护引用自动触发。"""
+def test_ci_checks_gate_packaging_and_protected_image_publishing():
+    """前端和 Ruff 检查必须先于打包，只有受保护 master 可推送镜像。"""
     pipeline = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text("utf-8"))
-    assert set(pipeline["package"]["needs"]) == {
-        "python-check",
-        "frontend-check",
-        "deployment-check",
-    }
-    assert pipeline["container-image"]["needs"] == ["package"]
-    deploy = pipeline["deploy-production"]
-    assert deploy["needs"] == ["container-image"]
-    assert deploy["resource_group"] == "agentbot-production"
-    assert deploy["interruptible"] is False
-    assert deploy["rules"][0]["when"] == "manual"
-    assert deploy["rules"][0]["allow_failure"] is False
-    assert 'CI_COMMIT_REF_PROTECTED == "true"' in deploy["rules"][0]["if"]
-    script = "\n".join(pipeline["python-check"]["script"])
-    assert "database_onebot_token_reaches_adapter_without_log_disclosure" in script
-    assert "--cov-fail-under=0" not in script and "--no-cov" not in script
+    assert "python-check" not in pipeline
+    package = pipeline["package"]
+    assert package["needs"] == ["frontend-check"]
+    assert package["script"][:2] == ["uv run --no-sync ruff check .", "uv build --out-dir dist-ci"]
+    image = pipeline["container-image"]
+    assert image["needs"] == ["package"]
+    assert image["rules"] == [
+        {"if": '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'},
+    ]
+    assert "deploy-production" not in pipeline
     compose = yaml.safe_load((ROOT / "deploy/compose.yaml").read_text("utf-8"))
     assert set(compose["services"]) == {"agentbot"}
     assert compose["services"]["agentbot"]["read_only"] is True

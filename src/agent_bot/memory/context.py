@@ -193,7 +193,7 @@ class MemoryContext:
         completed = False
         try:
             await self._ingest(
-                binding, request_id=request_id, tenant_id=tenant_id, audit=audit,
+                binding, log_id=log_id, tenant_id=tenant_id, audit=audit,
                 allow_tagged_memory=allow_tagged_memory, allow_knowledge=allow_knowledge,
             )
             completed = True
@@ -208,10 +208,10 @@ class MemoryContext:
             await self._records.finish_memory_log(log_id, status, audit)
 
     async def _ingest(
-        self, binding: ConversationSourceBinding, *, request_id: str, tenant_id: int | None,
+        self, binding: ConversationSourceBinding, *, log_id: str, tenant_id: int | None,
         audit: dict[str, object], allow_tagged_memory: bool, allow_knowledge: bool,
     ) -> None:
-        """用已有群背景理解平台原话，仍只对绑定的原话入库和判定证据。"""
+        """按绑定原话入库，并用本次日志标识区分重放产生的分类调用。"""
         source = binding.source
         text = source["source_text"]
         if not text.strip():
@@ -262,7 +262,7 @@ class MemoryContext:
 
         request = TextRequest(
             model=self._model, session_id=binding.session_id,
-            request_id=f"memory-context-{request_id}", prompt=prompt,
+            request_id=f"memory-context-{log_id}", prompt=prompt,
             messages=(ChatMessage(role="system", content=system_prompt),
                       ChatMessage(role="user", content=prompt)),
             options=LlmRequestOptions(max_tokens=512, reasoning_effort="none"),

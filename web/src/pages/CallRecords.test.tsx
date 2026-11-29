@@ -178,6 +178,58 @@ it('筛选重置页码和缓存，旧筛选迟到的计数不能覆盖当前总�
   expect(next).toBeDisabled();
 });
 
+it.each([
+  ['conversation', 'archive:python'], ['system', 'decision:agent_mood'],
+] as const)('%s 来源筛选同时请求第一页和筛选后的总数', async (category, source) => {
+  const requests: URL[] = [];
+  vi.stubGlobal('fetch', vi.fn(async url => {
+    const request = new URL(String(url), 'http://offline');
+    requests.push(request);
+    const selected = request.searchParams.get('call_source') === source;
+    return Response.json(request.pathname.endsWith('/count') ? { total: selected ? 1 : 20 }
+      : { items: category === 'conversation' ? [record] : [], next_cursor: null });
+  }));
+  render(<CallRecords token="offline" category={category} />);
+  const submit = screen.getByRole('button', { name: /筛\s*选/ });
+  await waitFor(() => expect(submit).toBeEnabled());
+  if (category === 'system') {
+    await chooseSelect(screen.getByRole('combobox', { name: '来源' }), '心情决策');
+  } else {
+    expect(await screen.findByRole('cell', { name: 'python' })).toBeVisible();
+    fireEvent.change(screen.getByRole('textbox', { name: '来源' }), { target: { value: 'python' } });
+  }
+  fireEvent.click(submit);
+  await waitFor(() => expect(screen.getByRole('status', { name: '分页信息' })).toHaveTextContent('共 1 条'));
+  const filtered = requests.filter(request => request.searchParams.get('call_source') === source);
+  expect(filtered.some(request => request.pathname.endsWith('/count'))).toBe(true);
+  expect(filtered.some(request => request.searchParams.get('page') === '1')).toBe(true);
+});
+
+it('Agent 调用来源显示触发并保留原始归档标识', async () => {
+  const detail = { ...record, type: 'agent', source: 'python:agent_bot_agent_run' };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? { total: 1 } : String(url).includes('?') ? { items: [detail], next_cursor: null } : detail)));
+  render(<CallRecords token="offline" />);
+  const source = await screen.findByRole('cell', { name: '触发' });
+  expect(source).toHaveAttribute('title', detail.source);
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
+  await waitFor(() => expect(dialog.getByText('来源：触发 · 原始 ID：1')).toBeVisible());
+  expect(dialog.getByTitle(detail.source)).toHaveTextContent('来源：触发');
+});
+
+it('系统调用列表和详情用独立名称显示心情决策', async () => {
+  const detail = { ...record, call_origin: 'automatic_decision', decision_action: 'agent_mood' };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? { total: 1 } : String(url).includes('?') ? { items: [detail], next_cursor: null } : detail)));
+  render(<CallRecords token="offline" category="system" />);
+  const button = await screen.findByRole('button', { name: '查看详情' });
+  expect(within(button.closest('tr')!).getByText('心情决策')).toBeVisible();
+  fireEvent.click(button);
+  const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
+  await waitFor(() => expect(dialog.getByText('调用来源：心情决策')).toBeVisible());
+});
+
 /** 失败的语境模型仍保留来源、真实模型和错误码，配置引用仅留在诊断 JSON。 */
 it('系统调用列表和失败详情显示语境来源与实际模型', async () => {
   const detail = { ...record, status: 'failed', model: 'fast/model-v2',
@@ -193,11 +245,11 @@ it('系统调用列表和失败详情显示语境来源与实际模型', async (
   const button = await screen.findByRole('button', { name: '查看详情' });
   const row = within(button.closest('tr')!);
   expect(screen.getByRole('columnheader', {name: '来源'})).toBeVisible();
-  expect(row.getByText('统一自动决策 · 语境分类')).toBeVisible();
+  expect(row.getByText('语境分类')).toBeVisible();
   expect(row.getByText('fast/model-v2')).toBeVisible();
   fireEvent.click(button);
   const dialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
-  await waitFor(() => expect(dialog.getByText('调用来源：统一自动决策 · 语境分类')).toBeVisible());
+  await waitFor(() => expect(dialog.getByText('调用来源：语境分类')).toBeVisible());
   expect(dialog.getByText('模型：fast/model-v2 · 测试供应商')).toBeVisible();
   expect(dialog.getByText('原调用失败：AI_TIMEOUT')).toBeVisible();
   const summary = dialog.getByText('执行轨迹');
@@ -295,10 +347,48 @@ it('记忆日志筛选只请求漏斗记录，并展示实际送审结果', asyn
   await waitFor(() => expect(dialog.getByText('话题 #12 · 首次达标')).toBeVisible());
   expect(dialog.getByText('调用来源：记忆漏斗')).toBeVisible();
   expect(dialog.getByText('知识审核：已送审')).toBeVisible();
+  const flow = within(dialog.getByRole('region', {name: '记忆处理流程'}));
+  expect(flow.getByText(/已送审（不等于已收录）/)).toBeVisible();
+  expect(flow.getAllByRole('listitem').map(node => node.querySelector('strong')?.textContent))
+    .toEqual(['检查来源', '写入缓冲', '知识送审', '处理结果']);
   expect(dialog.queryByText('模型回复')).not.toBeInTheDocument();
   fireEvent.click(dialog.getByText('执行轨迹'));
   expect(dialog.getByText(/记忆漏斗处理：已完成/)).toBeVisible();
   expect(dialog.queryByText('未保存请求消息。')).not.toBeInTheDocument();
   expect(fetch.mock.calls.some(([url]) => String(url).includes('/count?')
     && String(url).includes('system_kind=memory_log'))).toBe(true);
+});
+
+it.each([true, false])('分类失败的流程停止在模型节点（有归档：%s）', async archived => {
+  const child = {...record, id: 101470, status: 'failed', decision_action: 'memory_context',
+    request_id: 'memory-context-qq-1', model: 'classification-model',
+    data: {error_code: 'AI_RESPONSE_INVALID'},
+  };
+  const log = {...record, id: 101469, type: 'unknown', source: 'python:agent_bot_memory_log',
+    status: 'failed', model: null,
+    data: {stage: 'classification', classification_request_id: child.request_id,
+      error_code: 'AI_RESPONSE_INVALID'},
+    related_records: archived ? [child] : [],
+  };
+  vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
+    ? {total: 1} : String(url).includes('?') ? {items: [log], next_cursor: null} : log)));
+  render(<CallRecords token="offline" category="system" />);
+  fireEvent.click(await screen.findByRole('button', {name: '查看详情'}));
+  const flow = within(await screen.findByRole('region', {name: '记忆处理流程'}));
+  const nodes = flow.getAllByRole('listitem');
+  expect(nodes.map(node => node.querySelector('strong')?.textContent)).toEqual([
+    '检查来源', archived ? '语境分类 #101470' : '语境分类', '处理结果',
+  ]);
+  if (!archived) {
+    expect(nodes[1]).toHaveTextContent('无可核实的模型归档');
+    return;
+  }
+  const childNode = within(nodes[1]);
+  expect(nodes[1]).toHaveTextContent('classification-model · 失败 · AI_RESPONSE_INVALID');
+  const summary = childNode.getByText('语境分类 #101470').closest('summary')!;
+  expect(summary.parentElement).not.toHaveAttribute('open');
+  fireEvent.click(summary);
+  await waitFor(() => expect(summary.parentElement).toHaveAttribute('open'));
+  expect(childNode.getByText('输入正文')).toBeVisible();
+  expect(screen.queryByRole('region', {name: '原调用与失败记录'})).not.toBeInTheDocument();
 });

@@ -2,7 +2,7 @@ import { ApiClient, ApiFailure } from './api';
 import type { CatalogPage } from './ai-types';
 import type { MediaAsset, MediaGenerationRequest, MediaGenerationResult, MediaRun, MediaRunDetail } from './media-types';
 
-/** 文件使用原始请求体和认证头，不生成包含凭据的下载 URL。 */
+/** 文件使用原始请求体与现有认证，不生成包含凭据的下载 URL。 */
 export class MediaApi extends ApiClient {
   /** 投稿视频走独立 MP4 校验入口，不作为图片附件交给模型。 */
   async uploadVideo(file: File, sessionId: string, signal: AbortSignal): Promise<MediaAsset> {
@@ -14,7 +14,7 @@ export class MediaApi extends ApiClient {
   }
   /** 保留文件 MIME，服务器负责解码验证和大小限制。 */
   async upload(file:File,sessionId:string,signal:AbortSignal):Promise<MediaAsset>{
-    const response=await fetch(`/api/v1/media/uploads?session_id=${encodeURIComponent(sessionId)}`,{method:'POST',headers:{Authorization:`Bearer ${this.token}`,'Content-Type':file.type||'application/octet-stream'},body:file,signal});
+    const response=await fetch(`/api/v1/media/uploads?session_id=${encodeURIComponent(sessionId)}`,{method:'POST',headers:{...this.authHeaders(),'Content-Type':file.type||'application/octet-stream'},body:file,signal});
     await check(response);return response.json();
   }
   /** 一次生成只有一次提交，取消不会自动重试。 */
@@ -23,7 +23,7 @@ export class MediaApi extends ApiClient {
   asset(id:string,signal?:AbortSignal){return this.request<MediaAsset>(`media/${encodeURIComponent(id)}`,'GET',undefined,signal);}
   /** 预览组件负责撤销创建的 Blob URL。 */
   async content(id:string,signal:AbortSignal):Promise<Blob>{
-    const response=await fetch(`/api/v1/media/${encodeURIComponent(id)}/content`,{headers:{Authorization:`Bearer ${this.token}`},signal});await check(response);return response.blob();
+    const response=await fetch(`/api/v1/media/${encodeURIComponent(id)}/content`,{headers:this.authHeaders(),signal});await check(response);return response.blob();
   }
   /** 游标随会话、状态筛选一起传递。 */
   runs(session:string,status:string,cursor?:string,signal?:AbortSignal){const query=new URLSearchParams({limit:'10'});if(session)query.set('session_id',session);if(status)query.set('status',status);if(cursor)query.set('cursor',cursor);return this.request<CatalogPage<MediaRun>>(`media/runs?${query}`,'GET',undefined,signal);}

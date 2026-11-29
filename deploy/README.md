@@ -5,18 +5,13 @@
 
 ## 流程与触发
 
-分支和合并请求运行 Python Ruff、完整离线 pytest（80% 分支覆盖率）、前端类型检查、
-测试、构建和部署模板检查。排除 e2e 及仓库规定会清空真实数据的数据库测试。
-检查通过后构建含前端的 wheel/sdist；任何检查失败都会阻断发布。
+已确认的根流水线流程：`frontend-check` 完成前端类型检查和构建，将静态产物交给 `package`。`package` 只准备一次 Python 环境，先运行 Ruff，成功后才构建 wheel/sdist 并检查 wheel 内容。单独的 `python-check` 不再重复安装依赖；前端检查与 Ruff 任一失败都阻止打包。流水线契约测试验证作业依赖和 Ruff 的执行顺序。
 
-受保护默认分支或受保护 `vX.Y.Z` 标签构建并推送 GitLab Container Registry 镜像。
-手动执行 `deploy-production` 发布 Web，使用不可变镜像摘要、就绪检查及原有失败回滚。
+`package` 使用与 `UV_VERSION` 同版本的官方 Python 3.12 uv 镜像，不再用 pip 下载 uv。Runner 仍须能拉取 GHCR 镜像。
 
-同一流水线的 `windows-installer` 为可选手动作业，使用 Windows Runner 构建便携包及
-`taobot-<版本>-windows-x64-Setup.exe`，并验收真实打包后端的首次 SQLite 启动。
-成功后下载该作业的 artifacts，其中有便携目录、安装器、`SHA256SUMS.txt`、
-`latest.json` 和一键安装脚本 `install.ps1` / `install.bat`。
-缺少 Windows Runner 时不要触发该作业；它不会阻塞 Linux 镜像或部署。
+Python 项目依赖的默认源是 `pyproject.toml` 中的清华 PyPI 镜像，本地 uv、`package` 和 Docker 构建使用同一份源与 `uv.lock`，锁定安装继续使用 `--locked`，CI 复用 `.uv-cache/`。切源时须重新生成锁文件，核对依赖版本和制品哈希，不能以跳过锁定检查或回退其他源代替。此设置不改变容器镜像来源。
+
+`container-image` 只在受保护的 `master` 上使用已检查的包构建镜像并推送 HAR；根流水线不执行生产部署或 Windows 安装包构建。下文相关 Runner、部署和 Windows 部分是独立发布流程的参考，不是根流水线的作业说明。
 
 ## 现有 Linux Runner
 

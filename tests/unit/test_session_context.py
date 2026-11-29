@@ -93,8 +93,8 @@ def test_qq_history_adds_only_proven_times_to_model_copy(context_store):
         "现在几点", conversation_context=context,
         chat_context=ChatContext(scene="private", senderId="10001"),
     )
-    assert [message.content for message in messages[:3]] == [
-        "旧记录", "[26-11-27 23:58] 我今天交了", "[26-11-28 00:03] 收到",
+    assert [message.content for message in messages] == [
+        "旧记录", "[26-11-27 23:58] 我今天交了", "[26-11-28 00:03] 收到", "现在几点",
     ]
     assert [message.content for message in context.messages] == ["旧记录", "我今天交了", "收到"]
 
@@ -1343,8 +1343,7 @@ async def test_current_model_request_omits_subject_mapping_but_keeps_server_iden
         "user", "test-secret",
     )
     messages = client.complete.await_args.kwargs["messages"]
-    (clock,) = [message for message in messages if message.role == "system"]
-    assert clock.current_context and clock.content.startswith("本轮处理时间")
+    assert all(message.role != "system" for message in messages)
     assert not any(subject in message.content for message in messages)
     assert not any("当前真实发言人" in message.content for message in messages)
     assert [message.content for message in messages[:2]] == ["历史问题", "历史回答"]

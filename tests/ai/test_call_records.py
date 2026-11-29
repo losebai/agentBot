@@ -73,6 +73,46 @@ async def test_new_calls_share_table_and_keep_field_meanings(
     assert detail.data["usage"]["total_tokens"] == 4
 
 
+async def test_memory_log_detail_links_only_unambiguous_model_children(ai_params, unified_db):
+    """旧日志仍关联真实分类和晋级调用，不串会话、业务动作或不明确的重放。"""
+    records = CallRecordStore(ai_params, connect=unified_db.connect)
+    sessions = AiSessionStore(ai_params, connect=unified_db.connect)
+    classification_id = "memory-context-qq-legacy"
+    promotion_id = "memory-buffer-topic-12"
+    await records.start_memory_log("memory-session", {
+        "stage": "tagged_admission", "topic_id": 12,
+        "classification_request_id": classification_id,
+    })
+
+    async def archive(number: int, session: str, request: str, action: str):
+        """使用普通模型归档入口写入不同会话与决策动作的对照记录。"""
+        async with automatic_decision_scope(action):
+            await sessions.save(SessionWrite(
+                execution_id=f"{number:032x}", session_id=session, request_id=request,
+                configured_model="model:1", model="archive-model", status="completed",
+                duration_ms=12, usage=TokenUsage(total_tokens=10), created_at=datetime.now(),
+                prompt="输入", content="输出",
+            ))
+
+    await archive(1, "memory-session", classification_id, "memory_context")
+    await archive(2, "memory-session", promotion_id, "memory_promotion")
+    await archive(3, "other-session", classification_id, "memory_context")
+    await archive(4, "memory-session", classification_id, "apply_memory")
+    page = await records.list_calls(category="system", system_kind="memory_log")
+    record_id = page.items[0].id
+    detail = await records.get_call(record_id)
+    assert detail.model is None
+    assert [(child.request_id, child.decision_action) for child in detail.related_records] == [
+        (classification_id, "memory_context"), (promotion_id, "memory_promotion"),
+    ]
+    assert not (await records.get_call(record_id, include_related=False)).related_records
+    await records.start_memory_log("memory-session", {
+        "stage": "classification", "classification_request_id": classification_id,
+    })
+    ambiguous = await records.get_call(record_id)
+    assert [child.request_id for child in ambiguous.related_records] == [promotion_id]
+
+
 @pytest.mark.parametrize("oversized", [False, True])
 async def test_terminal_call_archives_only_its_own_timings_in_existing_write(
     ai_params, unified_db, oversized,

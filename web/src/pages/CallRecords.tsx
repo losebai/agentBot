@@ -17,7 +17,25 @@ const types = {ordinary: '普通调用', agent: 'Agent 调用', auto_speak: '自
 const systemTypes = {auto_speak: '自动发言决策', command: '指令与自主任务'};
 const memoryLogType = '记忆日志';
 const memoryLogSource = 'python:agent_bot_memory_log';
+const agentRunSource = 'python:agent_bot_agent_run';
+const memoryReviewSource = 'python:chat_memory_buffer';
+const memoryDecisions = new Set([
+  'memory_context', 'memory_promotion', 'summarize_memory', 'apply_memory',
+  'knowledge_admission', 'person_profile',
+]);
 const statuses: Record<string, string> = {running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '未知'};
+const decisionSources: Record<string, string> = {
+  auto_reply: '自动回复决策', auto_speak: '主动发言决策', execute_task: '任务执行决策',
+  discover_task: '任务发现决策', summarize_memory: '记忆归纳决策', apply_memory: '记忆写入决策',
+  self_reflection: '自我反思决策', learn_experience: '经验学习决策', evolve_personality: '习惯演化决策',
+  memory_context: '语境分类', memory_promotion: '话题晋级审核', knowledge_admission: '知识收录判断',
+  reply_actions: '回复侧表情与知识决策', sticker_analysis: '表情分析',
+  agent_mood: '心情决策', person_profile: '人物档案归纳',
+};
+const businessSources: Record<string, string> = {
+  autonomy: '持续智能体自主任务', failure_explanation: '失败说明', memory_funnel: '记忆漏斗',
+  auto_speak: '独立自动发言决策',
+};
 
 /** 分开显示真实模型响应和宿主元数据；未曾归档的历史响应不从正文推断。 */
 function CallResponseData({ record, related = false }: {record: CallDetail; related?: boolean}) {
@@ -58,28 +76,64 @@ function MemoryLogDetail({detail}: {detail: CallDetail}) {
     {typeof data.topic_id === 'number' && <p>话题 #{data.topic_id} · {data.first_promotion === true ? '首次达标' : '本次未触发首次达标'}</p>}
     {typeof data.knowledge_queued === 'boolean' && <p>知识审核：{data.knowledge_queued ? '已送审' : '未送审'}</p>}
     {detail.status === 'failed' && typeof data.stage === 'string' && <p>失败阶段：{data.stage}</p>}
+    <section aria-label="记忆处理流程">
+      <h3>记忆处理流程</h3>
+      <ol className="memory-call-flow" role="list">
+        <li><strong>检查来源</strong>{(data.result === 'empty' || data.result === 'duplicate') && ` · ${results[data.result]}`}</li>
+        {typeof data.classification_request_id === 'string' ? <MemoryCallNode label="语境分类"
+          record={detail.related_records?.find(record => record.decision_action === 'memory_context')} />
+          : data.stage === 'classification' && <li><strong>语境分类</strong> · 未发起模型调用</li>}
+        {(data.stage === 'buffer_write' || data.result === 'buffered' || typeof data.buffer_id === 'number') && <li>
+          <strong>写入缓冲</strong> · {data.result === 'buffered' || typeof data.buffer_id === 'number'
+            ? '已写入' : statuses[detail.status]}
+        </li>}
+        {(data.stage === 'knowledge_enqueue' || data.knowledge_queued === true) && <li>
+          <strong>知识送审</strong> · {data.knowledge_queued === true ? '已送审（不等于已收录）' : statuses[detail.status]}
+        </li>}
+        {data.stage === 'tagged_admission' && <MemoryCallNode label="话题晋级审核"
+          record={detail.related_records?.find(record => record.decision_action === 'memory_promotion')} />}
+        <li data-status={detail.status}><strong>处理结果</strong> · {statuses[detail.status] ?? detail.status}
+          {typeof data.result === 'string' && ` · ${results[data.result]}`}
+          {failureCode(data) && ` · ${failureCode(data)}`}
+        </li>
+      </ol>
+    </section>
     <RecordJson title="处理数据" value={data} empty="未记录" />
   </>;
 }
 
-/** 用归档的动作说明业务来源，历史记录保留可核对的原始来源。 */
-function callSource(record: CallSummary): string {
-  const actions: Record<string, string> = {
-    auto_reply: '自动回复', auto_speak: '主动发言', execute_task: '执行任务',
-    discover_task: '发现任务', summarize_memory: '归纳记忆', apply_memory: '写入记忆',
-    self_reflection: '自我反思', learn_experience: '吸取教训', evolve_personality: '演化习惯',
-    memory_context: '语境分类', memory_promotion: '话题晋级审核',
-    knowledge_admission: '知识收录判断', reply_actions: '回复侧表情与知识决策',
-  };
-  const origins: Record<string, string> = {
-    autonomy: '持续智能体自主任务', failure_explanation: '失败说明', memory_funnel: '记忆漏斗',
-    auto_speak: '独立自动发言决策',
-  };
+/** 模型节点默认折叠；缺少可核实的归档时不借用其他调用的状态或模型。 */
+function MemoryCallNode({label, record}: {label: string; record?: CallDetail}) {
+  if (!record) return <li><strong>{label}</strong> · 无可核实的模型归档</li>;
+  const error = failureCode(record.data);
+  return <li data-status={record.status}><details>
+    <summary><strong>{label} #{record.id}</strong> · {record.model ?? '未记录模型'} · {statuses[record.status] ?? record.status}{error && ` · ${error}`}</summary>
+    <p>请求 ID：{record.request_id}</p>
+    <CallTokenUsage usage={record.usage} />
+    <h4>输入</h4><pre>{record.content ?? '未记录'}</pre>
+    <h4>输出</h4><MarkdownRenderer content={record.replay_context || '没有回复正文。'} />
+    <CallResponseData record={record} related />
+  </details></li>;
+}
+
+/** 归档来源只映射界面文案，不代表调用一定由系统主动发起。 */
+function archiveSourceLabel(source: string): string {
+  return source === agentRunSource ? '触发' : source;
+}
+
+/** 已知自动决策直接显示业务名称，历史记录保留原始标识以便核对。 */
+function callSource(record: CallSummary, memory = false): string {
+  if (memory && record.source === memoryLogSource) return 'QQ 记忆漏斗日志';
+  if (memory && record.source === memoryReviewSource) return '知识审核回执';
+  if (memory && record.source === 'python:agent_bot_ai_session'
+      && record.request_id?.startsWith('qq-memory-') && record.session_Id?.endsWith(':memory')) {
+    return '会话摘要生成';
+  }
   const {call_origin: origin, decision_action: action} = record;
   if (origin === 'automatic_decision') {
-    return action ? `统一自动决策 · ${actions[action] ?? action}` : '统一自动决策';
+    return action ? decisionSources[action] ?? action : '自动决策';
   }
-  return origin ? origins[origin] ?? origin : record.source;
+  return origin ? businessSources[origin] ?? origin : archiveSourceLabel(record.source);
 }
 
 /** 原调用失败与后续说明成功是两个结果，不能用说明的成功状态覆盖原错误。 */
@@ -177,10 +231,11 @@ function AgentCallTrace({ record, contextTitle }: { record: CallDetail; contextT
   </>;
 }
 
-/** 普通和系统调用复用列表、用量与详情，分组筛选在后端分页前完成。 */
+/** 记忆中心复用现有归档详情；分类在后端分页前完成，不改变原视图。 */
 export function CallRecords({token, category = 'conversation'}: {token: string; category?: CallCategory}) {
-  const system = category === 'system';
-  const initial: CallFilters = {type: '', session_id: '', status: '', system_kind: ''};
+  const memory = category === 'memory';
+  const system = category !== 'conversation';
+  const initial: CallFilters = {type: '', session_id: '', status: '', system_kind: '', call_source: ''};
   const api = useMemo(() => new CallRecordsApi(token), [token]);
   const agent = useMemo(() => new AgentApi(token), [token]);
   const [draft, setDraft] = useState(initial), [filters, setFilters] = useState(initial);
@@ -245,19 +300,37 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
     } catch (e) { if (!controller.signal.aborted) setDetailError(errorMessage(e)); }
     finally { if (!controller.signal.aborted) setDetailLoading(false); }
   }
-  return <div className="page-content call-records">
-    <div className="page-heading"><div><p className="eyebrow">{system ? 'SYSTEM CALLS' : 'CALL HISTORY'}</p><h1>{system ? '系统调用' : '调用记录'}</h1><p>{system ? '查看统一自动决策、自动发言决策、机器人指令和持续智能体后台任务触发的调用。' : '查看普通对话、Agent 对话和迁入的历史记录。'}</p></div><Button loading={busy} onClick={() => { setPageNumber(1); setRefresh(value => value + 1); }}>刷新记录</Button></div>
+  return <div className={memory ? 'call-records' : 'page-content call-records'}>
+    <div className="page-heading">{!memory && <div><p className="eyebrow">{system ? 'SYSTEM CALLS' : 'CALL HISTORY'}</p><h1>{system ? '系统调用' : '调用记录'}</h1><p>{system ? '查看心情决策、记忆处理、自动发言、机器人指令和持续智能体后台任务触发的调用。' : '查看普通对话、Agent 对话和迁入的历史记录。'}</p></div>}<Button loading={busy} onClick={() => { setPageNumber(1); setRefresh(value => value + 1); }}>刷新记录</Button></div>
     {error && <Alert className="notice" type="error" message={error} />}
     {countError && <Alert className="notice" type="warning" message={`总条数统计失败：${countError}`} />}
-    <form className="record-filter" onSubmit={e => { e.preventDefault(); setPageNumber(1); setFilters({...draft}); }}>
-      <label>类型 <ChoiceSelect aria-label="类型" value={system ? draft.system_kind : draft.type} onChange={e => setDraft({...draft, [system ? 'system_kind' : 'type']: e})}><option value="">全部类型</option>{Object.entries(system ? {...systemTypes, memory_log: memoryLogType} : types).filter(([key]) => system || key !== 'auto_speak').map(([key, name]) => <option key={key} value={key}>{name}</option>)}</ChoiceSelect></label>
+    <form className="record-filter" onSubmit={e => {
+      e.preventDefault(); setPageNumber(1);
+      const source = draft.call_source.trim();
+      setFilters({...draft, call_source: !system && source ? `archive:${source}` : source});
+    }}>
+      {!memory && <label>类型 <ChoiceSelect aria-label="类型" value={system ? draft.system_kind : draft.type} onChange={e => setDraft({...draft, [system ? 'system_kind' : 'type']: e})}><option value="">全部类型</option>{Object.entries(system ? {...systemTypes, memory_log: memoryLogType} : types).filter(([key]) => system || key !== 'auto_speak').map(([key, name]) => <option key={key} value={key}>{name}</option>)}</ChoiceSelect></label>}
+      <label>来源 {system
+        ? <ChoiceSelect aria-label="来源" value={draft.call_source} onChange={value => setDraft({...draft, call_source: value})}>
+          <option value="">全部来源</option>
+          {memory && <option value={`archive:${memoryLogSource}`}>QQ 记忆漏斗日志</option>}
+          {memory && <option value={`archive:${memoryReviewSource}`}>知识审核回执</option>}
+          {memory && <option value="memory:compression">会话摘要生成</option>}
+          {!memory && <option value="origin:automatic_decision">全部自动决策</option>}
+          {Object.entries(decisionSources).filter(([action]) => !memory || memoryDecisions.has(action))
+            .map(([action, name]) => <option key={action} value={`decision:${action}`}>{name}</option>)}
+          {!memory && Object.entries(businessSources).filter(([origin]) => origin !== 'failure_explanation').map(([origin, name]) => <option key={origin} value={`origin:${origin}`}>{name}</option>)}
+          {!memory && <option value="origin:">未标记业务来源</option>}
+        </ChoiceSelect>
+        : <input value={draft.call_source} maxLength={191} placeholder="输入完整来源" onChange={e => setDraft({...draft, call_source: e.target.value})} />}
+      </label>
       <label>会话 ID <input value={draft.session_id} maxLength={255} onChange={e => setDraft({...draft, session_id: e.target.value})} /></label>
       <label>状态 <ChoiceSelect aria-label="状态" value={draft.status} onChange={e => setDraft({...draft, status: e})}><option value="">全部状态</option>{Object.entries(statuses).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</ChoiceSelect></label>
       <Button htmlType="submit" disabled={busy}>筛选</Button>
     </form>
     {busy && <div role="status" aria-label="正在加载记录"><Spin size="small" /> 正在加载记录…</div>}
-    <div className="panel table-wrap" aria-busy={busy}><table className="data-table"><thead><tr><th>ID / 时间</th><th>类型 / 会话</th>{system && <th>来源</th>}<th>模型</th><th>Token 用量</th><th>状态 / 耗时</th><th>操作</th></tr></thead><tbody>
-      {page.items.map(item => <tr key={item.id}><td>#{item.id}<small>{item.create_time?.replace('T', ' ') ?? '时间未知'}</small></td><td><Tag>{recordType(item)}</Tag><small>{item.session_Id ?? '—'}</small></td>{system && <td>{callSource(item)}</td>}<td>{item.source === memoryLogSource ? '不适用' : <>{item.model ?? '未记录模型'}<small>{item.provider_name ?? '供应商未知'}</small></>}</td><td>{item.source === memoryLogSource ? '不适用' : <CallTokenUsage usage={item.usage} compact />}</td><td>{statuses[item.status] ?? item.status}<small>{item.duration === null ? '耗时未知' : `${item.duration} ms`}</small></td><td><Button disabled={busy} onClick={() => void open(item.id)}>查看详情</Button></td></tr>)}
+    <div className="panel table-wrap" aria-busy={busy}><table className="data-table"><thead><tr><th>ID / 时间</th><th>类型 / 会话</th><th>来源</th><th>模型</th><th>Token 用量</th><th>状态 / 耗时</th><th>操作</th></tr></thead><tbody>
+      {page.items.map(item => <tr key={item.id}><td>#{item.id}<small>{item.create_time?.replace('T', ' ') ?? '时间未知'}</small></td><td><Tag>{recordType(item)}</Tag><small>{item.session_Id ?? '—'}</small></td><td title={item.source === agentRunSource ? item.source : undefined}>{system ? callSource(item, memory) : archiveSourceLabel(item.source)}</td><td>{item.source === memoryLogSource ? '不适用' : <>{item.model ?? '未记录模型'}<small>{item.provider_name ?? '供应商未知'}</small></>}</td><td>{item.source === memoryLogSource ? '不适用' : <CallTokenUsage usage={item.usage} compact />}</td><td>{statuses[item.status] ?? item.status}<small>{item.duration === null ? '耗时未知' : `${item.duration} ms`}</small></td><td><Button disabled={busy} onClick={() => void open(item.id)}>查看详情</Button></td></tr>)}
     </tbody></table>{!busy && !page.items.length && <p className="empty-list">暂无符合条件的调用记录。</p>}</div>
     <RecordPagination current={pageNumber} pageSize={pageSize} total={total} loading={busy}
       countFailed={Boolean(countError)}
@@ -265,11 +338,11 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
     {selected !== undefined && <DetailDialog title={`${detail?.source === memoryLogSource ? '记忆日志' : '调用详情'} #${selected}`} loading={detailLoading} error={detailError} onClose={close}>
       {detail && <>
       <p>类型：{recordType(detail)} · 状态：{statuses[detail.status] ?? detail.status}</p>
-      {(system || detail.call_origin) && <p>调用来源：{callSource(detail)}</p>}
+      {(system || detail.call_origin) && <p>调用来源：{callSource(detail, memory)}</p>}
       {detail.source !== memoryLogSource && <p>模型：{detail.model ?? '未记录模型'}{detail.provider_name && ` · ${detail.provider_name}`}</p>}
       {knowledgeReviewResult(detail.data) && <p>知识收录判断：{knowledgeReviewResult(detail.data)}</p>}
       <p>请求 ID：{detail.request_id ?? '—'} · 用户凭据摘要：{detail.user_certificate ?? '未记录'}</p>
-      <p>来源：{detail.source} · 原始 ID：{detail.source_id}</p>
+      <p title={detail.source === agentRunSource ? detail.source : undefined}>来源：{archiveSourceLabel(detail.source)} · 原始 ID：{detail.source_id}</p>
       {failureCode(detail.data) && <Alert type="error" message={`原调用失败：${failureCode(detail.data)}`} />}
       {detail.source === memoryLogSource ? <MemoryLogDetail detail={detail} /> : <>
       <h3>Token 用量</h3><CallTokenUsage usage={detail.usage} />
@@ -283,7 +356,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
       {detail.type === 'agent' && detail.execution_id && <div className="call-record-attachments">
         <Button onClick={() => setSteps(detail)}>查看附件</Button>
       </div>}
-      {Boolean(detail.related_records?.length) && <section aria-label="原调用与失败记录">
+      {detail.source !== memoryLogSource && Boolean(detail.related_records?.length) && <section aria-label="原调用与失败记录">
         <h3>原调用与失败记录</h3>
         <p>各次调用独立保留输入、输出、错误与用量。失败说明生成成功不表示原任务成功。</p>
         {detail.related_records!.map(record => <article key={record.id}>

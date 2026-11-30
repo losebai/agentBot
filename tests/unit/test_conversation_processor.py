@@ -445,12 +445,14 @@ async def test_multi_reply_preserves_model_boundaries_and_mentions_first_only(
     ("你好呀", ("你好呀",)),
     ('["残缺"', ('["残缺"',)),
     ("第一条\n\n第二条", ("第一条", "第二条")),
+    ("第一条\n\n第二条\n\n第三条\n\n第四条", ("第一条", "第二条", "第三条\n第四条")),
 ])
 async def test_multi_reply_non_json_reaches_onebot(
     monkeypatch, chat_plugin, multi_reply_session, answer, expected,
 ):
-    """单行纯文本发送一次，多行纯文本按行依次发送。"""
+    """按行依次投递纯文本，超过三条的正文并入第三条。"""
     monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", True)
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_max_messages", 3)
     monkeypatch.setattr(
         chat_plugin.chat_service, "generate_queued", AsyncMock(return_value=answer),
     )
@@ -485,6 +487,27 @@ async def test_multi_reply_file_contains_decoded_readable_text(
     assert result.reply_as_file
     assert result.reply.text == "第一条消息\n第二条消息"
     assert result.delivery_parts == ("第一条消息\n第二条消息",)
+
+
+@pytest.mark.asyncio
+async def test_multi_reply_auto_speak_delivers_time_prefixed_array(monkeypatch, chat_plugin):
+    """主动发言不发送数组外的时间标签，也不把整个数组发成一条。"""
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_enabled", True)
+    monkeypatch.setattr(chat_plugin.plugin_config, "chat_multi_reply_max_messages", 3)
+    monkeypatch.setattr(chat_plugin.chat_service, "generate_queued", AsyncMock(
+        return_value='[26-11-30 18:45] ["第一条", "第二条", "第三条"]',
+    ))
+    bot = onebot_mock()
+    monkeypatch.setattr(chat_plugin, "_queued_bot", lambda _: bot)
+    processor = chat_plugin._ConversationProcessor()
+    job = queued_job(chatTools=(), autoSpeakMaxReplyChars=100)
+    result = await processor.generate(job)
+
+    for index in range(await processor.delivery_count(job, result)):
+        await processor.deliver_part(job, result, index)
+    assert tuple(
+        call.kwargs["message"].extract_plain_text() for call in bot.call_api.await_args_list
+    ) == ("第一条", "第二条", "第三条")
 
 
 @pytest.mark.asyncio

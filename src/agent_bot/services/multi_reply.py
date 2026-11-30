@@ -5,7 +5,7 @@ import re
 from typing import TYPE_CHECKING
 
 from agent_bot.ai.chat_errors import ChatAiProtocolError
-from agent_bot.services.reply_text import clean_internal_reply_text
+from agent_bot.services.reply_text import clean_internal_reply_text, strip_qq_reply_time_prefix
 
 if TYPE_CHECKING:
     from agent_bot.config import RuntimeConfig
@@ -75,11 +75,14 @@ def _split_plain_reply(text: str) -> tuple[str, ...]:
 
 
 def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:
-    """按 JSON 定义的边界或纯文本换行分条；空数组表示沉默。"""
+    """按 JSON 或纯文本分条，识别数组前的时间标签并将超限正文并入尾条。"""
     messages = []
     is_plain_text = False
     decoder = json.JSONDecoder()
     remaining = text.lstrip()
+    without_time = strip_qq_reply_time_prefix(remaining)
+    if without_time.startswith("["):
+        remaining = without_time
     try:
         while True:
             # raw_decode 保留文档边界，避免两个完整 JSON 被误当成一条普通正文。
@@ -101,15 +104,19 @@ def parse_multi_reply(text: str, maximum: int) -> tuple[str, ...]:
         is_plain_text = True
     if messages == []:
         return ()
-    if len(messages) <= maximum and all(isinstance(item, str) for item in messages):
+    if all(isinstance(item, str) for item in messages):
         # 在生成持久化正文和分段之前使用同一结果，避免投递时改写造成来源不一致。
         cleaned = tuple(clean_internal_reply_text(item) for item in messages)
         if is_plain_text:
             cleaned = _split_plain_reply(cleaned[0])
-        if 1 <= len(cleaned) <= maximum and all(item.strip() for item in cleaned):
-            return cleaned
+        if cleaned and all(item.strip() for item in cleaned):
+            if len(cleaned) <= maximum:
+                return cleaned
+            tail_start = maximum - 1
+            tail = "\n".join(part.strip() for part in cleaned[tail_start:])
+            return (*cleaned[:tail_start], tail)
     raise ChatAiProtocolError(
-        f"多条回复须包含 1 至 {maximum} 条非空字符串消息",
+        "多条回复须包含至少一条消息，且每条均须为非空字符串",
         error_code="CHAT_MULTI_REPLY_INVALID",
     )
 

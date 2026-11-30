@@ -65,6 +65,12 @@ def strip_tool_call_markup(text: str) -> str:
     return cleaned.strip()
 
 
+def strip_qq_reply_time_prefix(text: str) -> str:
+    """只去掉开头的 QQ 来源时间标签，不碰尚未解码的正文。"""
+    match = _INTERNAL_QQ_TIME.match(text)
+    return text[match.end():].lstrip() if match else text
+
+
 def clean_internal_reply_text(text: str) -> str:
     """剥离内部时间、提醒和素材标记，保留普通时间表述与文件正文换行。"""
     cleaned = _INTERNAL_MATERIAL.sub(

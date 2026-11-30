@@ -53,6 +53,15 @@ def test_multi_reply_cleans_internal_at_markers_before_building_delivery_parts()
         parse_multi_reply('["[AT 3616076808]"]', 3)
 
 
+def test_multi_reply_decodes_array_after_qq_time_prefix() -> None:
+    """数组外时间先移除，解码后再清理元素内的标签，不改动 JSON 转义。"""
+    from agent_bot.services.multi_reply import parse_multi_reply
+
+    assert parse_multi_reply(
+        '  [26-11-30 18:45]\n["[26-11-30 18:44] 第一条\\n续行", "第二条"]', 3,
+    ) == ("第一条\n续行", "第二条")
+
+
 def test_multi_reply_removes_internal_material_marker_before_delivery() -> None:
     """模型照抄历史素材占位符时只发送可见正文，不把素材元数据暴露给 QQ。"""
     from agent_bot.services.multi_reply import parse_multi_reply
@@ -118,16 +127,17 @@ def test_disabled_multi_reply_decodes_message_json_only(text, expected):
 
 
 @pytest.mark.parametrize("text", [
-    '{}', '[null]', '[1]', '[true]', '["有效", "   "]', '["一", "二", "三", "四"]',
+    '{}', '[null]', '[1]', '[true]', '["有效", "   "]', '["一", "二", "三", null]',
     '{"消息内容":null}', '{"消息内容":"正文","状态":"成功"}',
-    '["一", "二"]["三", "四"]',
+    '["一", "二"]["三", "[AT 3616076808]"]',
 ])
 def test_valid_json_with_invalid_multi_reply_schema_is_rejected(text):
-    """展开后的消息仍受条数和非空字符串约束，不猜测其他对象字段。"""
+    """所有消息都必须是非空字符串，超限的尾部也不能掩盖非法元素。"""
     from agent_bot.services.multi_reply import parse_multi_reply
 
-    with pytest.raises(ChatAiProtocolError, match="多条回复"):
+    with pytest.raises(ChatAiProtocolError, match="多条回复") as error:
         parse_multi_reply(text, 3)
+    assert error.value.error_code == "CHAT_MULTI_REPLY_INVALID"
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -136,6 +146,7 @@ def test_valid_json_with_invalid_multi_reply_schema_is_rejected(text):
     ('["未完成"', ('["未完成"',)),
     ('```json\n["正文"]\n```', ('```json\n["正文"]\n```',)),
     ("[AT 3616076808] 你好", ("你好",)),
+    ("[26-11-30 18:45] 123", ("123",)),
     (" 第一条\r\n \r\n[AT 3616076808]\n第二条 \n", ("第一条", "第二条")),
     ("看代码\n~~~py\nif ready:\n    call()\n~~~\n好了", (
         "看代码", "~~~py\nif ready:\n    call()\n~~~", "好了",
@@ -149,12 +160,19 @@ def test_non_json_multi_reply_splits_visible_lines(text: str, expected: tuple[st
     assert parse_multi_reply(text, 3) == expected
 
 
-def test_non_json_multi_reply_enforces_message_limit() -> None:
-    """纯文本分段不得绕过消息条数上限。"""
+@pytest.mark.parametrize(("text", "maximum", "expected"), [
+    ('["一", "二", "三", "四"]', 3, ("一", "二", "三\n四")),
+    ('["一", "二"][" 三 ", " 四 "]', 3, ("一", "二", "三\n四")),
+    ('["一", "二\\n三", "四"]', 1, ("一\n二\n三\n四",)),
+    ("一\n二\n```py\n  x = 1\n```\n四", 3, ("一", "二", "```py\n  x = 1\n```\n四")),
+])
+def test_multi_reply_merges_overflow_into_last_message(
+    text: str, maximum: int, expected: tuple[str, ...],
+) -> None:
+    """超限只合并消息边界，不丢弃尾部正文或拆开代码块。"""
     from agent_bot.services.multi_reply import parse_multi_reply
 
-    with pytest.raises(ChatAiProtocolError, match="1 至 3"):
-        parse_multi_reply("一\n二\n三\n四", 3)
+    assert parse_multi_reply(text, maximum) == expected
 
 
 @pytest.mark.parametrize("text", ["", "   ", "[AT 3616076808]"])

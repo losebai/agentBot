@@ -85,6 +85,22 @@
 
 ## 变更记录
 
+### 2026-11-30（QQ 多条回复识别数组外时间前缀）
+
+- 仓库：`agentBot`、`taobot-tenant`；计划调整多条回复解析器、时间标记清理及直接测试。请求 `auto-82e5b6d0582a489a9c736f1a67dbec96` 的数组前带 QQ 时间标记，旧解析将整个数组作为一条纯文本，日志记录一次投递。
+- 影响：多条回复在解析前识别数组外开头的 QQ 来源时间标签，避免合法数组失去消息边界；保留普通纯文本、超限合并、配置和发送规则，不改历史记录。
+- 验证计划：两仓离线核对时间标签前缀、普通纯文本、JSON 边界和主动发言 OneBot 替身投递，运行定向 pytest、Ruff 和差异空白检查。
+- 实际结果：两仓先移除数组外的开头时间标签，再解析 JSON，保留解码后逐条清理标签的规则。替身确认主动发言投递三条，不含时间标签或数组包装。未部署或重放原发言。见 [QQ 多条回复设计](docs/CONVERSATION_CONTEXT_DESIGN.md#qq-多条回复的输出协议)。
+- 验证：两仓设置 `PYTHONPATH=src;tests`，运行 `uv run --no-sync pytest -q --no-cov -x --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_multi_reply.py tests/unit/test_conversation_processor.py tests/unit/test_auto_speak.py -k 'multi_reply or explicit_silence or empty_or_cleaned_reply or time_marker'`，主仓 164 项、租户仓 165 项通过。`uv run --no-sync ruff check src/agent_bot/services/multi_reply.py src/agent_bot/services/reply_text.py tests/unit/test_multi_reply.py tests/unit/test_conversation_processor.py` 和本次文件的 `git diff --check` 均通过。
+
+### 2026-11-30（QQ 多条回复超限合并）
+
+- 仓库：`agentBot`、`taobot-tenant`；计划同步更新 QQ 多条回复解析器、定向测试和现有行为说明。
+- 影响：有效 JSON 或纯文本分段超过配置条数时，保留前面的独立消息，将剩余正文按顺序并入最后一条；空白和无效消息仍报错。关闭多条回复、页面、数据库和发送间隔不变。
+- 验证计划：两仓离线验证 JSON 和纯文本超限、上限为 1、非法消息及 OneBot 替身投递，并检查目标 Ruff 与差异空白。
+- 实际结果：两仓已同步。四段正文在上限为 3 时投递三条，第三条包含原第三、第四段；上限为 1 时全部并为一条。保留沉默和非法消息校验、原有正文长度限制。未部署，未重放原请求。见 [QQ 多条回复设计](docs/CONVERSATION_CONTEXT_DESIGN.md#qq-多条回复的输出协议)。
+- 验证：两仓设置 `PYTHONPATH=src;tests`，运行 `uv run --no-sync pytest -q --no-cov -x --disable-socket --allow-hosts=127.0.0.1,::1 tests/unit/test_multi_reply.py tests/unit/test_conversation_processor.py tests/unit/test_auto_speak.py -k 'multi_reply or explicit_silence or empty_or_cleaned_reply'`，主仓 161 项、租户仓 162 项通过。`uv run --no-sync ruff check src/agent_bot/services/multi_reply.py tests/unit/test_multi_reply.py tests/unit/test_conversation_processor.py` 和本次文件的 `git diff --check` 均通过。
+
 ### 2026-11-29（两仓 `0.7.4` 版本与迁移资源核验）
 
 - 仓库：`agentBot`、`taobot-tenant`；沿用两仓现有 `0.7.4` 分支。

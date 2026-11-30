@@ -42,12 +42,15 @@ class FileEffect(BaseModel):
     record_warning: bool = False
 
 
+MAX_REPLY_EFFECT_CHARS = 32_000
+
+
 class ReplyEffect(BaseModel):
     """模型选定、由会话队列统一投递的一条最终回复。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
     kind: Literal["reply"] = "reply"
-    text: str = Field(min_length=1, max_length=4000)
+    text: str = Field(min_length=1, max_length=MAX_REPLY_EFFECT_CHARS)
     target_user_id: int | None = Field(default=None, gt=0)
 
 

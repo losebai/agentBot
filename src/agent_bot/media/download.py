@@ -10,7 +10,11 @@ from agent_bot.agent.tools.public_http import PublicTransport
 from agent_bot.media.config import MAX_IMAGE_BYTES
 from agent_bot.media.errors import MediaError
 from agent_bot.media.inputs import ImagePreparer
-from agent_bot.multimodal import InvalidImageAttachmentError, validate_qq_image_download_url
+from agent_bot.multimodal import (
+    InvalidImageAttachmentError,
+    declared_image_media_type,
+    validate_qq_image_download_url,
+)
 
 
 class QQImageDownloader:
@@ -36,7 +40,7 @@ class QQImageDownloader:
             raise MediaError("MEDIA_IMAGE_DOWNLOAD_FAILED") from error
 
     async def _fetch(self, url):
-        """每跳重新校验域名，实际接收量和声明长度分别约束。"""
+        """逐跳校验域名、限制大小，并按普通聊天的 MIME 规则完整解码。"""
         current = validate_qq_image_download_url(url)
         async with httpx.AsyncClient(
             transport=self.make_transport(), trust_env=False, follow_redirects=False, timeout=15
@@ -62,6 +66,7 @@ class QQImageDownloader:
                             raise MediaError("MEDIA_TOO_LARGE", status_code=413)
                         data.extend(chunk)
                     return await self.preparer.prepare_async(
-                        bytes(data), response.headers.get("content-type")
+                        bytes(data),
+                        declared_image_media_type(response.headers.get("content-type")),
                     )
         raise MediaError("MEDIA_IMAGE_DOWNLOAD_FAILED")

@@ -158,6 +158,16 @@ def validate_qq_video_url(value: str) -> str:
     return validated
 
 
+def declared_image_media_type(content_type: str | None) -> str | None:
+    """统一解释下载响应的 MIME；通用二进制类型不声明图片格式。"""
+    if content_type is None:
+        return None
+    mime = content_type.partition(";")[0].strip().casefold()
+    if mime in {"", "application/octet-stream", "binary/octet-stream"}:
+        return None
+    return "image/jpeg" if mime == "image/jpg" else mime
+
+
 def _validate_image_content(content: bytes, content_type: str | None) -> str:
     """共享素材大小、签名和 MIME 校验，返回真实 MIME。"""
 
@@ -167,15 +177,7 @@ def _validate_image_content(content: bytes, content_type: str | None) -> str:
     if detected_type is None:
         raise InvalidImageAttachmentError("downloaded content is not a supported image")
 
-    reported_type = (content_type or "").partition(";")[0].strip().casefold()
-    if reported_type == "image/jpg":
-        reported_type = "image/jpeg"
-    if reported_type not in {
-        "",
-        "application/octet-stream",
-        "binary/octet-stream",
-        detected_type,
-    }:
+    if declared_image_media_type(content_type) not in {None, detected_type}:
         raise InvalidImageAttachmentError("downloaded image content type is invalid")
 
     return detected_type

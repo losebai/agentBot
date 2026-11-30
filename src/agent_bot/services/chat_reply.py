@@ -1,4 +1,4 @@
-"""工具登记的请求级提醒目标与意图。"""
+"""工具登记的请求级提醒目标与正文。"""
 
 import asyncio
 import hashlib
@@ -11,7 +11,7 @@ from agent_bot.services.tool_operations import (
 
 
 class ChatReplyCollector:
-    """保存提醒元数据；实际回复文字由 Agent 最终正文提供。"""
+    """保存本轮提醒目标与正文，实际发送仍由会话队列负责。"""
 
     def __init__(self) -> None:
         """限制同一请求只登记一个提醒目标和意图。"""

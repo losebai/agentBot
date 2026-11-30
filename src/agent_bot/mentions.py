@@ -292,7 +292,22 @@ def resolve_tool_mention(
     *,
     bot_user_id: int | str,
 ) -> MentionCommand:
-    """Resolve an MCP mention target strictly against the current group membership."""
+    """校验命令正文并解析当前群成员，保留命令提醒原有的短文本约束。"""
+
+    try:
+        normalized_text = _normalize_text(text)
+    except InvalidMentionCommandError as exc:
+        raise InvalidMentionDirectiveError("invalid tool mention text") from exc
+    return MentionCommand(
+        target_user_id=resolve_mention_target(target, members, bot_user_id=bot_user_id),
+        text=normalized_text,
+    )
+
+
+def resolve_mention_target(
+    target: str, members: object, *, bot_user_id: int | str,
+) -> int:
+    """在当前群成员中唯一解析目标；排除机器人，不从正文推断身份。"""
 
     normalized_target = unicodedata.normalize("NFKC", target).strip()
     if (
@@ -301,11 +316,6 @@ def resolve_tool_mention(
         or any(unicodedata.category(character).startswith("C") for character in normalized_target)
     ):
         raise InvalidMentionDirectiveError("invalid tool mention target")
-    try:
-        normalized_text = _normalize_text(text)
-    except InvalidMentionCommandError as exc:
-        raise InvalidMentionDirectiveError("invalid tool mention text") from exc
-
     if _QQ_ID_PATTERN.fullmatch(normalized_target):
         target_user_id = int(normalized_target)
         if target_user_id == int(bot_user_id):
@@ -321,7 +331,7 @@ def resolve_tool_mention(
         )
         if not is_member:
             raise MentionTargetNotFoundError("group member was not found")
-        return MentionCommand(target_user_id=target_user_id, text=normalized_text)
+        return target_user_id
 
     if not isinstance(members, Sequence) or isinstance(members, (str, bytes, bytearray)):
         raise InvalidGroupMemberDataError("group member list is invalid")
@@ -346,7 +356,7 @@ def resolve_tool_mention(
         raise MentionTargetNotFoundError("group member was not found")
     if len(target_ids) != 1:
         raise AmbiguousMentionTargetError("group member name is ambiguous")
-    return MentionCommand(target_user_id=target_ids.pop(), text=normalized_text)
+    return target_ids.pop()
 
 
 def _normalize_member_name(value: object) -> str | None:

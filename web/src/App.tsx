@@ -230,7 +230,7 @@ export function App() {
           {/* 单实例只编辑平台配置，常用字段和完整字段共用同一份草稿。 */}
           <section hidden={page !== 'settings'}>{visited.includes('settings') && <Settings token={token} complete
             onPlugins={() => navigate('plugin-center')}
-            description="修改机器人通用配置，切换分类保留草稿。插件配置请前往各自的插件页面。" />}</section>
+            description="正在编辑平台默认设置。插件配置请前往各自的插件页面。" />}</section>
           <section hidden={page !== 'plugin-center'}>
             {visited.includes('plugin-center') && <Plugins token={token}
               onConfigure={id => { if (hasPluginConfiguration(id)) navigate(`plugin-${id}`); }} />}

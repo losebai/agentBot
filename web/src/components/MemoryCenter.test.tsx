@@ -5,8 +5,8 @@ import type { MemoryEntry } from '../knowledge-types';
 import { chooseSelect } from '../test-select';
 import { MemoryCenter } from './MemoryCenter';
 
-/** 概况保留统计，展开后只读记忆归档并沿用真实流程详情。 */
-it('在基础概况汇总召回指标、记忆决策与日志', async () => {
+/** 概况展示真实数字；日志独立加载并沿用归档筛选和详情。 */
+it('在基础概况显示漏斗数据，并在独立页签加载记忆决策与日志', async () => {
   const queries: URL[] = [];
   const log = {id: 12, source: 'python:agent_bot_memory_log', type: 'unknown',
     session_Id: 'qq-session', status: 'completed', duration: null,
@@ -20,7 +20,9 @@ it('在基础概况汇总召回指标、记忆决策与日志', async () => {
     if (request.pathname.endsWith('/status')) return Response.json({memory_statistics: {
       memory_count: 12, recall_count: 4, recall_hit_count: 1, recall_rate: 0.25,
     }});
-    if (request.pathname.endsWith('/topics')) return Response.json({total: 2, items: []});
+    if (request.pathname.endsWith('/memory-buffer/statistics')) return Response.json({
+      topic_count: 9, eligible_topic_count: 2, realtime_count: 3,
+    });
     queries.push(request);
     if (request.pathname.endsWith('/records/12')) return Response.json(log);
     expect(request.searchParams.get('category')).toBe('memory');
@@ -31,10 +33,17 @@ it('在基础概况汇总召回指标、记忆决策与日志', async () => {
   render(<ConfigProvider theme={{token: {motion: false}}}><MemoryCenter token="offline" /></ConfigProvider>);
   const overview = within(screen.getByRole('tabpanel', {name: '基础概况'}));
   expect(await overview.findByText('25.0%')).toBeVisible();
-  expect(overview.getByRole('region', {name: '记忆漏斗概要'})).toBeVisible();
-  const logs = within(overview.getByRole('region', {name: '记忆决策与日志'}));
+  expect(overview.getByText('未命中 3 次')).toBeVisible();
+  expect(screen.queryByRole('heading', {name: '记忆中心'})).not.toBeInTheDocument();
+  const funnel = within(overview.getByRole('region', {name: '记忆漏斗概要'}));
+  for (const value of ['9', '7', '2', '3']) expect(funnel.getByText(value)).toBeVisible();
+  expect(screen.queryByText(/送审不等于收录/)).not.toBeInTheDocument();
+  fireEvent.focus(funnel.getByRole('button', {name: '记忆漏斗规则'}));
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('送审不等于收录');
   expect(queries).toHaveLength(0);
-  fireEvent.click(logs.getByRole('button', {name: '展开日志'}));
+  fireEvent.click(screen.getByRole('tab', {name: '记忆决策与日志'}));
+  const logs = within(screen.getByRole('tabpanel', {name: '记忆决策与日志'}));
+  expect(screen.queryByRole('region', {name: '记忆漏斗概要'})).not.toBeInTheDocument();
   expect(await logs.findByRole('cell', {name: '记忆归纳决策'})).toBeVisible();
   expect(logs.getByRole('cell', {name: '会话摘要生成'})).toBeVisible();
   await chooseSelect(logs.getByRole('combobox', {name: '来源'}), 'QQ 记忆漏斗日志');
@@ -54,7 +63,9 @@ it('在记忆中心按需加载知识学习记录', async () => {
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path.endsWith('/status')) return Response.json({memory_statistics_error: 'MEMORY_UNAVAILABLE'});
-    if (path.endsWith('/topics?page=1&limit=1')) return Response.json({items: [], total: 0});
+    if (path.endsWith('/memory-buffer/statistics')) return Response.json({
+      topic_count: 0, eligible_topic_count: 0, realtime_count: 0,
+    });
     expect(path).toBe('/api/v1/evolution/learning?page=1&limit=10');
     return Response.json({enabled: true, paused: false, total: 1, summary: {accepted: 1}, items: [{
       id: 5, source: 'offline', type: 'ordinary', call_status: 'completed', create_time: null,
@@ -87,14 +98,13 @@ it('在长期记忆栏目同时提供管理入口、来源证据和版本历史'
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     expect(init?.method).toBe('GET');
-    const {pathname, search} = new URL(String(input), 'http://offline');
+    const {pathname} = new URL(String(input), 'http://offline');
     if (pathname.endsWith('/status')) return Response.json({memory_statistics: {
       memory_count: 12, recall_count: 8, recall_hit_count: 3, recall_rate: 0.375,
     }});
-    if (pathname.endsWith('/topics')) {
-      expect(search).toBe('?page=1&limit=1');
-      return Response.json({items: [], total: 26, next_cursor: null});
-    }
+    if (pathname.endsWith('/memory-buffer/statistics')) return Response.json({
+      topic_count: 26, eligible_topic_count: 6, realtime_count: 10,
+    });
     if (pathname.endsWith('/memory-tags') || pathname.endsWith('/memory-scopes')) {
       return Response.json([]);
     }
@@ -112,13 +122,12 @@ it('在长期记忆栏目同时提供管理入口、来源证据和版本历史'
   render(<ConfigProvider theme={{ token: { motion: false } }}>
     <MemoryCenter token="offline" />
   </ConfigProvider>);
-  expect(screen.getByRole('heading', {name: '记忆中心'})).toBeVisible();
   const tablist = within(screen.getByRole('tablist', {name: '记忆中心栏目'}));
-  expect(tablist.getAllByRole('tab', {name: 'QQ 临时话题'})).toHaveLength(1);
+  expect(tablist.getAllByRole('tab', {name: 'QQ 临时记忆'})).toHaveLength(1);
   const overviewTab = tablist.getByRole('tab', {name: '基础概况', selected: true});
   const overview = within(screen.getByRole('tabpanel', {name: '基础概况'}));
   expect(await overview.findByText('37.5%')).toBeVisible();
-  for (const value of ['12', '26', '8', '命中 3 次']) expect(overview.getByText(value)).toBeVisible();
+  for (const value of ['12', '26', '8', '3', '未命中 5 次']) expect(overview.getByText(value)).toBeVisible();
   fireEvent.keyDown(overviewTab, {key: 'ArrowRight'});
   expect(tablist.getByRole('tab', {name: '长期记忆', selected: true})).toHaveFocus();
   const memories = within(screen.getByRole('tabpanel', {name: '长期记忆'}));
@@ -143,12 +152,13 @@ it('分别显示临时话题晋级资格、原始消息和实际知识条目', a
   const archived = {...base, id: 2, title: '归档话题'};
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     expect(init?.method).toBe('GET');
-    const {pathname, searchParams} = new URL(String(input), 'http://offline');
+    const {pathname} = new URL(String(input), 'http://offline');
     if (pathname.endsWith('/status')) return Response.json({memory_statistics: null,
       memory_statistics_error: 'MEMORY_UNAVAILABLE'});
-    if (pathname.endsWith('/topics')) return searchParams.get('limit') === '1'
-      ? Response.json({items: [waiting], total: 2, next_cursor: null})
-      : Response.json({items: [waiting, archived], total: 2, next_cursor: null});
+    if (pathname.endsWith('/memory-buffer/statistics')) return Response.json({
+      topic_count: 5, eligible_topic_count: 2, realtime_count: 1,
+    });
+    if (pathname.endsWith('/topics')) return Response.json({items: [waiting, archived], total: 2, next_cursor: null});
     if (pathname.endsWith('/topics/1')) return Response.json({topic: waiting, messages: [], message_total: 0,
       memory_ids: [], knowledge_id: null, knowledge_status: 'pending'});
     if (pathname.endsWith('/topics/2')) return Response.json({topic: archived, messages: [
@@ -160,13 +170,12 @@ it('分别显示临时话题晋级资格、原始消息和实际知识条目', a
   render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryCenter token="offline" /></ConfigProvider>);
   const overview = within(screen.getByRole('tabpanel', {name: '基础概况'}));
   const funnel = overview.getByRole('region', {name: '记忆漏斗概要'});
-  expect(funnel).toHaveTextContent('不读取话题内的历史原话');
-  expect(funnel).toHaveTextContent('送审不等于收录');
   expect(await overview.findByText('记忆统计不可用（MEMORY_UNAVAILABLE）。')).toBeVisible();
   expect(funnel).toBeVisible();
-  expect(overview.getByText('2')).toBeVisible();
+  expect(within(funnel).getByText('5')).toBeVisible();
   expect(overview.queryByText('0')).toBeNull();
-  fireEvent.click(screen.getByRole('tab', {name: 'QQ 临时话题'}));
+  fireEvent.click(screen.getByRole('tab', {name: 'QQ 临时记忆'}));
+  expect(await screen.findByText(/新增长期记忆有效 7 天/)).toBeVisible();
   fireEvent.click(await screen.findByRole('button', {name: '查看话题 待审核话题'}));
   let dialog = within(await screen.findByRole('dialog', {name: '话题详情 #1'}));
   await waitFor(() => expect(dialog.getByText('知识库：等待审核')).toBeVisible());

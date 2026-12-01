@@ -1,9 +1,10 @@
-import { Alert, Button, Card, Tag, Timeline } from 'antd';
+import { QuestionCircleOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Descriptions, Tag, Timeline, Tooltip } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { errorMessage } from '../api';
 import type { CatalogPage } from '../ai-types';
 import { KnowledgeApi } from '../knowledge-api';
-import type { BufferTopic, BufferTopicDetail, KnowledgeEntry } from '../knowledge-types';
+import type { BufferStatistics, BufferTopic, BufferTopicDetail, KnowledgeEntry } from '../knowledge-types';
 import { CallRecords } from '../pages/CallRecords';
 import type { MemoryStatistics } from '../types';
 import { DetailDialog } from './DetailDialog';
@@ -22,7 +23,8 @@ function utcTime(value: string) { return `${value.replace('T', ' ')} UTC`; }
 const memoryTabs = [
   {id: 'overview', label: '基础概况'},
   {id: 'memory', label: '长期记忆'},
-  {id: 'topic', label: 'QQ 临时话题'},
+  {id: 'topic', label: 'QQ 临时记忆'},
+  {id: 'logs', label: '记忆决策与日志'},
   {id: 'knowledge', label: '知识条目'},
   {id: 'learning', label: '知识学习记录'},
   {id: 'material', label: '素材库'},
@@ -32,8 +34,6 @@ const memoryTabs = [
 export function MemoryCenter({token}: {token: string}) {
   const [tab, setTab] = useState<(typeof memoryTabs)[number]['id']>('overview');
   return <div className="page-content">
-    <div className="page-heading"><div><p className="eyebrow">MEMORY</p><h1>记忆中心</h1>
-      <p>查看记忆概要、召回指标、决策与日志，管理长期记忆和知识条目，追溯 QQ 临时话题。</p></div></div>
     <div className="mode-tabs memory-center-tabs" role="tablist" aria-label="记忆中心栏目" onKeyDown={event => {
       // 栏目组只占一个 Tab 焦点，方向键在栏目之间移动并切换内容。
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -48,9 +48,10 @@ export function MemoryCenter({token}: {token: string}) {
         onClick={() => setTab(id)}>{label}</button>)}
     </div>
     <div role="tabpanel" id="memory-center-panel" aria-labelledby={`memory-tab-${tab}`}>
-      {tab === 'overview' && <><MemoryOverview token={token} /><MemoryFunnelSummary /><MemoryDecisionLog token={token} /></>}
+      {tab === 'overview' && <MemoryOverview token={token} />}
       {tab === 'memory' && <TaggedMemories token={token} />}
       {tab === 'topic' && <BufferTopics token={token} />}
+      {tab === 'logs' && <CallRecords token={token} category="memory" />}
       {tab === 'knowledge' && <KnowledgeEntries token={token} />}
       {tab === 'learning' && <EvolutionLearning token={token} />}
       {tab === 'material' && <MaterialLibrary token={token} />}
@@ -58,37 +59,34 @@ export function MemoryCenter({token}: {token: string}) {
   </div>;
 }
 
-/** 展开后才查询归档；离开概况或折叠时取消读取并卸载详情。 */
-function MemoryDecisionLog({token}: {token: string}) {
-  const [expanded, setExpanded] = useState(false);
-  return <section aria-labelledby="memory-decision-log">
-    <Card size="small" title={<span id="memory-decision-log">记忆决策与日志</span>}
-      extra={<Button aria-expanded={expanded} aria-controls="memory-decision-records"
-        onClick={() => setExpanded(!expanded)}>{expanded ? '收起日志' : '展开日志'}</Button>}>
-      <p>统一查看漏斗处理、记忆归纳与写入、会话摘要生成、人物档案归纳及知识审核。审核结果以回执详情为准。</p>
-      <div id="memory-decision-records">{expanded && <CallRecords token={token} category="memory" />}</div>
-    </Card>
-  </section>;
-}
-
-/** 静态说明不依赖实时统计，也不表示当前已启用漏斗。 */
-function MemoryFunnelSummary() {
+/** 正文只展示真实存量；规则通过问号悬浮或键盘聚焦查看。 */
+function MemoryFunnelSummary({buffer}: {buffer?: BufferStatistics}) {
+  const rules = <ol>
+    <li>
+      <strong>划分话题：</strong>启用后，自动决策模型逐条参考真人原话和同一范围内最新创建的最多 30 个有效话题标题，
+      不读取话题内的历史原话。群聊中不同发言者的话题分开。
+    </li>
+    <li>
+      <strong>短期缓冲：</strong>同一件事追加到已有话题；有明确主题但没匹配则新建。
+      实时信息单独保留 2 小时；无关或缺少上下文的内容不保存。话题 24 小时未更新到期，最长保留 72 小时。
+    </li>
+    <li>
+      <strong>审核归档：</strong>达标只是取得资格。个人记忆审核通过后直接转入长期记忆，新条目有效 7 天。
+      符合条件的群聊话题可送审为共享知识；送审不等于收录。
+    </li>
+  </ol>;
   return <section aria-labelledby="memory-funnel-summary">
-    <Card size="small" title={<span id="memory-funnel-summary">记忆漏斗概要</span>}>
-      <ol>
-        <li>
-          <strong>划分话题：</strong>启用后，自动决策模型逐条参考真人原话和同一范围内最新创建的最多 30 个有效话题标题，
-          不读取话题内的历史原话。群聊中不同发言者的话题分开。
-        </li>
-        <li>
-          <strong>短期缓冲：</strong>同一件事追加到已有话题；有明确主题但没匹配则新建。
-          实时信息单独保留 2 小时；无关或缺少上下文的内容不保存。话题 24 小时未更新到期，最长保留 72 小时。
-        </li>
-        <li>
-          <strong>审核归档：</strong>达标只是取得资格。符合准入的内容才写入本人的长期记忆，
-          符合条件的群聊话题可送审为共享知识；送审不等于收录。
-        </li>
-      </ol>
+    <Card size="small" title={<span id="memory-funnel-summary">记忆漏斗概要</span>}
+      extra={<Tooltip title={rules} trigger={['hover', 'focus']}>
+        <Button type="text" icon={<QuestionCircleOutlined />} aria-label="记忆漏斗规则" />
+      </Tooltip>}>
+      <Descriptions size="small" layout="vertical" column={{xs: 1, sm: 2, lg: 4}} items={[
+        {key: 'topics', label: '有效话题', children: buffer?.topic_count.toLocaleString('zh-CN') ?? '—'},
+        {key: 'pending', label: '未达标话题', children: buffer
+          ? (buffer.topic_count - buffer.eligible_topic_count).toLocaleString('zh-CN') : '—'},
+        {key: 'eligible', label: '已达标话题（不等于已归档）', children: buffer?.eligible_topic_count.toLocaleString('zh-CN') ?? '—'},
+        {key: 'realtime', label: '有效实时内容', children: buffer?.realtime_count.toLocaleString('zh-CN') ?? '—'},
+      ]} />
     </Card>
   </section>;
 }
@@ -97,44 +95,45 @@ function MemoryFunnelSummary() {
 function MemoryOverview({token}: {token: string}) {
   const api = useMemo(() => new KnowledgeApi(token), [token]);
   const [result, setResult] = useState<{
-    memory?: MemoryStatistics; topics?: number; memoryError?: string; topicError?: string;
+    memory?: MemoryStatistics; buffer?: BufferStatistics; memoryError?: string; bufferError?: string;
   }>();
   useEffect(() => {
     const controller = new AbortController();
     setResult(undefined);
-    void Promise.allSettled([api.status(controller.signal), api.bufferTopics(1, 1, controller.signal)])
-      .then(([status, topics]) => {
+    void Promise.allSettled([api.status(controller.signal), api.bufferStatistics(controller.signal)])
+      .then(([status, buffer]) => {
         if (controller.signal.aborted) return;
         const memory = status.status === 'fulfilled' ? status.value.memory_statistics : undefined;
         setResult({
           memory: memory ?? undefined,
-          topics: topics.status === 'fulfilled' ? topics.value.total : undefined,
+          buffer: buffer.status === 'fulfilled' ? buffer.value : undefined,
           memoryError: status.status === 'rejected' ? `记忆统计读取失败：${errorMessage(status.reason)}`
             : status.value.memory_statistics_error ? `记忆统计不可用（${status.value.memory_statistics_error}）。`
             : !memory ? '状态接口未返回记忆统计。' : undefined,
-          topicError: topics.status === 'rejected' ? `临时话题统计读取失败：${errorMessage(topics.reason)}` : undefined,
+          bufferError: buffer.status === 'rejected' ? `记忆漏斗统计读取失败：${errorMessage(buffer.reason)}` : undefined,
         });
       });
     return () => controller.abort();
   }, [api]);
 
-  if (!result) return <p role="status">正在读取记忆概况…</p>;
-  const {memory, topics, memoryError, topicError} = result;
+  const memory = result?.memory;
   return <>
-    {memoryError && <Alert type="error" showIcon message={memoryError} className="notice" />}
-    {topicError && <Alert type="error" showIcon message={topicError} className="notice" />}
+    {!result && <p role="status">正在读取记忆概况…</p>}
+    {result?.memoryError && <Alert type="error" showIcon message={result.memoryError} className="notice" />}
     <div className="metrics-grid" aria-label="记忆指标">
       <div className="metric"><span>有效长期记忆</span><strong>{memory?.memory_count.toLocaleString('zh-CN') ?? '—'}</strong>
         <p>当前有效的标签记忆条数</p></div>
-      <div className="metric"><span>有效 QQ 临时话题</span><strong>{topics?.toLocaleString('zh-CN') ?? '—'}</strong>
-        <p>当前尚未到期的话题数</p></div>
       <div className="metric"><span>今日召回次数</span><strong>{memory?.recall_count.toLocaleString('zh-CN') ?? '—'}</strong>
         <p>北京时间今日已完成的长期标签记忆召回</p></div>
+      <div className="metric"><span>今日召回命中次数</span><strong>{memory?.recall_hit_count.toLocaleString('zh-CN') ?? '—'}</strong>
+        <p>{memory ? `未命中 ${(memory.recall_count - memory.recall_hit_count).toLocaleString('zh-CN')} 次` : '无可用统计'}</p></div>
       <div className="metric"><span>今日召回命中率</span>
         <strong>{memory?.recall_rate == null ? '—' : `${(memory.recall_rate * 100).toFixed(1)}%`}</strong>
-        <p>{!memory ? '统计不可用' : memory.recall_rate == null ? '今日暂无召回记录'
-          : `命中 ${memory.recall_hit_count.toLocaleString('zh-CN')} 次`}</p></div>
+        <p>{!memory ? '无可用统计' : memory.recall_rate == null ? '今日暂无召回记录'
+          : '至少命中一条记忆的次数 ÷ 已完成召回次数'}</p></div>
     </div>
+    {result?.bufferError && <Alert type="error" showIcon message={result.bufferError} className="notice" />}
+    <MemoryFunnelSummary buffer={result?.buffer} />
   </>;
 }
 
@@ -158,8 +157,8 @@ function BufferTopics({token}: {token: string}) {
     return () => controller.abort();
   }, [api, page, size]);
 
-  return <section aria-label="有效的 QQ 临时话题">
-    <p>仅显示未到期的话题。达标后仍需通过对应规则审核，浏览不会续期。</p>
+  return <section aria-label="有效的 QQ 临时记忆">
+    <p>仅显示未到期、尚未转入长期记忆的话题。晋级审核通过后，新增长期记忆有效 7 天。</p>
     {error && <Alert type="error" showIcon message={error} />}
     {loading ? <p role="status">正在读取话题…</p> : result && <>
       <div className="panel table-wrap"><table className="data-table">
@@ -169,7 +168,7 @@ function BufferTopics({token}: {token: string}) {
           <td>{utcTime(topic.created_at)}</td><td>{utcTime(topic.expires_at)}</td>
           <td><Button aria-label={`查看话题 ${topic.title}`} onClick={() => setId(topic.id)}>查看</Button></td>
         </tr>)}</tbody>
-      </table>{!result.items.length && <p className="empty-list">暂无有效的 QQ 临时话题。</p>}</div>
+      </table>{!result.items.length && <p className="empty-list">暂无有效的 QQ 临时记忆。</p>}</div>
       <RecordPagination current={page} pageSize={size} total={result.total} loading={loading}
         hasNext={page * size < result.total} onChange={(number, limit) => { setPage(number); setSize(limit); }} />
     </>}

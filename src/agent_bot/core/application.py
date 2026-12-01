@@ -18,6 +18,7 @@ from agent_bot.jobs.runner import AiJobRunner
 from agent_bot.knowledge.store import KnowledgeStore
 from agent_bot.media.config import MediaConfig
 from agent_bot.media.resources import MediaResources
+from agent_bot.memory.cron import next_cron_minute
 from agent_bot.runtime_fields import RESTART_REQUIRED_FIELDS
 from agent_bot.runtime_reload import SettingsReloader
 from agent_bot.settings import (
@@ -154,6 +155,7 @@ class ApplicationRuntime:
         self._stop_task: asyncio.Task[None] | None = None
         self._refresh_task = None
         self._job_task = None
+        self._person_profile_task: asyncio.Task[None] | None = None
         self._autonomy_task: asyncio.Task[None] | None = None
         # 桌面壳拥有独立智能体进程时禁用本进程循环；普通命令行部署保留内置调度。
         self.autonomy_enabled = True
@@ -296,12 +298,24 @@ class ApplicationRuntime:
         self._job_task = start_background_task(
             self._job_task, self.job_runner.run, name="agentbot-python-jobs"
         )
+        self._person_profile_task = start_background_task(
+            self._person_profile_task, self._run_person_profile_schedule,
+            name="agentbot-person-profile-cron",
+        )
         from agent_bot.autonomy.worker import serve as serve_autonomy
 
         if self.autonomy_enabled:
             self._autonomy_task = start_background_task(
                 self._autonomy_task, serve_autonomy, name="agentbot-autonomy-loop"
             )
+
+    async def _run_person_profile_schedule(self) -> None:
+        """每分钟借用当前配置和模型，热更新或停机不会释放在途客户端。"""
+        while True:
+            now = await next_cron_minute()
+            async with self.lease():
+                evolution = self.state.ai_client.agent_service.evolution
+                await evolution.run_scheduled_person_profile(now)
 
     async def refresh_once(self) -> bool:
         """管理与离线测试可显式触发同一刷新编排。"""
@@ -363,9 +377,9 @@ class ApplicationRuntime:
     async def stop_producers(self) -> None:
         """取消刷新与推理生产者，等待它们释放在途租约。"""
         tasks = [task for task in (
-            self._refresh_task, self._job_task, self._autonomy_task
+            self._refresh_task, self._job_task, self._autonomy_task, self._person_profile_task
         ) if task is not None]
-        self._refresh_task = self._job_task = self._autonomy_task = None
+        self._refresh_task = self._job_task = self._autonomy_task = self._person_profile_task = None
         for task in tasks:
             task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)

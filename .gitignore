@@ -45,6 +45,7 @@ docs/**
 !/docs/HABIT_EVOLUTION_PAUSE.md
 !/docs/ADMIN_LOGIN_SESSION.md
 !/docs/CALL_RECORD_SOURCE_DESIGN.md
+!/docs/SELF_EVOLUTION_DESIGN.md
 # 日期命名的 SQL 和 Markdown 只在本地保留；发布使用不带日期的资源路径。
 [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.sql
 [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md

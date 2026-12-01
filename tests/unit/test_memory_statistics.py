@@ -1,11 +1,12 @@
 """用隔离数据库核验记忆总量、召回计数和 UTC 区间边界。"""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from test_tagged_memory import memory_store as memory_store
 
 from agent_bot.memory.policy import utc_now
-from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity
+from agent_bot.services.tagged_memory import MemoryArguments, MemoryIdentity, MemorySession
 
 
 def test_memory_statistics_count_current_active_facts_and_completed_recalls(memory_store):
@@ -45,6 +46,27 @@ def test_memory_statistics_count_current_active_facts_and_completed_recalls(memo
     assert stats.recall_count == 3
     assert stats.recall_hit_count == 1
     assert stats.recall_rate == 1 / 3
+
+
+async def test_memory_statistics_include_completed_recalls_without_parent_request(memory_store):
+    """独立召回未命中时仍计入分母，不让带父请求的命中单独形成 100%。"""
+    identity = MemoryIdentity(bot_id="bot", user_id="user", session_id="s", request_id="req")
+    memory_store.execute(identity, MemoryArguments(
+        action="save", key="gateway", content="gateway", tags=["网关"],
+    ))
+    hit = await MemorySession(memory_store, identity).execute(
+        MemoryArguments(action="recall", tags=["网关"]),
+    )
+    assert len(hit.records) == 1
+    standalone = MemorySession(memory_store, replace(identity, request_id=None))
+    for filters in ({"tags": ["未命中"]}, {"query": "orchid"}):
+        miss = await standalone.execute(MemoryArguments(action="recall", **filters))
+        assert miss.status == "recalled" and not miss.records
+    now = utc_now()
+    stats = memory_store.admin_statistics(
+        start_time=now - timedelta(days=1), end_time=now + timedelta(days=1),
+    )
+    assert (stats.recall_count, stats.recall_hit_count, stats.recall_rate) == (3, 1, 1 / 3)
 
 
 def test_memory_statistics_half_open_range_and_legacy_receipts(memory_store):

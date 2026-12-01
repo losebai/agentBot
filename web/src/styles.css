@@ -202,9 +202,6 @@ h1 { font-size: 26px; line-height: 1.4; letter-spacing: -.4px; margin: 0 0 7px; 
 .memory-call-flow summary { cursor: pointer; }
 .call-records .page-heading { flex-wrap: wrap; gap: 16px; }
 .call-records .data-table { min-width: 1000px; }
-/* 附件入口与诊断折叠项分开，避免按钮紧贴上一行内容。 */
-.call-record-attachments { margin: 20px 0 4px; padding-top: 16px; border-top: 1px solid var(--border); }
-.call-record-attachments .ant-btn { min-height: 38px; padding-inline: 18px; }
 .catalog-form { max-width: 760px; padding: 22px; display: flex; flex-direction: column; gap: 12px; }
 .catalog-form h2 { font-size: 17px; margin: 0 0 10px; }
 .catalog-form p { color: var(--text-secondary); font-size: 13px; line-height: 1.8; margin: 0 0 8px; }
@@ -298,7 +295,7 @@ h1 { font-size: 26px; line-height: 1.4; letter-spacing: -.4px; margin: 0 0 7px; 
 .agent-steps { padding: 16px; background: #f8fafd; border: 1px solid var(--border); font-size: 13px; color: var(--text-secondary); }
 .agent-steps li, .agent-step-list li { padding: 8px 0; overflow-wrap: anywhere; }
 /* 轮次和事件共用紧凑轨迹行，长正文只在节点展开时占用空间。 */
-.agent-trace, .agent-trace-lane { list-style: none; margin: 0; padding-left: 18px; }
+.agent-trace, .agent-trace-lane { list-style: decimal; margin: 0; padding-left: 32px; }
 .agent-trace { padding-right: 6px; background: var(--trace-surface); color: var(--trace-text); }
 .agent-trace-root { border: 1px solid var(--trace-border); border-radius: 6px; overflow: hidden; background: var(--trace-surface); color: var(--trace-text); }
 .agent-trace-root-summary { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 10px; cursor: pointer; list-style: none; }
@@ -308,13 +305,12 @@ h1 { font-size: 26px; line-height: 1.4; letter-spacing: -.4px; margin: 0 0 7px; 
 .agent-trace-root-summary:hover { background: var(--trace-fill); }
 .agent-trace-root-summary:focus-visible { outline: 2px solid var(--trace-primary); outline-offset: -2px; }
 .agent-trace-lane { margin-left: 10px; }
-.agent-trace-node, .agent-trace-round { position: relative; border-left: 1px solid var(--trace-border); padding-left: 9px; --trace-color: var(--trace-secondary); --trace-tint: var(--trace-fill); }
+.agent-trace-node, .agent-trace-round { border-left: 1px solid var(--trace-border); padding-left: 9px; --trace-color: var(--trace-secondary); --trace-tint: var(--trace-fill); }
 .agent-trace-round { --trace-color: var(--trace-primary); }
 .agent-trace-node-user { --trace-color: var(--trace-user); --trace-tint: var(--trace-user-bg); }
 .agent-trace-node-assistant { --trace-color: var(--trace-assistant); --trace-tint: var(--trace-assistant-bg); }
 .agent-trace-node-model { --trace-color: var(--trace-model); --trace-tint: var(--trace-model-bg); }
 .agent-trace-node-tool { --trace-color: var(--trace-tool); --trace-tint: var(--trace-tool-bg); }
-.agent-trace-node::before, .agent-trace-round::before { position: absolute; top: 15px; left: -4px; width: 7px; height: 7px; border-radius: 50%; background: var(--trace-color); content: ''; }
 .agent-trace-row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px; border-bottom: 1px solid var(--trace-border); list-style: none; }
 summary.agent-trace-row { cursor: pointer; }
 .agent-trace-row::-webkit-details-marker { display: none; }

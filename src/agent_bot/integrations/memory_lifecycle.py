@@ -185,7 +185,7 @@ class MemoryLifecycleMixin:
         identity: MemoryIdentity | None,
         records: list[MemoryRecord] | tuple[MemoryRecord, ...],
     ) -> None:
-        """成功召回与单条使用次数同事务累计，不依赖回复正文或投递。"""
+        """已完成的召回与单条使用次数同事务累计，不要求绑定父请求。"""
         # 每次实际召回分别计数，同一批结果的重复版本只计一次；失败由事务回滚。
         for id, revision in {(record.id, record.revision) for record in records}:
             cursor.execute(
@@ -193,16 +193,16 @@ class MemoryLifecycleMixin:
                 "WHERE id=%s AND revision=%s",
                 (utc_now(), id, revision),
             )
-        if not identity or not identity.request_id:
+        if identity is None:
             return
-        # 空命中也计入分母；一次返回多条事实仍只生成一个调用计数。
+        # 独立召回以本次回执标识自身；空命中也计入分母。
         operation = f"recall-attempt-{uuid.uuid4().hex}"
         cursor.execute(
             "INSERT INTO chat_memory_operation "
             "(scope_id,request_id,operation_id,arguments_digest,"
             "operation_kind,result_json,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s)",
             (
-                identity.owner("session", self._secret), identity.request_id,
+                identity.owner("session", self._secret), identity.request_id or operation,
                 operation, fingerprint(operation), "recall_attempt",
                 _json({"hit_count": len(records)}), utc_now(),
             ),

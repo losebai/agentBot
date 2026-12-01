@@ -1,12 +1,10 @@
 import { ChoiceSelect } from '../components/ChoiceSelect';
 import { Alert, Button, Spin, Tag } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { AgentApi } from '../agent-api';
 import { errorMessage } from '../api';
 import { CallRecordsApi } from '../call-records-api';
 import type { CallCategory, CallDetail, CallFilters, CallSummary } from '../call-records-api';
 import type { Page, TokenUsage } from '../ai-types';
-import { AgentRunDetail } from '../components/AgentRunDetail';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { DetailDialog } from '../components/DetailDialog';
 import { AgentToolSteps } from '../components/AgentToolSteps';
@@ -143,7 +141,7 @@ function failureCode(data: unknown): string | undefined {
   return typeof value.error_code === 'string' ? value.error_code : failureCode(value.original_data);
 }
 
-/** 只展示已脱敏的归档消息和调用结果，不推断未保存的模型步骤。 */
+/** 结果在前，后接倒序的脱敏归档消息；列表编号随顺序递减。 */
 function SystemCallTrace({record}: {record: CallDetail}) {
   const [open, setOpen] = useState(false);
   const host = record.source === memoryLogSource;
@@ -152,7 +150,10 @@ function SystemCallTrace({record}: {record: CallDetail}) {
   const error = failureCode(record.data);
   return <details className="record-json" open={open}>
     <summary onClick={event => { event.preventDefault(); setOpen(value => !value); }}>执行轨迹</summary>
-    {open && <ol>
+    {open && <ol reversed>
+      <li>{host ? '记忆漏斗处理' : '调用结果'}：{statuses[record.status] ?? record.status}
+        {record.duration != null && ` · ${record.duration} ms`}{error && ` · ${error}`}
+      </li>
       {!host && (Array.isArray(messages) && messages.length ? messages.map((message, index) => {
         const {role, content} = message;
         if (index === messages.length - 1 && role === 'user' && content === record.content) return null;
@@ -160,10 +161,7 @@ function SystemCallTrace({record}: {record: CallDetail}) {
           <summary>{roles[role] ?? '请求消息'}</summary>
           <pre>{typeof content === 'string' && content ? content : '未保存正文'}</pre>
         </details></li>;
-      }) : <li>未保存请求消息。</li>)}
-      <li>{host ? '记忆漏斗处理' : '调用结果'}：{statuses[record.status] ?? record.status}
-        {record.duration != null && ` · ${record.duration} ms`}{error && ` · ${error}`}
-      </li>
+      }).reverse() : <li>未保存请求消息。</li>)}
     </ol>}
   </details>;
 }
@@ -237,12 +235,11 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
   const system = category !== 'conversation';
   const initial: CallFilters = {type: '', session_id: '', status: '', system_kind: '', call_source: ''};
   const api = useMemo(() => new CallRecordsApi(token), [token]);
-  const agent = useMemo(() => new AgentApi(token), [token]);
   const [draft, setDraft] = useState(initial), [filters, setFilters] = useState(initial);
   const [page, setPage] = useState<Page<CallSummary>>({items: [], next_cursor: null});
   const [pageNumber, setPageNumber] = useState(1), [pageSize, setPageSize] = useState(10);
   const [total, setTotal] = useState<number | null>(null), [countError, setCountError] = useState('');
-  const [detail, setDetail] = useState<CallDetail>(), [steps, setSteps] = useState<CallDetail>();
+  const [detail, setDetail] = useState<CallDetail>();
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
   const detailRequest = useRef<AbortController>();
   const [selected, setSelected] = useState<number>();
@@ -268,7 +265,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
 
   useEffect(() => {
     const controller = new AbortController();
-    detailRequest.current?.abort(); setSelected(undefined); setDetail(undefined); setSteps(undefined); setBusy(true);
+    detailRequest.current?.abort(); setSelected(undefined); setDetail(undefined); setBusy(true);
     const cached = pageCache.get(pageNumber);
     if (cached) { setPage(cached); setError(''); setBusy(false); }
     else {
@@ -286,14 +283,14 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
 
   /** 关闭时立即取消请求，迟到的响应不能重新打开详情或覆盖列表。 */
   function close() {
-    detailRequest.current?.abort(); setSelected(undefined); setDetail(undefined); setSteps(undefined);
+    detailRequest.current?.abort(); setSelected(undefined); setDetail(undefined);
   }
 
   /** 先打开弹窗再加载正文，错误与加载状态都留在当前详情内。 */
   async function open(id: number) {
     detailRequest.current?.abort();
     const controller = new AbortController(); detailRequest.current = controller;
-    setSelected(id); setDetail(undefined); setSteps(undefined); setDetailLoading(true); setDetailError('');
+    setSelected(id); setDetail(undefined); setDetailLoading(true); setDetailError('');
     try {
       const result = await api.detail(id, controller.signal);
       if (!controller.signal.aborted) setDetail(result);
@@ -301,7 +298,7 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
     finally { if (!controller.signal.aborted) setDetailLoading(false); }
   }
   return <div className={memory ? 'call-records' : 'page-content call-records'}>
-    <div className="page-heading">{!memory && <div><p className="eyebrow">{system ? 'SYSTEM CALLS' : 'CALL HISTORY'}</p><h1>{system ? '系统调用' : '调用记录'}</h1><p>{system ? '查看心情决策、记忆处理、自动发言、机器人指令和持续智能体后台任务触发的调用。' : '查看普通对话、Agent 对话和迁入的历史记录。'}</p></div>}<Button loading={busy} onClick={() => { setPageNumber(1); setRefresh(value => value + 1); }}>刷新记录</Button></div>
+    <div className={memory ? 'settings-toolbar' : 'page-heading'}>{!memory && <div><p className="eyebrow">{system ? 'SYSTEM CALLS' : 'CALL HISTORY'}</p><h1>{system ? '系统调用' : '调用记录'}</h1><p>{system ? '查看心情决策、记忆处理、自动发言、机器人指令和持续智能体后台任务触发的调用。' : '查看普通对话、Agent 对话和迁入的历史记录。'}</p></div>}<Button loading={busy} onClick={() => { setPageNumber(1); setRefresh(value => value + 1); }}>刷新记录</Button></div>
     {error && <Alert className="notice" type="error" message={error} />}
     {countError && <Alert className="notice" type="warning" message={`总条数统计失败：${countError}`} />}
     <form className="record-filter" onSubmit={e => {
@@ -353,9 +350,6 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
       <CallResponseData key={detail.id} record={detail} />
       </>}
       {system && detail.type !== 'agent' && <SystemCallTrace record={detail} />}
-      {detail.type === 'agent' && detail.execution_id && <div className="call-record-attachments">
-        <Button onClick={() => setSteps(detail)}>查看附件</Button>
-      </div>}
       {detail.source !== memoryLogSource && Boolean(detail.related_records?.length) && <section aria-label="原调用与失败记录">
         <h3>原调用与失败记录</h3>
         <p>各次调用独立保留输入、输出、错误与用量。失败说明生成成功不表示原任务成功。</p>
@@ -372,14 +366,9 @@ export function CallRecords({token, category = 'conversation'}: {token: string; 
           </>}
           <CallResponseData record={record} related />
           {record.system_kind && record.type !== 'agent' && <SystemCallTrace record={record} />}
-          {record.execution_id && record.type === 'agent' && <div className="call-record-attachments">
-            <Button onClick={() => setSteps(record)}>查看关联附件</Button>
-          </div>}
         </article>)}
       </section>}
       </>}
     </DetailDialog>}
-    {steps?.execution_id && <AgentRunDetail api={agent} id={steps.execution_id}
-      attachmentsOnly onClose={() => setSteps(undefined)} />}
   </div>;
 }

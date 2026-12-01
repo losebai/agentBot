@@ -257,8 +257,12 @@ it('系统调用列表和失败详情显示语境来源与实际模型', async (
   const trace = within(details);
   expect(details).not.toHaveAttribute('open');
   fireEvent.click(summary);
+  const list = trace.getByRole('list') as HTMLOListElement;
+  expect(list.reversed).toBe(true);
+  expect(list).not.toHaveAttribute('start');
+  expect(list.firstElementChild).toHaveTextContent('调用结果：失败 · 20 ms · AI_TIMEOUT');
   expect(Array.from(details.querySelectorAll('li > details > summary'), item => item.textContent))
-    .toEqual(['系统提示词', '助手消息']);
+    .toEqual(['助手消息', '系统提示词']);
   expect(trace.getByText('已归档的分类规则')).not.toBeVisible();
   fireEvent.click(trace.getByText('系统提示词'));
   expect(trace.getByText('已归档的分类规则')).toBeVisible();

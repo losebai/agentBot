@@ -8,7 +8,7 @@ const nodeNames = { model: '模型', tool: '工具', system: '系统', user: '�
 type TraceNodeKind = keyof typeof nodeNames;
 type TraceStep = { step: RunStep; tool: boolean };
 
-/** 依归档序号还原节点顺序；合并工具开始与返回时，节点保留在发起调用的位置。 */
+/** 先按归档顺序合并工具的开始与返回，再倒序展示；工具节点以发起位置为准。 */
 function agentRounds(steps: RunStep[]) {
   const rounds = new Map<number, { nodes: TraceStep[]; calls: Map<string, TraceStep> }>();
   for (const step of [...steps].sort((left, right) => left.sequence - right.sequence)) {
@@ -30,7 +30,7 @@ function agentRounds(steps: RunStep[]) {
       if (tool && step.call_id) round.calls.set(step.call_id, node);
     }
   }
-  return [...rounds.entries()];
+  return [...rounds.entries()].reverse();
 }
 
 /** JSON 工具正文可展开阅读；普通正文保持原文，不执行 HTML 或 Markdown。 */
@@ -110,29 +110,27 @@ function ToolTraceNode({call}: {call: RunStep}) {
   </TraceNode>;
 }
 
-/** 按原始消息角色显示历史请求；当前输入提示词单独展示，避免在轨迹中重复。 */
+/** 倒序展示归档的历史请求；当前输入提示词单独展示，避免在轨迹中重复。 */
 function inputNodes(prompt: string | null | undefined, requestContext: unknown) {
   const messages = (requestContext as { messages?: unknown } | null | undefined)?.messages;
   const snapshot = Array.isArray(messages) ? messages : [];
-  return <>
-    {snapshot.map((message, index) => {
-      const content = message?.content;
-      if (message?.role === 'system') {
-        const saved = typeof content === 'string' && content.length > 0;
-        return <TraceNode key={index} kind="system" title="系统提示词" meta={saved ? undefined : '未保存正文'}>
-          {saved && <pre>{content}</pre>}
-        </TraceNode>;
-      }
-      if (typeof content !== 'string' || !content) return null;
-      const currentPrompt = index === snapshot.length - 1 && message.role === 'user' && content === prompt;
-      if (currentPrompt) return null;
-      const kind = message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : 'other';
-      const title = kind === 'other' ? '请求消息' : undefined;
-      return <TraceNode key={index} kind={kind} title={title} preview={content}>
-        <pre>{content}</pre>
+  return snapshot.map((message, index) => {
+    const content = message?.content;
+    if (message?.role === 'system') {
+      const saved = typeof content === 'string' && content.length > 0;
+      return <TraceNode key={index} kind="system" title="系统提示词" meta={saved ? undefined : '未保存正文'}>
+        {saved && <pre>{content}</pre>}
       </TraceNode>;
-    })}
-  </>;
+    }
+    if (typeof content !== 'string' || !content) return null;
+    const currentPrompt = index === snapshot.length - 1 && message.role === 'user' && content === prompt;
+    if (currentPrompt) return null;
+    const kind = message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : 'other';
+    const title = kind === 'other' ? '请求消息' : undefined;
+    return <TraceNode key={index} kind={kind} title={title} preview={content}>
+      <pre>{content}</pre>
+    </TraceNode>;
+  }).reverse();
 }
 
 /** 分别展示每轮已归档的思考与回复正文，最终轮正文不依赖工具调用。 */
@@ -155,7 +153,7 @@ function StepTraceNode({ step, tool }: TraceStep) {
   </TraceNode>;
 }
 
-/** 两个历史详情入口复用只读轨迹视图，输入与输出由各自详情页单独展示。 */
+/** 各级轨迹从当前项数倒数到 1，保留归档轮次供核对。 */
 export function AgentToolSteps({ steps, prompt, requestContext }: {
   steps: RunStep[]; prompt?: string | null; requestContext?: unknown;
 }) {
@@ -179,8 +177,7 @@ export function AgentToolSteps({ steps, prompt, requestContext }: {
       <summary className="agent-trace-root-summary">
         <strong>执行轨迹</strong>
       </summary>
-      <ol className="agent-trace">
-        {inputNodes(prompt, requestContext)}
+      <ol className="agent-trace" reversed>
         {rounds.map(([turn, { nodes }]) => {
           const calls = nodes.filter(node => node.tool).length;
           const thinking = nodes.some(({ step }) => step.kind === 'model_end' && Boolean(step.result?.thinking));
@@ -192,12 +189,13 @@ export function AgentToolSteps({ steps, prompt, requestContext }: {
                 <span className="agent-trace-preview">{calls ? `${calls} 个工具调用` : '无工具调用'}
                   {turn > 0 && (thinking ? ' · 已保存思考过程' : ' · 未记录可读的思考过程')}</span>
               </summary>
-              <ol className="agent-trace-lane" aria-label={`${title}轨迹`}>
-                {nodes.map(node => <StepTraceNode key={node.step.sequence} {...node} />)}
+              <ol className="agent-trace-lane" aria-label={`${title}轨迹`} reversed>
+                {nodes.map(node => <StepTraceNode key={node.step.sequence} {...node} />).reverse()}
               </ol>
             </details>
           </li>;
         })}
+        {inputNodes(prompt, requestContext)}
       </ol>
       {!rounds.length && <p>没有保存的执行轮次。</p>}
     </details>

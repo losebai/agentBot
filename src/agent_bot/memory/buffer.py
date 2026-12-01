@@ -20,6 +20,23 @@ from agent_bot.settings import DatabaseParams
 BufferType = Literal["topic", "message", "ttl"]
 T = TypeVar("T")
 
+TOPIC_ADMISSION_PREFIX = "topic-admission:"
+
+# 仅凭确切的首次写入回执退出临时范围；不删除原话或破坏事件去重。
+_TEMPORARY_TOPIC = (
+    "(t.promoted_at IS NULL OR NOT EXISTS (SELECT 1 FROM chat_memory_buffer b "
+    "JOIN chat_memory_evidence e ON e.source_event_id=b.source_event_id "
+    "AND e.source_kind='self_report' "
+    "JOIN chat_tagged_memory m ON m.id=e.memory_id AND m.scope='user' "
+    "JOIN chat_memory_operation o ON o.scope_id=m.scope_id AND o.request_id=b.source_event_id "
+    "WHERE b.scope_id=t.scope_id AND b.topic_id=t.id AND b.buffer_type='message' "
+    "AND o.operation_kind='save' "
+    f"AND SUBSTR(o.operation_id,1,{len(TOPIC_ADMISSION_PREFIX)})='{TOPIC_ADMISSION_PREFIX}' "
+    f"AND SUBSTR(o.operation_id,{len(TOPIC_ADMISSION_PREFIX) + 1})=CAST(t.id AS CHAR) "
+    "AND JSON_EXTRACT(o.result_json,'$.status')=JSON_EXTRACT('\"saved\"','$') "
+    "AND CAST(JSON_EXTRACT(o.result_json,'$.records[0].id') AS DECIMAL(20,0))=m.id))"
+)
+
 
 class BufferRecord(BaseModel):
     """统一数据库返回的时间类型；读取的时间均为数据库中的无时区 UTC。"""
@@ -47,6 +64,14 @@ class BufferTopic(BaseModel):
     promoted_at: datetime | None
 
 
+class BufferStatistics(BaseModel):
+    """当前有效的缓冲存量；达标话题不等于已归档。"""
+
+    topic_count: int
+    eligible_topic_count: int
+    realtime_count: int
+
+
 class BufferMessage(BaseModel):
     """详情展示同话题仍有效的原话及其可核对来源。"""
 
@@ -69,13 +94,28 @@ class BufferTopicDetail(BaseModel):
 class BufferInspection(AiDatabase):
     """使用业务连接池读取管理视图，不访问模型或刷新缓冲时限。"""
 
+    async def statistics(self, *, now: datetime) -> BufferStatistics:
+        """按同一时点聚合仍在临时范围内的话题和实时内容。"""
+        stamp = _stamp(_utc(now))
+        row = await self.run(lambda connection: query(
+            connection,
+            "SELECT COUNT(CASE WHEN buffer_type='topic' THEN 1 END) AS topic_count, "
+            "COUNT(CASE WHEN buffer_type='topic' AND promoted_at IS NOT NULL THEN 1 END) "
+            "AS eligible_topic_count, COUNT(CASE WHEN buffer_type='ttl' THEN 1 END) "
+            "AS realtime_count FROM chat_memory_buffer t "
+            f"WHERE buffer_type IN ('topic','ttl') AND expires_at>%s AND {_TEMPORARY_TOPIC}",
+            (stamp,), one=True,
+        ))
+        return BufferStatistics.model_validate(row)
+
     async def topics(self, *, now: datetime, page: int, limit: int) -> dict:
-        """先筛选有效话题再分页；列表不扫描消息正文或归档回执。"""
+        """排除过期和已经新增长期记忆的话题，再分页返回元数据。"""
         stamp = _stamp(_utc(now))
 
         def select(connection):
             """计数和列表使用相同条件与排序。"""
-            active = "FROM chat_memory_buffer WHERE buffer_type='topic' AND expires_at>%s"
+            active = ("FROM chat_memory_buffer t WHERE buffer_type='topic' AND expires_at>%s "
+                      f"AND {_TEMPORARY_TOPIC}")
             total = query(connection, f"SELECT COUNT(*) AS total {active}", (stamp,), one=True)
             rows = query(connection,
                 f"SELECT id,title,created_at,expires_at,promoted_at {active} "
@@ -118,7 +158,7 @@ class BufferInspection(AiDatabase):
                     "JOIN chat_memory_operation o ON o.scope_id=m.scope_id "
                     "AND o.request_id=b.source_event_id AND o.operation_id=%s "
                     f"AND o.operation_kind='save' WHERE {condition}",
-                    (f"topic-admission:{topic_id}", *args))
+                    (f"{TOPIC_ADMISSION_PREFIX}{topic_id}", *args))
                 for row in receipts:
                     if any(ref["id"] == row["id"]
                            for ref in json_value(row["result_json"])["records"]):
@@ -285,13 +325,14 @@ class MemoryBufferStore:
                 promoted_at = None
             else:
                 cursor.execute(
-                    "SELECT * FROM chat_memory_buffer WHERE scope_id=%s AND id=%s "
-                    "AND buffer_type='topic' AND expires_at>%s FOR UPDATE",
+                    "SELECT t.* FROM chat_memory_buffer t WHERE t.scope_id=%s AND t.id=%s "
+                    "AND t.buffer_type='topic' AND t.expires_at>%s "
+                    f"AND {_TEMPORARY_TOPIC} FOR UPDATE",
                     (scope_id, topic_id, _stamp(created)),
                 )
                 row = cursor.fetchone()
                 if row is None:
-                    raise LookupError("缓冲话题不存在或已到期")
+                    raise LookupError("缓冲话题不存在、已到期或已归档")
                 topic = BufferRecord.model_validate(row)
                 parent_id = topic.id
                 cap = topic.created_at + self._max_age
@@ -378,7 +419,7 @@ class MemoryBufferStore:
         self, scope_id: str, buffer_type: BufferType, *, now: datetime, limit: int,
         topic_id: int | None = None,
     ) -> list[BufferRecord]:
-        """只读本范围未到期的记录；消息还需属于同范围未到期话题。"""
+        """只读本范围未到期、未归档的临时记录，读取不改变保留期。"""
         _check_scope(scope_id)
         _check_limit(limit)
         if buffer_type not in ("topic", "message", "ttl") or (
@@ -394,13 +435,14 @@ class MemoryBufferStore:
                     "SELECT b.* FROM chat_memory_buffer b JOIN chat_memory_buffer t "
                     "ON t.scope_id=b.scope_id AND t.id=b.topic_id AND t.buffer_type='topic' "
                     "WHERE b.scope_id=%s AND b.topic_id=%s AND b.buffer_type='message' "
-                    "AND b.expires_at>%s AND t.expires_at>%s ORDER BY b.id DESC LIMIT %s",
+                    f"AND b.expires_at>%s AND t.expires_at>%s AND {_TEMPORARY_TOPIC} "
+                    "ORDER BY b.id DESC LIMIT %s",
                     (scope_id, topic_id, stamp, stamp, limit),
                 )
             else:
                 cursor.execute(
-                    "SELECT * FROM chat_memory_buffer WHERE scope_id=%s AND buffer_type=%s "
-                    "AND expires_at>%s ORDER BY id DESC LIMIT %s",
+                    "SELECT t.* FROM chat_memory_buffer t WHERE t.scope_id=%s AND t.buffer_type=%s "
+                    f"AND t.expires_at>%s AND {_TEMPORARY_TOPIC} ORDER BY t.id DESC LIMIT %s",
                     (scope_id, buffer_type, stamp, limit),
                 )
             return [BufferRecord.model_validate(row) for row in cursor.fetchall()]
@@ -415,14 +457,14 @@ class MemoryBufferStore:
         stamp = _stamp(_utc(now))
 
         def select(cursor: Any) -> list[dict[str, Any]]:
-            """有话题的消息需要同时满足父话题的到期时间。"""
+            """已移入长期范围的消息不再作为临时原话注入回复。"""
             cursor.execute(
                 "SELECT b.id,b.buffer_type,b.content,b.observed_at,t.title "
                 "FROM chat_memory_buffer b LEFT JOIN chat_memory_buffer t "
                 "ON t.scope_id=b.scope_id AND t.id=b.topic_id AND t.buffer_type='topic' "
                 "WHERE b.scope_id=%s AND b.source_event_id<>%s AND b.observed_at<=%s "
                 "AND b.expires_at>%s AND (b.buffer_type='ttl' OR "
-                "(b.buffer_type='message' AND t.expires_at>%s)) "
+                f"(b.buffer_type='message' AND t.expires_at>%s AND {_TEMPORARY_TOPIC})) "
                 "ORDER BY b.observed_at DESC,b.id DESC LIMIT 64",
                 (scope_id, source_event_id, _stamp(_utc(observed_at)), stamp, stamp),
             )

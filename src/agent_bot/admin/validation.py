@@ -10,10 +10,12 @@ from pydantic import BaseModel, ValidationError
 
 from agent_bot.bootstrap import BootstrapConfig
 from agent_bot.config import CONFIG_DESCRIPTIONS, RuntimeConfig
+from agent_bot.memory.cron import CRON_ERROR
 from agent_bot.settings_errors import SettingsValidationError
 
 # 根级组合校验没有 loc，必须按服务端声明的规则定位，不能解析或回显任意异常文本。
 _RULES: dict[str, tuple[tuple[str, ...], str]] = {
+    CRON_ERROR: (("chat_auto_decision_memory_cron",), CRON_ERROR),
     "active time range requires HH:MM-HH:MM": (
         ("chat_greeting_time_range", "chat_auto_speak_time_range"),
         "请填写 HH:MM-HH:MM 时间段(00:00 至 23:59)，或留空表示全天"),

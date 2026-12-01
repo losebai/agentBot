@@ -6,6 +6,8 @@ export type MemoryKind = 'relationship' | 'preference' | 'agreement' | 'task' | 
 export type MemoryStatus = 'active' | 'pending' | 'disputed' | 'expired' | 'merged' | 'deleted';
 export interface KnowledgeDraft { title: string; content: string; tags: string[] }
 export interface KnowledgeEntry extends KnowledgeDraft { id: number; created_at: string }
+/** 当前有效存量，不以话题达标推断归档成功。 */
+export interface BufferStatistics { topic_count: number; eligible_topic_count: number; realtime_count: number }
 /** 缓冲时间由服务端按 UTC 返回；晋级资格与归档收录分别呈现。 */
 export interface BufferTopic {
   id: number; title: string; created_at: string; expires_at: string; promoted_at: string | null;

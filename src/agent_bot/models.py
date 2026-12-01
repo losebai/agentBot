@@ -3,7 +3,15 @@
 import unicodedata
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 ChatToolName = Literal[
     "file_send",
@@ -118,10 +126,11 @@ class AiJobResultsResponse(BaseModel):
 
 
 class ChatMessage(BaseModel):
-    """本地聊天消息携带提示词来源，协议转换时不靠正文猜测全局设定。"""
+    """本地聊天消息携带提示词来源，QQ 来源插入点不进入外部协议。"""
 
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
+    _qq_source_end: int | None = PrivateAttr(default=None)
     role: Literal["system", "user", "assistant"]
     # 全局设定在 Responses 中只走 instructions；来源标记不进入外部记录和模型协议。
     global_prompt: bool = Field(default=False, exclude=True, repr=False)

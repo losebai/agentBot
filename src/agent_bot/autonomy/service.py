@@ -314,7 +314,7 @@ class AutonomyService:
             "instruction": recalled["instruction"],
         }
 
-    async def run_once(self, id: str) -> bool:
+    async def run_once(self, id: str, *, reflection_cron: str | None = None) -> bool:
         """所有渠道先研究演进；任务发现或执行失败不能挡住已存在的真人反馈。"""
         profile = await self.store.get_profile(id)
         if profile['policy']['paused']:
@@ -339,8 +339,8 @@ class AutonomyService:
             if error.code != "AUTONOMY_TASK_LIMIT":
                 raise
             # 发现达到配额不能阻塞已有任务，先执行以释放名额，下轮再消费事件。
-        # 自我循环由持久化唤醒时间驱动；没有事件或人工目标时也能形成一次受控反思。
-        await self.store.schedule_self_cycle(id)
+        # 自动演讲只消费当前模式的触发；已有任务与手动请求仍按原权限处理。
+        await self.store.schedule_self_cycle(id, cron=reflection_cron)
         claim = await self.store.claim(id)
         if claim is None:
             return False

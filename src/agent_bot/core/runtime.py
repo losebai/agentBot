@@ -209,7 +209,7 @@ def build_core_state(
             secret=config.chat_session_secret.get_secret_value(),
             promotion_policy=config.chat_memory_buffer_promotion,
             admission=(
-                TopicAdmission(memories, automatic_decision)
+                TopicAdmission(memories)
                 if config.chat_tagged_memory_enabled and not config.chat_active_actions_paused
                 else None
             ),

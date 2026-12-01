@@ -10,7 +10,7 @@ it('查看记录不重新执行 Agent，running 保持原状态',async()=>{
  fireEvent.click(screen.getByText('执行轨迹'));
  fireEvent.click(await screen.findByText('第 1 轮'));
  fireEvent.click(screen.getByText('lookup'));
- expect(await screen.findByText('AGENT_TOOL_OUTCOME_UNKNOWN')).toBeVisible();
+ await waitFor(()=>expect(screen.getByText('AGENT_TOOL_OUTCOME_UNKNOWN')).toBeVisible());
  expect(fetcher.mock.calls).toHaveLength(2);
 });
 it('详情关闭后取消未完成的附件请求并撤销迟到 Blob',async()=>{

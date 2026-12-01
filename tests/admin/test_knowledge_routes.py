@@ -55,13 +55,40 @@ async def test_knowledge_and_memory_routes_require_admin_auth(knowledge_api):
     for path in (
         "knowledge", "knowledge/count", "knowledge-tags",
         "memories", "memory-tags", "memory-scopes", "memory-buffer/topics",
+        "memory-buffer/statistics",
     ):
         assert (await api.get("/api/v1/" + path)).status_code == 401
         assert (await api.get("/api/v1/" + path, headers=HEADERS)).status_code == 200
 
 
+async def test_buffer_statistics_count_only_live_topics_and_realtime_items(knowledge_api):
+    """有效话题分开统计达标资格，过期记录和话题附属消息不增加存量。"""
+    api, params = knowledge_api
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=2)
+    buffer = MemoryBufferStore(params)
+    scope = "a" * 64
+    await buffer.create_topic(scope, "未达标话题", now=now)
+    await buffer.create_topic(scope, "过期话题", now=old)
+    await buffer.append_message(
+        scope, None, "topic-event", "话题证据", observed_at=now, now=now,
+        new_title="已达标话题", promotion_policy=PromotionPolicy(
+            strategy="message_count", min_messages=1,
+        ),
+    )
+    await buffer.put_ttl(
+        scope, "realtime", "实时内容", observed_at=now, now=now, ttl=timedelta(hours=2),
+    )
+    await buffer.put_ttl(
+        scope, "old-realtime", "过期实时内容", observed_at=old, now=old, ttl=timedelta(hours=2),
+    )
+    response = await api.get("/api/v1/memory-buffer/statistics", headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"topic_count": 2, "eligible_topic_count": 1, "realtime_count": 1}
+
+
 async def test_buffer_topic_only_exposes_verified_live_archive_targets(knowledge_api):
-    """实际凭证与相同原话分开，过期或已删除目标不会重新开放。"""
+    """只有持有新增回执的话题退出临时列表，授权详情仍能追溯归档。"""
     api, params = knowledge_api
     endpoint = "/api/v1/memory-buffer/topics"
     empty = await api.get(endpoint, params={"page": 1, "limit": 1}, headers=HEADERS)
@@ -99,6 +126,13 @@ async def test_buffer_topic_only_exposes_verified_live_archive_targets(knowledge
         content=quote, tags=("语言",), source_excerpt=quote, observed_at=now,
         retention_reason="stable_preference", operation_id=f"topic-admission:{topic_id}",
     )).records
+    response = await api.get(endpoint, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    assert [item["id"] for item in response.json()["items"]] == [duplicate.promoted.id]
+    stats = await api.get("/api/v1/memory-buffer/statistics", headers=HEADERS)
+    assert stats.status_code == 200, stats.text
+    assert stats.json() == {"topic_count": 1, "eligible_topic_count": 1, "realtime_count": 0}
     review = KnowledgeReviewStore(params, connect=database_connector(params))
     await review.enqueue_topic(first.promoted, session_id="offline", tenant_id=None)
     detail = (await api.get(f"{endpoint}/{topic_id}", headers=HEADERS)).json()
@@ -108,6 +142,22 @@ async def test_buffer_topic_only_exposes_verified_live_archive_targets(knowledge
     assert detail["knowledge_status"] == "pending" and detail["knowledge_id"] is None
     other = (await api.get(f"{endpoint}/{duplicate.promoted.id}", headers=HEADERS)).json()
     assert other["memory_ids"] == [] and other["knowledge_status"] is None
+
+    unchanged = memories.execute(identity, MemoryArguments(
+        action="save", scope="user", kind="preference", key="中文",
+        content=quote, tags=("语言",), source_excerpt=quote, observed_at=now,
+        retention_reason="stable_preference", valid_until=now + timedelta(days=7),
+        operation_id=f"topic-admission:{duplicate.promoted.id}",
+    ))
+    assert unchanged.status == "unchanged" and unchanged.records[0].valid_until is None
+    kept = await api.get(endpoint, headers=HEADERS)
+    assert kept.status_code == 200 and kept.json()["total"] == 1
+
+    with pytest.raises(LookupError, match="已归档"):
+        await buffer.append_message(
+            "a" * 64, topic_id, "qq:10001:2", "后续消息", observed_at=now, now=now,
+            promotion_policy=policy,
+        )
 
     result = await api.post("/api/v1/knowledge", headers=HEADERS, json={
         "title": "可信目标", "content": "通用方法", "tags": ["方法"],

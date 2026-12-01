@@ -36,10 +36,10 @@ it('系统调用独立筛选并分页，返回普通调用后清空系统筛选�
   expect(requests.at(-1)?.searchParams.get('page')).toBe('1');
 });
 
-it('系统指令仍可查看原 Agent 类型的详情弹窗与执行步骤入口', async () => {
+it('系统指令在原 Agent 类型的详情弹窗内显示执行轨迹', async () => {
   const row = { id: 1, type: 'agent', system_kind: 'command', execution_id: 'a'.repeat(32),
     status: 'completed', duration: 20, content: '/查询 玩家', replay_context: '指令已完成',
-    request_context: null, data: null };
+    source: 'python:agent_bot_agent_run', request_context: null, data: null };
   vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('/count?')
     ? { total: 1 } : String(url).includes('?') ? { items: [row], next_cursor: null } : row)));
   render(<Sessions token="offline" />);
@@ -49,6 +49,7 @@ it('系统指令仍可查看原 Agent 类型的详情弹窗与执行步骤入口
   fireEvent.click(button);
   const dialog = await screen.findByRole('dialog', { name: '调用详情 #1' });
   expect(await within(dialog).findByText('指令已完成')).toBeInTheDocument();
-  expect(within(dialog).getByText(/类型：指令调用/)).toBeInTheDocument();
-  expect(within(dialog).getByRole('button', { name: '查看附件' })).toBeInTheDocument();
+  expect(within(dialog).getByText(/类型：指令与自主任务/)).toBeInTheDocument();
+  await waitFor(() => expect(within(dialog).getByText('执行轨迹')).toBeVisible());
+  expect(within(dialog).queryByRole('button', { name: /附件/ })).not.toBeInTheDocument();
 });

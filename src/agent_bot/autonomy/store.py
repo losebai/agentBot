@@ -21,6 +21,7 @@ from agent_bot.autonomy.contracts import (
     TaskCreate,
 )
 from agent_bot.autonomy.experience import ExperienceMixin
+from agent_bot.memory.cron import memory_cron_slot
 from agent_bot.memory.policy import time_value
 
 LEASE_SECONDS = 180
@@ -162,9 +163,11 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
             )
 
     def _view(self, row: dict) -> dict:
-        """公开身份不含内部经验快照；经验入口每次复核来源有效期。"""
+        """公开身份不暴露内部经验快照和归纳调度标记。"""
         return {"id": row["id"], "revision": row["revision"], **{
-            key: value for key, value in row["document"].items() if key != "experiences"
+            key: value for key, value in row["document"].items() if key not in {
+                "experiences", "reflection_pending", "reflection_requested", "reflection_cron_slot",
+            }
         }}
 
     async def create_profile(self, body: ProfileCreate) -> dict:
@@ -336,6 +339,8 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
                     self.now(),
                 ),
             )
+        if body.source == 'self_report':
+            row['document']['reflection_pending'] = True
         self._save_profile(connection, row, wake=self.now())
         self._audit(connection, id, "episode_ingested", {"episode_id": episode_id})
         return {"id": episode_id, **document}
@@ -485,15 +490,21 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
         self._audit(connection, id, "task_created", {"goal": body.goal, "steps": steps}, task_id)
         return self._task_view(self._task(connection, id, task_id))
 
-    async def schedule_self_cycle(self, id: str) -> bool:
-        """到期且空闲时创建一轮自我观察任务，保证同一时间只有一个循环检查点。"""
+    async def schedule_self_cycle(self, id: str, *, cron: str | None = None) -> bool:
+        """空闲时消费消息或 Cron 的触发，手动唤醒不受模式限制。"""
         def write(connection):
-            """循环唤醒只写入有界任务，不在事务内调用模型或外部工具。"""
+            """在身份锁下消费触发，避免多个 worker 在同一分钟重复创建。"""
             profile = self._profile(connection, id, lock=True)
-            policy = Policy.model_validate(profile["document"]["policy"])
+            document = profile['document']
+            policy = Policy.model_validate(document['policy'])
+            if policy.paused or not policy.self_cycle_enabled:
+                return False
             now = self.now()
-            if (policy.paused or not policy.self_cycle_enabled
-                    or time_value(profile["next_wake_at"]) > now):
+            slot = (memory_cron_slot(cron, now.replace(tzinfo=timezone.utc))
+                    if cron is not None else None)
+            automatic = (document.get('reflection_pending') if cron is None
+                         else slot is not None and slot != document.get('reflection_cron_slot'))
+            if not automatic and not document.get('reflection_requested'):
                 return False
             active = query(
                 connection,
@@ -503,6 +514,11 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
             )
             if active:
                 return False
+            document.pop('reflection_requested', None)
+            document.pop('reflection_pending', None)
+            if slot is not None:
+                document['reflection_cron_slot'] = slot
+            next_wake = now + timedelta(seconds=policy.self_reflection_interval_seconds)
             if ((not policy.model and not policy.agent_code)
                     or policy.input_cost_per_million is None):
                 profile["document"]["state"].update(
@@ -510,31 +526,29 @@ class AutonomyStore(ExperienceMixin, AiDatabase):
                     recent_errors=["MODEL_PRICE_OR_SELECTION_REQUIRED",
                                    *profile["document"]["state"].get("recent_errors", ())][:10],
                 )
-                self._save_profile(
-                    connection, profile,
-                    wake=now + timedelta(seconds=policy.self_reflection_interval_seconds),
-                )
+                self._save_profile(connection, profile, wake=next_wake)
                 return False
-            slot = int(now.timestamp()) // policy.self_reflection_interval_seconds
-            self._create_task(
+            task = self._create_task(
                 connection, profile,
                 TaskCreate(
-                    request_id=f"self-cycle:{slot}",
+                    request_id=f"self-cycle:{uuid.uuid4().hex}",
                     goal="自我循环：观察近期事件、记忆和未完成事项，形成下一步判断",
                     steps=(Step(action="reflect"),),
                 ),
                 kind="self_cycle",
             )
-            self._audit(connection, id, "self_cycle_wakeup", {"slot": slot})
+            self._save_profile(connection, profile, wake=next_wake)
+            self._audit(connection, id, "self_cycle_wakeup", {}, task["id"])
             return True
 
         return await self.run(write, write=True)
 
     async def wake(self, id: str) -> None:
-        """手动唤醒只改变下次检查时间，实际演讲和行动仍由独立 worker 执行。"""
+        """登记一次明确的手动触发，实际演讲和行动仍由独立 worker 执行。"""
         def write(connection):
             """唤醒入口不绕过暂停、预算、动作白名单和任务审批。"""
             profile = self._profile(connection, id, lock=True)
+            profile['document']['reflection_requested'] = True
             self._save_profile(connection, profile, wake=self.now())
             self._audit(connection, id, "self_cycle_requested", {})
         await self.run(write, write=True)

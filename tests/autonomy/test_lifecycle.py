@@ -661,6 +661,7 @@ async def test_self_cycle_reflects_memory_and_optionally_creates_intent(store, m
         '"intent":"整理最近的资料","wake_after_seconds":3600}'
     ))))
     service = AutonomyService(store, memories, ai)
+    await store.wake(profile['id'])
     assert await service.run_once(profile["id"])
     refreshed = await store.get_profile(profile["id"])
     assert refreshed["state"]["latest_reflection"] == "我注意到最近没有完成的整理。"
@@ -688,6 +689,7 @@ async def test_self_cycle_stays_idle_without_intent_discovery(store, memories):
         '"intent":"不应创建","wake_after_seconds":3600}'
     ))))
     service = AutonomyService(store, memories, ai)
+    await store.wake(profile['id'])
     assert await service.run_once(profile["id"])
     tasks = await store.tasks(profile["id"])
     assert [task["kind"] for task in tasks] == ["self_cycle"]

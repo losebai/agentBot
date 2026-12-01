@@ -60,29 +60,21 @@ it.each([
   expect(screen.queryByText('记录读取失败')).not.toBeInTheDocument();
 });
 
-it('调用详情的附件弹窗不重复执行轨迹，关闭后保留输入与输出', async () => {
+it('调用详情及关联记录不再提供附件入口，保留输入与输出', async () => {
   const fetcher = vi.fn(async url => {
     if (String(url).includes('/count?')) return Response.json({ total: 1 });
-    if (String(url).includes('/steps')) throw new Error('附件弹窗不应请求执行步骤');
-    return Response.json(String(url).includes('?') ? { items: [record], next_cursor: null } : record);
+    return Response.json(String(url).includes('?') ? { items: [record], next_cursor: null }
+      : { ...record, related_records: [{ ...record, id: 2, content: '关联输入', replay_context: '关联回复' }] });
   });
   vi.stubGlobal('fetch', fetcher);
   render(<CallRecords token="offline" />);
   fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
-  const trigger = await screen.findByRole('button', { name: '查看附件' });
-  trigger.focus();
-  fireEvent.click(trigger);
-  const attachments = (await screen.findByText('Agent 附件')).closest('[role="dialog"]') as HTMLElement;
-  await waitFor(() => expect(within(attachments).getByText('没有保存的附件。')).toBeVisible());
-  expect(within(attachments).queryByText('执行轨迹')).not.toBeInTheDocument();
-  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/steps'))).toBe(false);
-  fireEvent.click(within(attachments).getByRole('button', { name: '关闭详情' }));
-  expect(trigger).toHaveFocus();
-  expect(screen.queryByText('Agent 附件')).not.toBeInTheDocument();
-  const callDialog = within(screen.getByRole('dialog', { name: '调用详情 #1' }));
-  expect(callDialog.getByText('当前输入提示词')).toBeVisible();
+  const callDialog = within(await screen.findByRole('dialog', { name: '调用详情 #1' }));
+  await waitFor(() => expect(callDialog.getByText('关联回复')).toBeVisible());
+  expect(callDialog.queryByRole('button', { name: /附件/ })).not.toBeInTheDocument();
   expect(callDialog.getByText('保存的正文')).toBeVisible();
   expect(callDialog.getByText('保存的回复')).toBeVisible();
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/agent-runs/'))).toBe(false);
 });
 
 it('调用详情按轨迹展开系统提示词、思考与工具详情', async () => {
@@ -117,10 +109,12 @@ it('调用详情按轨迹展开系统提示词、思考与工具详情', async (
   expect(traceDetails).not.toHaveAttribute('open');
   fireEvent.click(trace.getByText('执行轨迹'));
   await waitFor(() => expect(round).toBeVisible());
-  const rows = trace.getAllByRole('list')[0].children;
+  const list = trace.getAllByRole('list')[0] as HTMLOListElement;
+  expect(list.reversed).toBe(true);
+  expect(list).not.toHaveAttribute('start');
   const roleLabel = ':scope > details > summary > .agent-trace-role, :scope > .agent-trace-row > .agent-trace-role';
-  expect(Array.from(rows, row => row.querySelector(roleLabel)?.textContent)).toEqual([
-    '系统', '用户', '助手', undefined,
+  expect(Array.from(list.children, row => row.querySelector(roleLabel)?.textContent)).toEqual([
+    undefined, '助手', '用户', '系统',
   ]);
   expect(trace.queryByText('当前输入提示词')).not.toBeInTheDocument();
   expect(within(traceDetails).queryByText('用户输入', {selector: 'pre'})).not.toBeInTheDocument();

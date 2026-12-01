@@ -37,15 +37,15 @@ it('按调用 ID 配对入参和返回，两个同名工具不会相互覆盖', 
   render(<AgentToolSteps steps={steps} />);
   expandTrace();
   fireEvent.click(screen.getByText(/^第 1 轮/));
-  const [first, second] = screen.getAllByText('lookup');
-  fireEvent.click(first);
-  const shanghai = within(first.closest('details')!);
+  const [newer, older] = screen.getAllByText('lookup');
+  fireEvent.click(older);
+  const shanghai = within(older.closest('details')!);
   expect(shanghai.getByText(/"city": "上海"/)).toBeVisible();
   expect(shanghai.getByText(/"temperature": 23/)).toBeVisible();
   expect(shanghai.getByText('调用 ID：c1')).toBeVisible();
-  expect(second.closest('details')).not.toHaveAttribute('open');
-  fireEvent.click(second);
-  const beijing = within(second.closest('details')!);
+  expect(newer.closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(newer);
+  const beijing = within(newer.closest('details')!);
   expect(beijing.getByText(/"city": "北京"/)).toBeVisible();
   expect(beijing.getByText('服务拒绝请求')).toBeVisible();
   expect(beijing.getByText('调用 ID：c2')).toBeVisible();
@@ -106,6 +106,11 @@ it('按轮展示思考和工具，并保留没有思考或工具的最终回复�
     result: { content: '这是工具执行后的最终回答。' },
   }]} />);
   expandTrace();
+  const list = screen.getAllByRole('list')[0] as HTMLOListElement;
+  expect(list.reversed).toBe(true);
+  expect(list).not.toHaveAttribute('start');
+  expect(list.children[0]).toHaveTextContent('第 3 轮');
+  expect(list.children[1]).toHaveTextContent('第 2 轮');
   const summary = screen.getByText(/^第 2 轮/);
   const round = summary.closest('details');
   expect(round).not.toHaveAttribute('open');
@@ -126,7 +131,7 @@ it('按轮展示思考和工具，并保留没有思考或工具的最终回复�
   expect(round).not.toHaveAttribute('open');
 });
 
-it('乱序事件按归档序号排列，工具合并后保留在发起位置', () => {
+it('乱序事件倒序展示，工具合并后保留在发起位置', () => {
   render(<AgentToolSteps steps={[{
     execution_id: 'a'.repeat(32), sequence: 6, turn: 1, kind: 'tool_result', tool: 'lookup',
     call_id: 'c1', status: 'completed', duration_ms: 15, summary: '', result: {content: '晴'},
@@ -144,13 +149,16 @@ it('乱序事件按归档序号排列，工具合并后保留在发起位置', (
   }]} />);
   expandTrace();
   fireEvent.click(screen.getByText('第 1 轮'));
-  const lane = within(screen.getByRole('list', {name: '第 1 轮轨迹'}));
+  const list = screen.getByRole('list', {name: '第 1 轮轨迹'}) as HTMLOListElement;
+  expect(list.reversed).toBe(true);
+  expect(list).not.toHaveAttribute('start');
+  const lane = within(list);
   const nodes = lane.getAllByRole('listitem');
   expect(nodes).toHaveLength(3);
-  expect(nodes[0]).toHaveTextContent('模型输出');
+  expect(nodes[0]).toHaveTextContent('系统警告');
   expect(nodes[1]).toHaveTextContent('工具lookup');
   expect(nodes[1]).toHaveTextContent('已完成 · 15 ms');
-  expect(nodes[2]).toHaveTextContent('系统警告');
+  expect(nodes[2]).toHaveTextContent('模型输出');
   fireEvent.click(lane.getByText('lookup'));
   expect(within(nodes[1]).getByText(/"city": "上海"/)).toBeVisible();
   expect(within(nodes[1]).getByText('晴')).toBeVisible();

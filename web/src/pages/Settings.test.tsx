@@ -18,6 +18,32 @@ const snapshot = {
 };
 
 describe('配置编辑', () => {
+  it('只在定时模式显示 Cron，保存时提交模式和独立档案开关', async () => {
+    let submitted: unknown;
+    const fields = [
+      { name: 'chat_auto_decision_person_profile_enabled', description: '启用人物档案归纳', kind: 'boolean', value: true },
+      { name: 'chat_auto_decision_memory_trigger_mode', description: '记忆归纳触发模式', kind: 'string', value: 'message' },
+      { name: 'chat_auto_decision_memory_cron', description: '记忆归纳 Cron', kind: 'string', value: '' },
+    ].map(field => ({ ...field, nullable: false, secret_is_set: false, restart_required: false }));
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      if (init?.method === 'PATCH') submitted = JSON.parse(init.body);
+      return Response.json({ ...snapshot, fields });
+    }));
+    render(<Settings token="offline-token" />);
+    fireEvent.click(await screen.findByRole('button', { name: '自动决策' }));
+    const mode = await screen.findByLabelText('记忆归纳触发模式');
+    expect(screen.queryByLabelText('记忆归纳 Cron')).not.toBeInTheDocument();
+    await chooseSelect(mode, '定时模式');
+    fireEvent.change(screen.getByLabelText('记忆归纳 Cron'), { target: { value: '0 3 * * *' } });
+    fireEvent.click(screen.getByLabelText('启用人物档案归纳'));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(submitted).toEqual({ expected_revision: 1, values: {
+      chat_auto_decision_person_profile_enabled: false,
+      chat_auto_decision_memory_trigger_mode: 'cron',
+      chat_auto_decision_memory_cron: '0 3 * * *',
+    } }));
+  });
+
   it('完整配置可跨非插件分类修改字段并排除插件配置', async () => {
     // 完整配置只提交平台字段，插件字段仍由独立插件页管理。
     vi.mocked(ApiClient.prototype.plugins).mockResolvedValue([]);

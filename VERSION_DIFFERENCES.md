@@ -85,6 +85,110 @@
 
 ## 变更记录
 
+### 2026-12-01（设计对象更正为自我演进：文档核对通过）
+
+- 仓库：`agentBot`。将上一版草案改名为 `docs/SELF_EVOLUTION_DESIGN.md`，统一使用「自我演进」称呼，补充它与既有习惯演化、心情和自我演讲的区分；同步调整 `.gitignore` 和文档链接。
+- 影响：仅文档名称、用语、现状对照及跟踪规则。保留用户方向、独立工具、情绪人格变化与独立记忆空间的设计，不修改两仓运行行为。
+- 实际结果：使用 [自我演进设计原理](docs/SELF_EVOLUTION_DESIGN.md) 归档目标设计；「自我演讲」只作为现状对照，不属于本轮设计对象。
+- 验证：`git diff --check -- .gitignore VERSION_DIFFERENCES.md`、Markdown 链接和行尾空白检查通过，确认新路径可被 Git 跟踪且旧草案路径已移除。未运行应用测试。
+
+### 2026-12-01（自我演讲目标重定：设计已修订，尚未实现）
+
+- 仓库：`agentBot`。修订主仓自我演讲专题；租户仓没有该入口，本轮不涉及共同接口或同步。
+- 计划：把 `docs/SELF_REFLECTION_DESIGN.md` 的主目标改为用户引导下的 Agent 自我演化，补齐独立工具配置、最近记忆／历史对话／任务读取、情绪人格更新和独立记忆空间，允许新增表。旧 `reflect` 检查点只作为现状对照。
+- 影响：本轮只修订设计文档，不改代码、API、页面或 SQL；不把目标设计标记为已实现。
+- 验证计划：逐项核对用户提出的目标与设计验收标准，并检查 Markdown 链接和空白差异。
+- 实际结果：当时以自我演讲为名改写的草案（现见[自我演进设计原理](docs/SELF_EVOLUTION_DESIGN.md)）明确了用户设定长期方向、生效状态进入后续对话和任务；具体表结构和迁移尚未设计。
+- 验证：五项目标逐项核对，Markdown 相对链接和行尾空白检查通过，`git diff --check -- VERSION_DIFFERENCES.md` 通过。仅修改文档，未运行应用测试。
+
+### 2026-12-01（新增自我演讲设计原理文档：完成）
+
+- 仓库：`agentBot`。
+- 计划：新增 `docs/SELF_REFLECTION_DESIGN.md`，记录自我演讲的目标、状态模型、证据边界、决策权限、唤醒排期、失败处理、成本控制和验证原则；在 `.gitignore` 中仅放行该文档，确保可被 Git 跟踪。
+- 影响：项目设计归档与持续智能体维护文档；不改运行代码、页面、API、SQL 或租户仓库。
+- 实际结果：已归档当前消息、Cron 和手动触发机制，区分模型建议、宿主执行与回执，并说明格式校验无法保证内容有据；没有改变运行行为。
+- 验证：对照 `src/agent_bot/autonomy/`、管理页面及记忆归纳设计核对文档；`git diff --check -- .gitignore VERSION_DIFFERENCES.md`、Markdown 相对链接和行尾空白检查通过，用 `git ls-files --others --exclude-standard -- docs/SELF_REFLECTION_DESIGN.md` 确认新文档可跟踪。仅修改文档及其 Git 跟踪规则，未运行测试或模型。
+
+### 2026-12-01（记忆归纳触发模式：两仓实现，扩展验证部分通过）
+
+- 仓库：`agentBot`、`taobot-tenant`。两仓同步人物档案开关和触发配置；自我演讲只在主仓接入，租户仓不恢复已移除的持续智能体。
+- 计划：在「机器人配置 → 自动决策」新增独立人物档案开关、消息／定时选择和定时 Cron 校验。保持共享记忆取证范围、心情和已有档案不变。
+- 验证计划：两仓使用固定时间、决策替身验证配置与人物档案触发，主仓另验证自我演讲在消息、Cron 和手动触发下的行为；运行设置页定向测试、类型检查和定向 Ruff。
+- 实际结果：两仓共同字段、校验及人物档案触发已同步，无 SQL 迁移、新依赖或发布。主仓自我演讲按当前模式自动触发，切换不影响手动唤醒；租户仓仅处理按平台或租户隔离的人物档案。详见[设计](docs/PERSON_PROFILE_MOOD_DESIGN.md)。
+- 验证：`uv run --no-sync pytest --no-cov --allow-hosts=127.0.0.1,::1` 定向运行 `tests/agent/test_person_state.py tests/autonomy/test_reflection_details.py tests/unit/test_core_runtime.py`，29 项通过，设置测试 60 项通过。扩展测试初跑 188 项通过、6 项失败；修正仍按旧周期驱动的经验测试后，该用例与两个自我循环用例重跑通过。其余 5 项在加载 `HEAD` 源码后也失败：异步演进的 `AI_NOT_INITIALIZED`（2 项）、绑定 Agent 工具循环的 `AGENT_INTERNAL_ERROR`（2 项）、普通对话演进无偏好条目（1 项），未改动这些路径。
+- 前端初跑 3 项既有设置页测试达到 5 秒时限，使用 `npm --prefix web test -- --run --testTimeout 15000 src/pages/Settings.test.tsx` 验证 32 项通过；`npm --prefix web run typecheck`、改动文件 `uv run --no-sync ruff check`、`git diff --check` 通过。未验证生产环境；停机或未轮询到的 Cron 分钟不补跑。
+
+### 2026-12-01（持续智能体自我演讲唤醒：回归通过，离线套件未通过）
+
+- 仓库：`agentBot`。`taobot-tenant` 当前没有持续智能体和自我演讲入口，不涉及共同功能或租户仓同步。
+- 计划：修复自我循环在同一时间段内再次唤醒时复用已结束任务的问题；创建新一轮时同时推进唤醒时间，避免失败或拒绝后每次轮询都新建任务。
+- 影响：「持续智能体 → 自我演讲」的手动唤醒及后台排期；不改生成内容、任务授权、页面/API 契约或数据库结构。
+- 验证计划：使用固定时钟、临时 SQLite 和模型替身验证同段手动唤醒、同段到期及失败后的轮询，运行持续智能体离线测试和定向 Ruff。
+- 实际结果：每轮自我循环使用独立请求键，创建任务时在同一事务内推进唤醒时间，并关联实际任务的唤醒审计。成功后的模型唤醒间隔及已有预算和权限校验不变。见[自我循环设计](docs/persistent-agent.md#自我循环当前实现)。
+- 验证：`uv run --no-sync pytest -q --no-cov '--allow-hosts=127.0.0.1,::1' tests/autonomy`，108 项通过（含同段手动唤醒、同段到期和失败后不立即重建），3 项失败。`test_agent_binding.py` 两项文字工具循环未进入替身模型，报 `AGENT_INTERNAL_ERROR`；`test_evolution_memory.py` 一项普通聊天偏好演进未生成档案。失败路径未启用自我循环或不经过其排期；本次未修复，按失败即停规则未继续运行 Ruff。未连接真实模型或部署。
+
+### 2026-11-30（QQ 当前心情移入消息来源：两仓同步，定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；先更新人物档案与心情设计，再将 QQ Agent 本轮的心情提示移入服务端生成的 `[QQ消息来源]` 块，移除独立元数据中的心情副本。
+- 影响：仅改模型输入中的心情位置；保留消息时间、身份、共享档案、管理端对话和原有心情读取规则，不改 QQ 原文、页面或数据库。
+- 验证计划：两仓离线验证模型收到的来源块、心情关闭及非 QQ 上下文，并检查改动文件的 Ruff 和空白差异。
+- 实际结果：有服务端 QQ 来源块时，心情仅出现在块内的最后一行；没有分数时不添加，零分正常显示。人物档案及没有 QQ 来源块的对话保持原有系统上下文，不识别正文中的仿写标签。见[人物档案与心情设计](docs/PERSON_PROFILE_MOOD_DESIGN.md)。
+- 验证：两仓使用 `uv run --no-sync pytest --no-cov --allow-hosts=127.0.0.1,::1` 运行 `tests/agent/test_person_state.py`、`tests/unit/chat/test_prompting_limits.py`、`tests/unit/test_auto_speak_metadata.py`，主仓另运行 `tests/agent/test_system_prompt.py`；主仓 54 项、租户仓 38 项通过。两仓改动的 Python 文件通过 `uv run --no-sync ruff check`。未联机调用 QQ 或模型，未部署。
+
+### 2026-11-30（会话记录执行轨迹倒序编号：两仓同步，定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；调整会话记录及关联调用详情的执行轨迹，最新展示项在前，序号从最大值向下递减到 1。
+- 租户版复用与主仓相同的 Agent 分轮轨迹，移除会话详情中独立的附件入口；保留独立执行详情和媒体记录的附件，不改接口、归档、数据或权限。
+- 验证计划：两仓分别验证 Agent 分轮与轮内倒序、系统调用倒序、附件入口移除，运行前端类型检查及改动文件空白检查。
+- 实际结果：两仓会话及关联调用统一使用倒序轨迹和递减编号；移除附件弹窗入口，保留独立执行详情和媒体记录的附件。设计见 [详情执行轨迹](docs/CALL_RECORD_SOURCE_DESIGN.md#详情执行轨迹)。
+- 验证：`npm --prefix web test -- --run --maxWorkers=1 --testTimeout=20000` 定向运行 `AgentToolSteps`、`AgentRunDetail`、`RecordDialogs`，并选测 `CallRecords`、`SystemCalls` 轨迹用例，主仓 19 项、租户仓 16 项通过。主仓首轮两项在弹窗可见前断言失败，改为等待可见后通过；澄清编号方向后，主仓重验 5 项、租户仓重验 3 项通过。两仓 `npm --prefix web run typecheck` 和改动文件 `git diff --check` 通过。
+- 边界：仅改前端展示，租户已有归档缺失的字段不补写；未构建静态资源或部署。
+
+### 2026-11-30（本机桃桃双图参考更换底图：部分完成，验证未通过）
+
+- 仓库：`agentBot`；仅同步当前实例的 `taotao-qwen-dual-reference`，不涉及租户仓、应用代码或数据库结构。
+- 计划：将 ComfyUI 已保存的新底图同步到 API 配对文件和工作流登记的第 27 节点；保留用户上传槽、其他工作流和管理员设置。
+- 实际结果：本机 `api/桃桃双图参考-api.json` 的第 27 节点已指向新底图；用户保存的画布未修改，工作流数据库仍使用旧底图。
+- 验证：通过 `Get-FileHash -Algorithm SHA256` 和 `.venv\Scripts\python.exe -B -` 核对新图及受控副本，两者摘要一致，均为 1152×1280 的 RGB PNG。运行中的 ComfyUI `GET /object_info/LoadImage` 未列出该 `chat-reference/` 路径，检查在写库前停止；未执行请求准备、数据库写入或生图。
+- 未解决风险：尚未验证运行中的 ComfyUI 能否按受控子目录路径加载此图，机器人尚未切换底图。
+
+### 2026-11-30（管理员机器人配置切换平台与租户：两仓同步，定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；范围为管理端「机器人配置」。
+- 主仓保留单实例平台设置的既有读写路径，并同步表单范围提示；租户仓「全部租户」表示可编辑平台默认设置，不做批量保存，选中具体租户时只读写该租户。不改插件页、API、数据库或运行时。
+- 实际结果：主仓平台 `Settings` 继续读写 `/api/v1/settings` 并显示平台默认设置说明；租户仓「全部租户」挂载同一平台表单，具体租户仍使用租户配置接口，平台保存不批量修改租户。不改插件页、API、数据库或运行时。
+- 验证：主仓 `npm --prefix web run typecheck`；`npm --prefix web test -- --run --maxWorkers=1 --testTimeout=25000 src/App.test.tsx -t '管理员无需切换平台表单|机器人配置默认'`（2 项通过）；两仓目标 `git diff --check` 通过。
+- 未解决风险：租户仓的单实例平台设置仍由平台接口和现有字段权限控制，不改变运行时对租户配置的隔离规则。
+
+### 2026-11-30（QQ 临时记忆晋级与七天有效期：两仓同步，定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；同步修改 QQ 临时记忆的个人晋级提交和临时可见范围，先更新记忆漏斗设计。
+- 影响：达标后仍严格核验本人来源并由晋级审核决定；通过即直接保存，新增个人长期记忆有效期七天。确有新增回执的话题不再参与临时分类候选、召回、列表和计数；保留原始保留期、来源和重放保护。旧长期事实以及去重命中的有效期不变；不重放历史、不改表结构、知识审核或租户边界。
+- 页面：在漏斗问号和临时记忆列表说明审核通过后直接转入长期记忆及七天有效期。
+- 实际结果：晋级模型批准即按本人来源直接写入，不再发起 `apply_memory`；仅新建记录设置七天有效期。用已提交的新增回执将话题排除出临时列表、统计、分类及召回；拒绝、无效输出及去重不触发转出，已归档详情仍可核对来源。见 [个人晋级设计](MEMORY_FUNNEL.md#个人晋级直写与七天有效期已实现)。
+- 后端验证：`PYTHONPATH=src;tests`，用 `uv run --no-sync pytest -q --no-cov --disable-socket --allow-hosts=127.0.0.1,::1` 运行 `tests/unit/test_memory_context.py`、`tests/unit/test_memory_buffer.py`、`tests/unit/test_memory_statistics.py`、`tests/admin/test_knowledge_routes.py`，租户另测 `tests/integration/test_admin_tenant_scope.py` 的日志及两项记忆统计隔离。首轮主仓 52 项、租户 58 项通过，各 1 项失败：人格演变旧替身缺少启用范围方法；补齐替身后，两仓重验晋级的三个分支及管理端归档用例，各 4 项通过，未修改人格演变业务。目标 `uv run --no-sync ruff check` 首轮发现 SQL 拼接行超长，拆行后通过。
+- 前端验证：两仓 `npm --prefix web run typecheck` 通过，`npm --prefix web test -- --run --bail 1 --maxWorkers=1 --testTimeout=25000 src/components/MemoryCenter.test.tsx src/App.test.tsx -t '基础概况|记忆中心|长期记忆栏目|分别显示临时话题|手机底栏'` 各 6 项通过。
+- 边界：使用既有表结构与有效期字段，未连接真实 MySQL、QQ 或生产环境，未回填历史有效期或部署。
+
+### 2026-11-30（长期记忆召回统计漏记：两仓同步，定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；只调整已完成的长期标签记忆召回回执。离线复现：一次带父请求 ID 的命中与一次无父请求 ID 的未命中，统计只收到前者，错误显示 100%。
+- 影响：未绑定父请求的真实召回使用本次唯一回执标识计数；租户版的语义及词项结果提交同时登记已授权归属，防止无目录预读时漏入租户分母。不改变时间区间、命中标准、召回排序、页面、晋级或表结构，不回填历史。
+- 验证计划：两仓离线覆盖有父请求的命中、无父请求的标签及查询未命中、空分母、状态接口和租户隔离，并运行目标 Ruff 及差异空白检查。
+- 实际结果：两仓对实际完成的独立召回生成回执，原有父请求关联保留；租户版词项和语义结果同事务登记归属。回归样本 1 次命中、2 次未命中，命中率为 1/3；只有本租户的零命中显示 0%，无样本仍未知。见 [召回设计](MEMORY_FUNNEL.md#召回回执补齐已实现)。
+- 验证：设置 `PYTHONPATH=src;tests`，运行 `uv run --no-sync pytest -q --no-cov -x --disable-socket --allow-hosts=127.0.0.1,::1`，执行 `tests/unit/test_memory_statistics.py`、`tests/unit/test_memory_lifecycle.py` 的 `test_usage_counts_successful_recall_without_reply` 与 `test_failed_recall_rolls_back_usage`、`tests/admin/test_ai_routes.py::test_status_memory_statistics_uses_utc_dates_and_independent_errors`；主仓 7 项通过，租户仓加上 `tests/integration/test_admin_tenant_scope.py` 的首次查询与记忆统计租户边界用例共 9 项通过。两仓目标 `ruff check` 与 `git diff --check` 通过。
+- 已知范围外失败：扩展运行的 `tests/unit/test_memory_recall_fallback.py` 在主仓工具描述断言、租户仓索引提示语断言失败；已对照各仓 `HEAD` 的原实现及断言，未修改这些路径。未读生产数据或补写旧回执；临时记忆晋级与 7 天有效期不在本轮。
+
+### 2026-11-30（记忆中心概况与栏目布局：两仓同步，定向验证通过）
+
+- 仓库：`agentBot`、`taobot-tenant`；本轮仅调整记忆中心展示及其只读统计。先更新记忆漏斗设计。
+- 影响：以当前有效缓冲的实际数量展示漏斗，规则移入问号提示；补充今日召回的命中与未命中数，日志独立页签，QQ 临时话题更名为 QQ 临时记忆，移除页面标题区。不改召回算法、晋级、期限、权限或表结构。
+- 实施细化：仅租户版在实时缓冲写入时复用现有作用域登记，使没有关联话题的实时内容也能在所属租户统计中出现。不猜测历史匿名归属。
+- 验证计划：两仓核验有效缓冲的按类计数与到期边界、概况与日志切换、TypeScript 类型、目标 Ruff 和差异空白检查。
+- 实际结果：两仓同步展示今日召回命中与未命中、有效话题及实时内容；规则移入问号悬浮与聚焦提示，日志改为按需加载的独立页签，移除记忆中心页头并更名临时记忆栏目。见 [记忆漏斗](MEMORY_FUNNEL.md#基础概况汇总已实现)。租户版沿用原有归属规则登记实时内容，历史未知归属不回填。
+- 验证：设置 `PYTHONPATH=src;tests`，运行 `uv run --no-sync pytest -q --no-cov -x --disable-socket --allow-hosts=127.0.0.1,::1 tests/admin/test_knowledge_routes.py -k 'buffer or require_admin_auth'`，主仓 3 项通过；租户仓加入 `tests/unit/test_memory_context.py` 及 `ttl` 筛选，共 7 项通过。两仓 `npm --prefix web run typecheck`、目标文件 `uv run --no-sync ruff check`、`git diff --check` 通过；`npm --prefix web test -- --run --bail 1 --maxWorkers=1 --testTimeout=25000 src/components/MemoryCenter.test.tsx src/App.test.tsx -t '基础概况|记忆中心|长期记忆栏目|分别显示临时话题|手机底栏'` 各 6 项通过。首次检查发现测试行过长和租户实时缓冲缺少归属，已修正。
+- 待处理：长期记忆召回率持续 100% 的原因、临时记忆晋级入库与 7 天有效期另行实施；本轮不改这些逻辑，不部署。
+
 ### 2026-11-30（QQ 多条回复识别数组外时间前缀）
 
 - 仓库：`agentBot`、`taobot-tenant`；计划调整多条回复解析器、时间标记清理及直接测试。请求 `auto-82e5b6d0582a489a9c736f1a67dbec96` 的数组前带 QQ 时间标记，旧解析将整个数组作为一条纯文本，日志记录一次投递。

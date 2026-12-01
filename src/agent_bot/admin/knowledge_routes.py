@@ -23,7 +23,7 @@ from agent_bot.knowledge.contracts import (
     TagCount,
 )
 from agent_bot.knowledge.errors import KnowledgeError
-from agent_bot.memory.buffer import BufferTopic, BufferTopicDetail
+from agent_bot.memory.buffer import BufferStatistics, BufferTopic, BufferTopicDetail
 from agent_bot.memory.contracts import (
     MemoryCleanup,
     MemoryCleanupPreview,
@@ -190,6 +190,12 @@ def install_knowledge_routes(router: APIRouter, runtime) -> None:
     ):
         """复盘只向已认证管理员提供，日期游标支持逐页追踪历史快照。"""
         return await memory("admin_reviews", limit=limit, before=before)
+
+    @router.get("/memory-buffer/statistics", response_model=BufferStatistics)
+    async def buffer_statistics():
+        """记忆中心只读取缓冲存量，不拉取话题标题或来源。"""
+        async with runtime.lease(read_only=True):
+            return await runtime.buffer_inspection.statistics(now=datetime.now(timezone.utc))
 
     @router.get("/memory-buffer/topics", response_model=CatalogPage[BufferTopic])
     async def buffer_topics(page: int = Query(1, ge=1), limit: int = Query(10, ge=1, le=100)):

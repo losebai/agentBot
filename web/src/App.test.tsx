@@ -17,6 +17,7 @@ it('管理员无需切换平台表单即可修改并保存平台配置', async (
   render(<App />);
   fireEvent.click(getVisibleButton('机器人配置', await screen.findByLabelText('主导航')));
   const panel = screen.getByRole('heading', { name: '机器人配置' }).closest<HTMLElement>('.page-content')!;
+  expect(within(panel).getByText(/正在编辑平台默认设置/)).toBeVisible();
   expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
   fireEvent.click(within(panel).getByText('LLM设置', { selector: 'button' }));
   expect(await within(panel).findByLabelText('温度')).toHaveValue(0.7);
@@ -53,6 +54,9 @@ async function findVisibleDialog(title: string) {
 /** 使用离线响应验证登录流程，避免连接真实后端或机器人。 */
 function managementResponse(url: string) {
   if (url.includes('/evolution/person-state')) return Response.json({ profile: [], mood: 80 });
+  if (url.endsWith('/memory-buffer/statistics')) return Response.json({
+    topic_count: 0, eligible_topic_count: 0, realtime_count: 0,
+  });
   if (url.endsWith('/plugins')) return Response.json([]);
   return url.endsWith('/bots')
     ? Response.json([{ id: '123456', adapter: 'OneBot V11' }])
@@ -106,7 +110,6 @@ it('主导航从记忆中心管理知识条目，离开后卸载栏目', async (
   vi.stubGlobal('fetch', vi.fn(async url => {
     const path = String(url);
     if (path.endsWith('/auth')) return Response.json({password_required: false});
-    if (path.includes('/memory-buffer/topics?')) return Response.json({items: [], total: 0, next_cursor: null});
     if (path.endsWith('/status')) return Response.json({
       ...await managementResponse(path).json(),
       memory_statistics: {memory_count: 0, recall_count: 0, recall_hit_count: 0, recall_rate: null},
@@ -265,7 +268,7 @@ it('手机底栏只显示一级入口，角色和其他页面从左侧子菜单�
   expect(within(moreDrawer).queryByRole('button', { name: '自我演进' })).not.toBeInTheDocument();
   expect(within(moreDrawer).queryByRole('button', { name: '标签与知识库' })).not.toBeInTheDocument();
   fireEvent.click(within(moreDrawer).getByRole('button', { name: '记忆中心' }));
-  expect(screen.getByRole('heading', { name: '记忆中心' })).toBeVisible();
+  expect(screen.getByRole('tablist', { name: '记忆中心栏目' })).toBeVisible();
 });
 
 it('查询登录模式失败时显示错误，不能误进入系统', async () => {

@@ -79,6 +79,8 @@ async def serve(
             try:
                 current = await finish_database_write(settings.load)
                 delay = current.config.chat_config_refresh_interval_seconds
+                if current.config.chat_auto_decision_memory_trigger_mode == 'cron':
+                    delay = min(delay, 5)
                 if once:
                     await review_once(KnowledgeReviewStore(params, connect=pool.connect),
                                       ai, current.config)
@@ -96,7 +98,15 @@ async def serve(
                                 ai, current.config,
                             )
                             try:
-                                await service.run_once(profile["id"])
+                                config = current.config
+                                reflection_cron = (
+                                    config.chat_auto_decision_memory_cron
+                                    if config.chat_auto_decision_memory_trigger_mode == 'cron'
+                                    else None
+                                )
+                                await service.run_once(
+                                    profile["id"], reflection_cron=reflection_cron,
+                                )
                             except Exception as error:
                                 if once:
                                     raise

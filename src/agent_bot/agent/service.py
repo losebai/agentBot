@@ -22,7 +22,7 @@ from agent_bot.agent.errors import PARTIAL_REPLY_ERRORS, AgentError
 from agent_bot.agent.model_routing import AgentModelRouter
 from agent_bot.agent.persona import compose_system_prompt
 from agent_bot.agent.tools.policy import LEGACY_TOOLS
-from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS
+from agent_bot.ai.context import DEFAULT_CONTEXT_MAX_CHARS, qq_source_with_mood
 from agent_bot.ai.contracts import TokenUsage
 from agent_bot.ai.errors import AiError
 from agent_bot.database_pool import finish_database_write
@@ -139,7 +139,7 @@ class AgentService:
         if not messages or messages[-1].role != "user":
             messages.append(TurnMessage(role="user", text=request.prompt))
         habits = ''
-        person = ''
+        mood = profile = ''
         if request.role_snapshot is not None:
             messages.insert(0, TurnMessage(role="system", text=request.role_snapshot))
         elif snapshot.agent:
@@ -152,9 +152,15 @@ class AgentService:
                 habits = await self.evolution.suggestions(
                     snapshot.agent.id if snapshot.agent else None, request, authority,
                 )
-                person = await self.evolution.person_context(
+                mood, profile = await self.evolution.person_context(
                     snapshot.agent.id if snapshot.agent else None,
                 )
+        if mood and authority.entry == "qq" and request.messages:
+            text = qq_source_with_mood(request.messages[-1], mood)
+            if text is not None:
+                messages[-1] = messages[-1].model_copy(update={"text": text})
+                mood = ''
+        person = "\n".join(part for part in (mood, profile) if part)
         images = ()
         if has_images:
             if len(request.image_urls or request.attachment_ids or request.image_material_ids

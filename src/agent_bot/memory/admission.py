@@ -1,13 +1,14 @@
 """在话题取得资格后，以真实 QQ 来源申请写入本人标签记忆。"""
 
 import json
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from time import monotonic
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from agent_bot.ai.automatic_decision import AutomaticDecisionService, _unique_object
+from agent_bot.ai.automatic_decision import _unique_object
 from agent_bot.ai.call_origin import automatic_decision_scope
 from agent_bot.ai.contracts import TextRequest
 from agent_bot.ai.errors import AiError
@@ -17,7 +18,7 @@ from agent_bot.integrations.tagged_memory_store import (
     TaggedMemoryStore,
     TaggedMemoryStoreError,
 )
-from agent_bot.memory.buffer import PromotedTopic
+from agent_bot.memory.buffer import TOPIC_ADMISSION_PREFIX, PromotedTopic
 from agent_bot.memory.policy import normalized_content
 from agent_bot.models import ChatMessage, LlmRequestOptions
 from agent_bot.services.request_deadline import remaining_timeout
@@ -60,11 +61,11 @@ _DECISION = TypeAdapter(Annotated[_Reject | _Save, Field(discriminator="action")
 
 
 class TopicAdmission:
-    """先生成有界提案，再走标签记忆的来源验证、准入与去重。"""
+    """晋级审核据原话批准后，直接走标签记忆的来源验证和去重。"""
 
-    def __init__(self, memories: TaggedMemoryStore, decision: AutomaticDecisionService) -> None:
-        """复用当前运行时的存储和统一决策服务。"""
-        self._memories, self._decision = memories, decision
+    def __init__(self, memories: TaggedMemoryStore) -> None:
+        """沿用本人长期记忆的事务、来源和保留期字段。"""
+        self._memories = memories
 
     async def save(
         self, topic: PromotedTopic, binding: ConversationSourceBinding, *,
@@ -110,8 +111,9 @@ class TopicAdmission:
                         key=f"buf:{choice.kind}:{digest}", content=excerpt,
                         tags=tuple(choice.tags), source_excerpt=excerpt,
                         observed_at=evidence.observed_at, retention_reason=_RETENTION[choice.kind],
+                        valid_until=datetime.now(timezone.utc) + timedelta(days=7),
                         # 回执绑定实际话题；同一事件落在不同缓冲作用域时也不会串联。
-                        operation_id=f"topic-admission:{topic.id}",
+                        operation_id=f"{TOPIC_ADMISSION_PREFIX}{topic.id}",
                     ),
                 )
             except (ValueError, RecursionError) as error:
@@ -131,7 +133,6 @@ class TopicAdmission:
             try:
                 await MemorySession(
                     self._memories, identity, deadline_at=deadline,
-                    automatic_decision=self._decision,
                 ).execute(arguments)
             except TaggedMemoryConflictError as error:
                 raise AiError("MEMORY_PROMOTION_CONFLICT", status_code=409) from error

@@ -18,6 +18,23 @@ def update(revision, **values):
     return SettingsUpdate(expected_revision=revision, values=values)
 
 
+def test_memory_cron_requires_valid_expression_before_saving(admin_store, admin_runtime):
+    """无效表达式不推进修订；开关和定时配置一起保存并重新读取。"""
+    manager = service(admin_store, admin_runtime)
+    for cron in ('', '60 3 * * *', '*/0 3 * * *', '0 3 * *'):
+        with pytest.raises(ValidationError, match='chat_auto_decision_memory_cron'):
+            manager.update(update(1, chat_auto_decision_memory_trigger_mode='cron',
+                                  chat_auto_decision_memory_cron=cron))
+    assert manager.read().database_revision == 1
+    manager.update(update(1, chat_auto_decision_person_profile_enabled=False,
+                          chat_auto_decision_memory_trigger_mode='cron',
+                          chat_auto_decision_memory_cron='0,30 3-5/2 * * 1-5'))
+    saved = admin_store.load().config
+    assert saved.chat_auto_decision_person_profile_enabled is False
+    assert saved.chat_auto_decision_memory_trigger_mode == 'cron'
+    assert saved.chat_auto_decision_memory_cron == '0,30 3-5/2 * * 1-5'
+
+
 def test_read_never_discloses_secrets(admin_store, admin_runtime):
     snapshot = service(admin_store, admin_runtime).read()
     body = snapshot.model_dump_json()

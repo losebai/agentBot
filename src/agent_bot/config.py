@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -30,6 +31,7 @@ from agent_bot.keyword_reply import (
     contains_disallowed_control,
     normalize_keyword,
 )
+from agent_bot.memory.cron import parse_memory_cron
 from agent_bot.memory.promotion import DEFAULT_PROMOTION_POLICY, PromotionPolicy
 from agent_bot.models import REASONING_EFFORTS
 from agent_bot.onebot_config import OneBotAccountConnection, validate_account_connections
@@ -216,6 +218,9 @@ class PluginConfig(BaseModel):
     # 总决策不替代各功能开关、访问策略与来源证据校验。
     chat_auto_decision_enabled: bool = False
     chat_auto_decision_mood_enabled: bool = True
+    chat_auto_decision_person_profile_enabled: bool = True
+    chat_auto_decision_memory_trigger_mode: Literal['message', 'cron'] = 'message'
+    chat_auto_decision_memory_cron: str = Field(default='', max_length=128, validate_default=True)
     # 独立授权后台审核记忆漏斗送审的群聊话题。
     chat_auto_decision_knowledge_enabled: bool = False
     chat_auto_decision_memory_buffer_enabled: bool = False
@@ -472,6 +477,14 @@ class PluginConfig(BaseModel):
         if any(not re.fullmatch(r"[1-9][0-9]{4,19}", item) for item in groups):
             raise ValueError("invalid greeting group ID")
         return groups
+
+    @field_validator('chat_auto_decision_memory_cron')
+    @classmethod
+    def validate_memory_cron(cls, value: str, info: ValidationInfo) -> str:
+        """定时模式必须有合法表达式，消息模式允许尚未设置 Cron。"""
+        if value or info.data.get('chat_auto_decision_memory_trigger_mode') == 'cron':
+            parse_memory_cron(value)
+        return value
 
     @model_validator(mode="after")
     def validate_python_background_capabilities(self) -> "PluginConfig":
@@ -1016,6 +1029,9 @@ class RuntimeConfig(PluginConfig):
 CONFIG_DESCRIPTIONS: dict[str, str] = {
     "chat_auto_decision_enabled": "统一自动决策总开关",
     "chat_auto_decision_mood_enabled": "启用 Agent 心情",
+    "chat_auto_decision_person_profile_enabled": "启用人物档案归纳",
+    "chat_auto_decision_memory_trigger_mode": "记忆归纳触发模式",
+    "chat_auto_decision_memory_cron": "记忆归纳 Cron",
     "chat_auto_decision_knowledge_enabled": "启用知识收录判断",
     "chat_auto_decision_memory_buffer_enabled": "启用 QQ 语境记忆缓冲 (使用统一决策模型)",
     "chat_memory_buffer_promotion": (

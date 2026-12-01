@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agent_bot.agent.contracts import AgentRequest, ExecutionAuthority
-from agent_bot.ai.automatic_decision import AutomaticDecisionService
 from agent_bot.ai.call_records import CallRecordStore
 from agent_bot.ai.contracts import TextRequest
 from agent_bot.ai.errors import AiError
@@ -20,6 +19,7 @@ from agent_bot.config import RuntimeConfig
 from agent_bot.database import database_connector
 from agent_bot.evolution.rules import TRAITS
 from agent_bot.evolution.service import EvolutionService
+from agent_bot.integrations import memory_lifecycle
 from agent_bot.integrations.onebot.memory_source import queued_evolution_source
 from agent_bot.integrations.tagged_memory_store import TaggedMemoryStore
 from agent_bot.knowledge.review import KnowledgeReviewStore, review_once
@@ -74,6 +74,7 @@ def build_memory_runtime(tmp_path):
         config = RuntimeConfig(
             onebot_v11_access_token="offline-onebot-token-longer-than-thirty-two-characters",
             chat_session_secret=SECRET,
+            chat_auto_decision_enabled=archive,
             chat_auto_decision_memory_buffer_enabled=True,
             chat_auto_decision_model="model:1",
             chat_auto_decision_knowledge_enabled=knowledge,
@@ -86,7 +87,7 @@ def build_memory_runtime(tmp_path):
             records=CallRecordStore(params, connect=database_connector(params)),
             promotion_policy=settings.load().config.chat_memory_buffer_promotion,
             admission=TopicAdmission(
-                TaggedMemoryStore(params, secret=SECRET), AutomaticDecisionService(service, config),
+                TaggedMemoryStore(params, secret=SECRET),
             ) if archive else None,
             knowledge=KnowledgeReviewStore(params, connect=database_connector(params))
             if knowledge else None,
@@ -280,8 +281,10 @@ async def test_self_report_requires_original_user_excerpt(build_memory_runtime):
 
 
 @pytest.mark.parametrize("admission", ["save", "reject", "invalid"])
-async def test_promoted_topic_uses_tagged_memory_admission(build_memory_runtime, admission):
-    """仅首次达标送审，允许时旧消息用实际作者、引用与时间写入本人记忆。"""
+async def test_promoted_topic_uses_tagged_memory_admission(
+    build_memory_runtime, admission, monkeypatch,
+):
+    """仅首次达标送审；本人记忆创建后退出缓冲，七天后不再召回。"""
     context, classify, answer, path = build_memory_runtime(
         {"strategy": "message_count", "min_messages": 2}, archive=True,
     )
@@ -298,15 +301,34 @@ async def test_promoted_topic_uses_tagged_memory_admission(build_memory_runtime,
         "tags": ["表达偏好"],
     })
     second = qq_job(52)
+    before_approval = datetime.now(UTC)
     if admission == "invalid":
         with pytest.raises(AiError) as error:
             await ingest(context, second)
         assert error.value.code == "MEMORY_PROMOTION_INVALID"
     else:
         await ingest(context, second)
+    after_approval = datetime.now(UTC)
     await ingest(context, second)
-    await ingest(context, qq_job(53))
+    next_job = qq_job(53).model_copy(update={"memory_source_text": "我喜欢简洁的回复吗？"})
+    binding = queued_evolution_source(next_job, SECRET)
+    assert binding is not None
+    messages = (ChatMessage(role="user", content=next_job.prompt),)
+    enriched = await context.with_reply_context(messages, binding)
+    if admission == "save":
+        assert enriched == messages
+        answer.content = '{"action":"drop"}'
+    else:
+        assert any(first.memory_source_text in message.content for message in enriched[:-1])
+    await ingest(context, next_job)
     assert classify.await_count == 4
+    requests = [call.args[0] for call in classify.await_args_list]
+    assert [request.request_id for request in requests if not request.request_id.startswith(
+        "memory-context-",
+    )] == [f"memory-buffer-topic-{topic_id}"]
+    assert json.loads(requests[-1].prompt)["topics"] == (
+        [] if admission == "save" else [{"id": topic_id, "title": "排班"}]
+    )
 
     store = TaggedMemoryStore(
         DatabaseParams(backend="sqlite", sqlite_path=str(path)), secret=SECRET,
@@ -317,6 +339,9 @@ async def test_promoted_topic_uses_tagged_memory_admission(build_memory_runtime,
     if admission == "save":
         (record,) = records
         assert record.content == first.memory_source_text
+        assert record.valid_until is not None
+        assert before_approval + timedelta(days=7) <= record.valid_until
+        assert record.valid_until <= after_approval + timedelta(days=7)
         assert record.sources[0].source_ref == "qq:10001:51"
         assert record.sources[0].source_kind == "self_report"
         assert not store.execute(MemoryIdentity(
@@ -324,6 +349,7 @@ async def test_promoted_topic_uses_tagged_memory_admission(build_memory_runtime,
         ), read).records
         profiles = SimpleNamespace(
             read_traits=AsyncMock(return_value=dict.fromkeys(TRAITS, 0)), observe=AsyncMock(),
+            enabled_learning_scopes=AsyncMock(return_value=(None,)),
         )
         learner = EvolutionService(profiles, secret=SECRET, memories=store)
         try:
@@ -343,6 +369,12 @@ async def test_promoted_topic_uses_tagged_memory_admission(build_memory_runtime,
                        if call.kwargs.get("preference")]
         assert evidence["source_key"] == f"memory:{record.id}:{record.revision}"
         assert evidence["observed_at"] == record.sources[0].source_time
+        expires_at = record.valid_until.replace(tzinfo=None)
+        monkeypatch.setattr(memory_lifecycle, "utc_now", lambda: expires_at - timedelta(seconds=1))
+        assert [item.id for item in store.execute(identity, read).records] == [record.id]
+        monkeypatch.setattr(memory_lifecycle, "utc_now", lambda: expires_at)
+        assert not store.execute(identity, read).records
+        assert store.admin_get(record.id).sources == record.sources
     else:
         assert not records
 

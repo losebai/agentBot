@@ -527,8 +527,9 @@ async def test_failed_identity_does_not_starve_other_profiles(review_setup, stor
     expected = [profile['id'] for profile in await store.profiles()]
     visits, reached = [], asyncio.Event()
 
-    async def run_once(service, id):
+    async def run_once(service, id, *, reflection_cron):
         """首个身份产生真实业务错误码，后一个身份通知测试完成本轮观察。"""
+        assert reflection_cron is None
         visits.append(id)
         if id == expected[0]:
             raise AiError('MODEL_PRICE_OR_SELECTION_REQUIRED')

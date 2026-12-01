@@ -21,13 +21,13 @@ from agent_bot.autonomy.service import AutonomyService
 from agent_bot.autonomy.store import AutonomyStore
 
 
-async def setup_learning(store, memories, *, automatic=False):
+async def setup_learning(store, memories, *, reflection_cron=None):
     """完成一条有实际输出的文字任务，并由正常反思流程生成待验证经验。"""
     profile = await store.create_profile(profile_body(
         paused=False, model="model:1", input_cost_per_million=1, output_cost_per_million=1,
         daily_cost_limit=10, max_model_calls_per_day=30, max_attempts=1,
         allowed_actions=("draft", "reflect", "plan"), experience_learning=True,
-        self_cycle_enabled=automatic,
+        self_cycle_enabled=reflection_cron is not None,
     ))
     source = await store.create_task(profile["id"], TaskCreate(
         request_id="source", goal="整理部署资料", steps=(Step(action="draft"),),
@@ -43,12 +43,12 @@ async def setup_learning(store, memories, *, automatic=False):
         SimpleNamespace(content=json.dumps(reflection)),
     ]))
     service = AutonomyService(store, memories, ai)
-    assert await service.run_once(profile["id"])
-    if not automatic:
+    assert await service.run_once(profile["id"], reflection_cron=reflection_cron)
+    if reflection_cron is None:
         await store.create_task(profile["id"], TaskCreate(
             request_id="reflection", goal="反思", steps=(Step(action="reflect"),),
         ))
-    assert await service.run_once(profile["id"])
+    assert await service.run_once(profile["id"], reflection_cron=reflection_cron)
     assert ai.complete.await_count == 2
     prompt = json.loads(ai.complete.await_args.args[0].prompt)
     assert prompt["experience_sources"][0]["task_id"] == source["id"]
@@ -111,16 +111,17 @@ async def test_failed_references_retire_and_feedback_is_versioned(store, memorie
 
 
 async def test_self_cycle_learns_without_manual_task_and_wakes_again(store, memories, clock):
-    """正常worker轮询在空闲时自动提炼，持久唤醒时间到达后继续下一轮而不重复证据。"""
-    profile, _, _ = await setup_learning(store, memories, automatic=True)
+    """Cron 触发的自我演讲可提炼经验；同分钟不重跑，下个整点不重复使用证据。"""
+    cron = '0 * * * *'
+    profile, _, _ = await setup_learning(store, memories, reflection_cron=cron)
     assert any(task["kind"] == "self_cycle" for task in await store.tasks(profile["id"]))
     ai = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(
         content='{"reflection":"等待新经历","experience":null}',
     )))
     service = AutonomyService(store, memories, ai)
-    assert not await service.run_once(profile["id"])
+    assert not await service.run_once(profile["id"], reflection_cron=cron)
     clock[0] += timedelta(seconds=3601)
-    assert await service.run_once(profile["id"])
+    assert await service.run_once(profile["id"], reflection_cron=cron)
     assert json.loads(ai.complete.await_args.args[0].prompt)["experience_sources"] == []
     assert len(await store.experiences(profile["id"])) == 1
 

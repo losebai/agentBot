@@ -200,6 +200,9 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
   // 优先响应未保存的模式选择；旧快照缺少该字段时沿用定时模式，不生成草稿。
   const triggerMode = String(draft.chat_auto_speak_trigger_mode
     ?? snapshot?.fields.find(field => field.name === 'chat_auto_speak_trigger_mode')?.value ?? 'interval');
+  // 按当前草稿显示定时字段，切回消息模式不清除已保存的 Cron。
+  const memoryTriggerMode = draft.chat_auto_decision_memory_trigger_mode
+    ?? snapshot?.fields.find(field => field.name === 'chat_auto_decision_memory_trigger_mode')?.value;
   /** 快速入口只扩展可见字段，不改变服务端只读、密钥和启动文件版本约束。 */
   function inCurrentCategory(field: SettingField): boolean {
     return currentCategory === 'quick' ? quickSettingNames.has(field.name) : fieldCategory(field) === currentCategory;
@@ -257,6 +260,7 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
 
   // 完整编辑保留平台级字段及未启用模式的已存值；插件字段由独立插件页管理。
   const fields = snapshot?.fields.filter(field => (complete ? isPlatformSetting(field) : !hiddenSettingNames.has(field.name)) && inCurrentCategory(field)
+    && (field.name !== 'chat_auto_decision_memory_cron' || memoryTriggerMode === 'cron')
     && (complete || (visibleDecisionField(field.name, decisionBackend, unifiedDecision)
       && visibleTriggerField(field.name, triggerMode)))
     && `${field.name} ${settingLabel(field)} ${field.description}`.toLowerCase().includes(filter.toLowerCase()))
@@ -294,6 +298,10 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
           : field.name === 'chat_auto_speak_trigger_mode' ? <ChoiceSelect id={id} disabled={readOnly}
           value={String(value)} onChange={change}>
           <option value="interval">定时模式</option><option value="message">消息模式</option>
+        </ChoiceSelect>
+          : field.name === 'chat_auto_decision_memory_trigger_mode' ? <ChoiceSelect id={id} disabled={readOnly}
+          value={String(value)} onChange={change}>
+          <option value="message">消息模式</option><option value="cron">定时模式</option>
         </ChoiceSelect>
           : field.name === 'chat_greeting_frequency' ? <ChoiceSelect id={id} disabled={readOnly}
           value={String(value)} onChange={change}>
@@ -339,6 +347,9 @@ export function Settings({ token, onPlugins, categoryKeys, embedded = false, tit
         {field.name === 'chat_auto_decision_enabled' && <small>开启后自动行为先用统一模型判断，允许才执行；QQ 表情也由此模型决定是否发送及选取哪张。功能开关、暂停、黑名单和权限限制仍先检查。关闭时不会自动发送表情。</small>}
         {field.name === 'chat_auto_decision_knowledge_enabled' && <small>独立开关，默认关闭。开启后，每次模型调用结束及自我演变发生时，后台使用下方决策模型判断是否值得新增知识条目。只收录有来源、可复用的通用知识，拒绝个人资料与无依据结论；不控制回复、任务执行或人格变化。判断本身不会递归触发收录，结果在来源调用记录中查看。</small>}
         {field.name === 'chat_auto_decision_mood_enabled' && <small>默认开启。关闭后不再评分，自动发言使用原配置间隔；自动回复、主动问候和人物档案不受影响。</small>}
+        {field.name === 'chat_auto_decision_person_profile_enabled' && <small>默认开启。关闭后停止更新，保留已有档案，不影响心情和自我演讲。</small>}
+        {field.name === 'chat_auto_decision_memory_trigger_mode' && <small>适用于人物档案和自动自我演讲。消息模式在真人互动后触发；定时模式按北京时间运行。手动唤醒不受此设置影响。</small>}
+        {field.name === 'chat_auto_decision_memory_cron' && <small>定时模式必填：分 时 日 月 周。例如 0 3 * * * 表示每天北京时间 03:00。</small>}
         {field.name === 'chat_auto_decision_model' && <small>自动行为和 QQ 表情是否发送、选择候选共用此模型；表情语境检索仍使用下方独立模型。生成回复和执行任务仍使用原模型。模型错误、超时或返回无效结果时停止本次自动动作，不切换模型；依据和结果在调用记录的系统调用中查看。</small>}
         {field.name === 'chat_sticker_model' && <small>选择已启用且开启视觉能力的模型，仅用于上传识图。聊天表情检索由当前 Agent 调用图库工具完成；留空仍可手动填写图库说明。</small>}
         {field.name === 'chat_sticker_vision_prompt' && <small>可补充希望识别的细节或表达风格；留空使用默认识图要求，自定义标签不会被识图覆盖。</small>}

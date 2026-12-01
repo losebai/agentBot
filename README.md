@@ -2,7 +2,7 @@
 
 taobot 是一个可自行部署的 QQ 机器人和 Agent 工作台。可以先在浏览器或 Windows 桌面端配置模型、测试角色和工具，再通过 OneBot V11 接入 QQ 群聊或私聊。只使用管理对话时，不需要连接 QQ。
 
-当前源码版本为 **0.7.4**。Windows 安装器可能与源码版本不同，已发布版本以[下载站清单](https://public.loserbai.cn/agentbot/latest.json)为准。已有部署请先看[数据库升级说明](sql/README.md#版本升级)。
+当前源码版本为 **0.7.5**。Windows 安装器可能与源码版本不同，已发布版本以[下载站清单](https://public.loserbai.cn/agentbot/latest.json)为准。已有部署请先看[数据库升级说明](sql/README.md#版本升级)。
 
 [Windows 安装](#windows-一键安装) · [源码启动](#源码安装与首次运行) · [第一次对话](#第一次对话与接入-qq) · [界面预览](#界面预览) · [开发与验证](#开发与验证)
 
@@ -742,7 +742,7 @@ Windows 独立桌面版可执行 `powershell -ExecutionPolicy Bypass -File tools
 ```powershell
 npm --prefix web run build
 uv build
-uv run python tools/check_package.py dist/taobot-0.7.4-py3-none-any.whl
+uv run python tools/check_package.py dist/taobot-0.7.5-py3-none-any.whl
 ```
 
 wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行模块、静态界面和 SQL 资源，并排除凭据、缓存、日志及媒体文件。
@@ -751,7 +751,7 @@ wheel 文件名随 `pyproject.toml` 的版本变化。包检查会核对运行�
 
 ```powershell
 uv venv --python 3.12
-uv pip install "D:\packages\taobot-0.7.4-py3-none-any.whl"
+uv pip install "D:\packages\taobot-0.7.5-py3-none-any.whl"
 .venv\Scripts\taobot.exe --help
 ```
 

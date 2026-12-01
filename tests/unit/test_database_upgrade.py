@@ -197,9 +197,10 @@ def test_mood_recovery_upgrade_preserves_scores_and_history(tmp_path):
         assert query(params, structure) == fresh.execute(structure).fetchall()
     migration_history = 'SELECT * FROM agent_bot_schema_migration'
     completed = query(params, migration_history)
+    assert not upgrade_database(params, read_resource=resource, target_version='0.7.4').applied
     result = upgrade_database(params, read_resource=resource)
     assert (result.previous_version, result.current_version, result.applied) == (
-        '0.7.3', __version__, (),
+        '0.7.4', __version__, (),
     )
     assert query(params, 'SELECT version FROM agent_bot_schema_version') == [(__version__,)]
     assert query(params, migration_history) == completed

@@ -85,6 +85,15 @@
 
 ## 变更记录
 
+### 2026-12-01（两仓版本更新至 `0.7.5`）
+
+- 仓库：`agentBot`、`taobot-tenant`；只更新版本，不发布或部署，保留租户仓已有工作区改动。
+- 计划与影响：同步 Python 与前端版本声明、锁文件、版本断言及当前版本说明。两仓沿用各自完整初始化脚本和既有迁移，不新增 `0.7.5` SQL，不改业务或页面源码。
+- 验证计划：两仓分别校验版本和锁文件，离线验证已完整升级的 `0.7.4` SQLite 库只推进总版本，并构建、检查各自 wheel。
+- 实际结果：两仓 Python 与前端声明及锁文件均已对齐 `0.7.5`。完整的 `0.7.4` SQLite 库只推进总版本，保留数据和迁移流水；MySQL、SQLite 初始化及历史迁移未修改。
+- 验证：两仓 `uv lock --check --offline`、改动 Python 文件的 `uv run --no-sync ruff check` 和 `git diff --check` 通过。离线 `uv run --no-sync pytest -q --no-cov -x --disable-socket --allow-hosts=127.0.0.1,::1` 定向版本与迁移测试，主仓 8 项、租户仓 9 项通过。
+- 打包：两仓 `npm --prefix web run build`、`uv build --offline`、`uv run --no-sync python tools/check_package.py` 验证各自 `0.7.5` wheel 均通过。主仓 Vite 提示主分块超过 500 kB；租户包按其当前工作区构建，包含已有未提交改动。未发布、部署或连接真实数据库。
+
 ### 2026-12-01（设计对象更正为自我演进：文档核对通过）
 
 - 仓库：`agentBot`。将上一版草案改名为 `docs/SELF_EVOLUTION_DESIGN.md`，统一使用「自我演进」称呼，补充它与既有习惯演化、心情和自我演讲的区分；同步调整 `.gitignore` 和文档链接。
